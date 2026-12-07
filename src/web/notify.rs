@@ -162,7 +162,10 @@ pub async fn drain_emails(timeout: std::time::Duration) {
 /// (`reschedule_approval`, see `was_confirmed_before`) gets "your new time
 /// is confirmed" with the moved invite, matching the "moved" SMS, and its
 /// attendees the moved invite (#266, #267). `notice_min` is the event
-/// type's (cancel, reschedule) notice window.
+/// type's (cancel, reschedule) notice window. Cascade: none of them when
+/// `google_notified`, because the approval's write-back made the
+/// organizer's Google calendar send the guest and the attendees its own
+/// invitation.
 pub(super) async fn send_approval_guest_emails(
     smtp_config: &crate::email::SmtpConfig,
     details: &crate::email::BookingDetails,
@@ -170,7 +173,12 @@ pub(super) async fn send_approval_guest_emails(
     reschedule_url: Option<&str>,
     notice_min: (Option<i32>, Option<i32>),
     reschedule_approval: bool,
+    google_notified: bool,
 ) {
+    if google_notified {
+        tracing::info!(uid = %details.uid, "guest approval email left to Google's own invitation");
+        return;
+    }
     let (cancel_notice_min, reschedule_notice_min) = notice_min;
     if reschedule_approval {
         log_email_result(
@@ -231,6 +239,11 @@ pub(super) struct NewBookingEmails {
     pub(super) guest_reschedule_url: Option<String>,
     pub(super) cancel_notice_min: Option<i32>,
     pub(super) reschedule_notice_min: Option<i32>,
+    /// Cascade: the write-back landed on the organizer's Google calendar,
+    /// which emailed the guest and every attendee its own invitation (with
+    /// the booking's links in the description). The guest and the
+    /// guest-added attendees then get no Cascade copy of it.
+    pub(super) google_notified: bool,
 }
 
 /// Send the guest and host emails for a just-committed booking in the
@@ -272,24 +285,29 @@ pub(super) fn send_new_booking_emails(m: NewBookingEmails) {
                 uid,
             );
         } else {
-            log_email_result(
-                crate::email::send_guest_confirmation_ex(
-                    &m.smtp_config,
-                    &m.details,
-                    m.guest_cancel_url.as_deref(),
-                    m.guest_reschedule_url.as_deref(),
-                    m.cancel_notice_min,
-                    m.reschedule_notice_min,
-                )
-                .await,
-                "guest_confirmation",
-                uid,
-            );
-            log_email_result(
-                crate::email::send_guest_attendee_confirmations(&m.smtp_config, &m.details).await,
-                "attendee_confirmation",
-                uid,
-            );
+            if m.google_notified {
+                tracing::info!(uid, "guest confirmation left to Google's own invitation");
+            } else {
+                log_email_result(
+                    crate::email::send_guest_confirmation_ex(
+                        &m.smtp_config,
+                        &m.details,
+                        m.guest_cancel_url.as_deref(),
+                        m.guest_reschedule_url.as_deref(),
+                        m.cancel_notice_min,
+                        m.reschedule_notice_min,
+                    )
+                    .await,
+                    "guest_confirmation",
+                    uid,
+                );
+                log_email_result(
+                    crate::email::send_guest_attendee_confirmations(&m.smtp_config, &m.details)
+                        .await,
+                    "attendee_confirmation",
+                    uid,
+                );
+            }
             for (name, email, language) in &m.host_recipients {
                 log_email_result(
                     crate::email::send_host_notification(
@@ -451,6 +469,7 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
             resource_name: booking_resource_label(&pool, uid).await,
             sequence: booking_ics_sequence(&pool, uid).await,
             attendee_languages: Vec::new(),
+            calendar_links: None,
         };
 
         let guest_cancel_url = cancel_token.as_ref().and_then(|t| {

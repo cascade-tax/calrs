@@ -72,9 +72,9 @@ fn sanitize_escapes_backslash_before_the_other_specials() {
     assert_eq!(sanitize_ics(r"a\;b,c"), r"a\\\;b\,c");
 }
 
-/// The DESCRIPTION joins phone and notes with a literal `\n` after each
-/// piece is sanitized, so that separator stays a single escape while a
-/// backslash the guest typed is doubled (#266).
+/// The DESCRIPTION joins notes and the guest's links with literal `\n`
+/// escapes after each piece is sanitized, so the separators stay single
+/// escapes while a backslash the guest typed is doubled (#266).
 #[test]
 fn generate_ics_caldav_escapes_backslashes_in_notes() {
     let details = BookingDetails {
@@ -90,11 +90,17 @@ fn generate_ics_caldav_escapes_backslashes_in_notes() {
         uid: "uid-266".to_string(),
         notes: Some(r"Files in C:\new folder; see you".to_string()),
         guest_phone: Some("+33612345678".to_string()),
+        calendar_links: Some(CalendarLinks {
+            cancel_url: Some("https://cal.test/booking/cancel/c1".to_string()),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let ics = generate_ics_caldav(&details);
-    assert!(
-        ics.contains(r"DESCRIPTION:Phone: +33612345678\nFiles in C:\\new folder\; see you"),
+    let description = crate::utils::extract_vevent_field(&ics, "DESCRIPTION").unwrap();
+    assert_eq!(
+        description,
+        r"Files in C:\\new folder\; see you\n\nCancel booking: https://cal.test/booking/cancel/c1",
         "{ics}"
     );
 }
@@ -1940,11 +1946,12 @@ fn html_email_has_cascade_footer_link() {
     assert!(!html.contains(">calrs<"));
 }
 
-// #261: the host's calendar copy carries the guest phone and notes, so a host
-// who checks their calendar on the go has them. The email attachment keeps
-// the phone out: it also reaches additional attendees.
+// Cascade: no calendar copy carries the guest phone (upstream #261 wrote it
+// into the host's). Google shares the organizer's description with every
+// attendee, guest-added ones and collective co-hosts included. The notes
+// stay; host emails and the dashboard keep the phone.
 #[test]
-fn generate_ics_caldav_carries_phone_and_notes() {
+fn generate_ics_caldav_keeps_the_notes_and_leaves_the_phone_out() {
     let details = BookingDetails {
         event_title: "Call".to_string(),
         date: "2026-03-10".to_string(),
@@ -1964,9 +1971,10 @@ fn generate_ics_caldav_carries_phone_and_notes() {
 
     let caldav = generate_ics_caldav(&details);
     assert!(
-        caldav.contains("DESCRIPTION:Téléphone : +33612345678\\nBring the quote\r\n"),
+        caldav.contains("DESCRIPTION:Bring the quote\r\n"),
         "{caldav}"
     );
+    assert!(!caldav.contains("+33612345678"), "{caldav}");
 
     let email = generate_ics(&details, "REQUEST");
     assert!(email.contains("DESCRIPTION:Bring the quote\r\n"), "{email}");
@@ -1977,7 +1985,131 @@ fn generate_ics_caldav_carries_phone_and_notes() {
         host_language: None,
         ..details
     });
-    assert!(phone_only.contains("DESCRIPTION:Phone: +33612345678\r\n"));
+    assert!(!phone_only.contains("DESCRIPTION"), "{phone_only}");
+}
+
+/// Cascade: the write-back's description carries the guest's Reschedule and
+/// Cancel links, then the notice windows, in the language the guest booked
+/// in, so they reach the guest in the invitation Google sends itself. The
+/// email attachments, which sit under Cascade's own buttons, do not.
+#[test]
+fn generate_ics_caldav_writes_the_guest_links_into_the_description() {
+    let details = BookingDetails {
+        event_title: "Call".to_string(),
+        date: "2026-03-10".to_string(),
+        start_time: "09:00".to_string(),
+        end_time: "10:00".to_string(),
+        guest_name: "Bob".to_string(),
+        guest_email: "bob@test.com".to_string(),
+        guest_timezone: "UTC".to_string(),
+        host_name: "Alice".to_string(),
+        host_email: "alice@test.com".to_string(),
+        uid: "uid-links".to_string(),
+        notes: Some("Bring the quote".to_string()),
+        guest_phone: Some("+33612345678".to_string()),
+        additional_attendees: vec!["friend@test.com".to_string()],
+        calendar_links: Some(CalendarLinks {
+            reschedule_url: Some("https://cal.test/booking/reschedule/r1".to_string()),
+            cancel_url: Some("https://cal.test/booking/cancel/c1".to_string()),
+            reschedule_notice_min: Some(120),
+            cancel_notice_min: Some(1440),
+            language: Some("fr".to_string()),
+        }),
+        ..Default::default()
+    };
+
+    let caldav = generate_ics_caldav(&details);
+    let description = crate::utils::extract_vevent_field(&caldav, "DESCRIPTION").unwrap();
+    let lines: Vec<&str> = description.split(r"\n").collect();
+    assert_eq!(lines[0], "Bring the quote", "{description}");
+    assert_eq!(lines[1], "", "a blank line before the links: {description}");
+    assert_eq!(
+        lines[2],
+        format!(
+            "{}: https://cal.test/booking/reschedule/r1",
+            crate::i18n::translate("fr", "email-action-reschedule", None)
+        )
+    );
+    assert_eq!(
+        lines[3],
+        format!(
+            "{}: https://cal.test/booking/cancel/c1",
+            crate::i18n::translate("fr", "email-action-cancel-booking", None)
+        )
+    );
+    assert_eq!(lines.len(), 6, "two notice lines follow: {description}");
+    assert!(lines[4].contains("120"), "{description}");
+    assert!(lines[5].contains("1440"), "{description}");
+    assert!(!caldav.contains("+33612345678"), "{caldav}");
+
+    // The plain-text form the Calendar API gets says the same.
+    let plain = calendar_event_description(&details).unwrap();
+    assert_eq!(plain.replace('\n', r"\n").replace(',', r"\,"), description);
+
+    for ics in [
+        generate_ics(&details, "REQUEST"),
+        generate_ics(&details, "PUBLISH"),
+    ] {
+        assert!(!ics.contains("booking/cancel"), "{ics}");
+        assert!(ics.contains("DESCRIPTION:Bring the quote\r\n"), "{ics}");
+    }
+}
+
+/// Cascade: a link the booking lacks is left out, and so is its notice line.
+#[test]
+fn calendar_links_lines_leave_out_a_missing_link_and_its_notice() {
+    let lines = calendar_links_lines(&CalendarLinks {
+        reschedule_url: None,
+        cancel_url: Some("https://cal.test/booking/cancel/c1".to_string()),
+        reschedule_notice_min: Some(60),
+        cancel_notice_min: Some(0),
+        language: None,
+    });
+    assert_eq!(
+        lines,
+        vec!["Cancel booking: https://cal.test/booking/cancel/c1".to_string()]
+    );
+    assert!(calendar_links_lines(&CalendarLinks::default()).is_empty());
+    assert_eq!(
+        calendar_event_description(&BookingDetails {
+            calendar_links: Some(CalendarLinks::default()),
+            ..Default::default()
+        }),
+        None
+    );
+}
+
+/// Cascade: the Google Meet copy is written with no ATTENDEE, so Google has
+/// nobody to email before the conference is attached; it keeps the
+/// description with the links.
+#[test]
+fn generate_ics_caldav_unattended_lists_no_attendee() {
+    let details = BookingDetails {
+        event_title: "Call".to_string(),
+        date: "2026-03-10".to_string(),
+        start_time: "09:00".to_string(),
+        end_time: "10:00".to_string(),
+        guest_name: "Bob".to_string(),
+        guest_email: "bob@test.com".to_string(),
+        guest_timezone: "UTC".to_string(),
+        host_name: "Alice".to_string(),
+        host_email: "alice@test.com".to_string(),
+        uid: "uid-meet".to_string(),
+        additional_attendees: vec!["friend@test.com".to_string()],
+        host_attendees: vec!["cohost@test.com".to_string()],
+        calendar_links: Some(CalendarLinks {
+            cancel_url: Some("https://cal.test/booking/cancel/c1".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let ics = generate_ics_caldav_unattended(&details);
+    assert!(!ics.contains("ATTENDEE"), "{ics}");
+    assert!(
+        ics.contains("ORGANIZER;CN=Alice:mailto:alice@test.com"),
+        "{ics}"
+    );
+    assert!(ics.contains("booking/cancel/c1"), "{ics}");
 }
 
 // --- RFC 5545 §3.1 line folding (#267) ---
@@ -2042,6 +2174,13 @@ fn generated_ics_lines_fit_in_75_octets() {
         notes: Some("\u{c0} pr\u{e9}parer : le devis, la maquette et ".repeat(6)),
         guest_phone: Some("+33612345678".into()),
         location: Some(format!("https://meet.example.com/{}", "r".repeat(90))),
+        calendar_links: Some(CalendarLinks {
+            reschedule_url: Some(format!(
+                "https://cal.test/booking/reschedule/{}",
+                "r".repeat(80)
+            )),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let cancel = CancellationDetails {
@@ -2073,12 +2212,9 @@ fn generated_ics_lines_fit_in_75_octets() {
     }
     let caldav = generate_ics_caldav(&details);
     let description = crate::utils::extract_vevent_field(&caldav, "DESCRIPTION").unwrap();
-    assert!(
-        description.starts_with(r"Phone: +33612345678\n"),
-        "{description}"
-    );
     let notes = sanitize_ics(details.notes.as_deref().unwrap());
-    assert!(description.ends_with(notes.trim_end()), "{description}");
+    assert!(description.starts_with(notes.trim_end()), "{description}");
+    assert!(!description.contains("+33612345678"), "{description}");
 }
 
 /// #267: every invite and cancellation carries the booking's SEQUENCE, so

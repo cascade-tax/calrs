@@ -148,13 +148,25 @@ pub trait GoogleMeetApi: Send + Sync {
         event_id: &str,
     ) -> Result<MeetEvent>;
 
-    async fn patch_times(
+    /// `events.patch` with `body`. `send_updates` is the `sendUpdates`
+    /// query value: `all` makes Google email the attendees, `none` keeps it
+    /// quiet.
+    async fn patch_event(
         &self,
         access_token: &str,
         calendar_id: &str,
         event_id: &str,
-        start_rfc3339: &str,
-        end_rfc3339: &str,
+        body: &Value,
+        send_updates: &str,
+    ) -> Result<()>;
+
+    /// `events.delete` with `sendUpdates`.
+    async fn delete_event(
+        &self,
+        access_token: &str,
+        calendar_id: &str,
+        event_id: &str,
+        send_updates: &str,
     ) -> Result<()>;
 }
 
@@ -216,18 +228,47 @@ impl GoogleMeetApi for LiveGoogleMeetApi {
         Ok(meet_event_from_json(&resp))
     }
 
-    async fn patch_times(
+    async fn patch_event(
         &self,
         access_token: &str,
         calendar_id: &str,
         event_id: &str,
-        start_rfc3339: &str,
-        end_rfc3339: &str,
+        body: &Value,
+        send_updates: &str,
     ) -> Result<()> {
-        let url = event_patch_url(calendar_id, event_id);
-        let body = times_patch_body(start_rfc3339, end_rfc3339);
-        let _ = calendar_api_patch(access_token, &url, &body).await?;
+        let url = format!(
+            "{}&sendUpdates={}",
+            event_patch_url(calendar_id, event_id),
+            urlencoding::encode(send_updates)
+        );
+        let _ = calendar_api_patch(access_token, &url, body).await?;
         Ok(())
+    }
+
+    async fn delete_event(
+        &self,
+        access_token: &str,
+        calendar_id: &str,
+        event_id: &str,
+        send_updates: &str,
+    ) -> Result<()> {
+        let url = format!(
+            "{}?sendUpdates={}",
+            event_get_url(calendar_id, event_id),
+            urlencoding::encode(send_updates)
+        );
+        let resp = http_client()
+            .delete(&url)
+            .bearer_auth(access_token)
+            .send()
+            .await?;
+        // Already gone is what a delete wants.
+        if resp.status().is_success() || resp.status() == reqwest::StatusCode::GONE {
+            return Ok(());
+        }
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        Err(anyhow!("Google Calendar DELETE {} : {}", status, body))
     }
 }
 
@@ -281,6 +322,32 @@ pub fn times_patch_body(start_rfc3339: &str, end_rfc3339: &str) -> Value {
         "start": { "dateTime": start_rfc3339 },
         "end": { "dateTime": end_rfc3339 }
     })
+}
+
+/// Cascade: the attendees the CalDAV copy lists (the guest, guest-added
+/// attendees, collective co-hosts), as `events.patch` takes them. Each is a
+/// required attendee: the API's default, stated anyway.
+pub fn attendees_patch_value(details: &crate::email::BookingDetails) -> Value {
+    let mut attendees = vec![json!({
+        "email": details.guest_email,
+        "displayName": details.guest_name,
+        "optional": false,
+    })];
+    for email in details
+        .additional_attendees
+        .iter()
+        .chain(details.host_attendees.iter())
+    {
+        attendees.push(json!({ "email": email, "optional": false }));
+    }
+    Value::Array(attendees)
+}
+
+/// Cascade: the description the Meet event gets, the same text the CalDAV
+/// copy carries. An empty string clears a description that no longer has
+/// anything to say.
+fn description_patch_value(details: &crate::email::BookingDetails) -> Value {
+    Value::String(crate::email::calendar_event_description(details).unwrap_or_default())
 }
 
 pub fn events_list_by_ical_uid_url(calendar_id: &str, ical_uid: &str) -> String {
@@ -683,7 +750,10 @@ pub async fn create_meet_for_booking_with_config(
     };
 
     let details = booking_details_for_meet(pool, booking_id, &owner_id).await?;
-    let ics = crate::email::generate_ics_caldav(&details);
+    // Cascade: no attendee yet. Google would email them the moment this PUT
+    // lands, before the conference exists; the write-back adds them through
+    // the Calendar API once it does (`OwnerEventChange::InviteAttendees`).
+    let ics = crate::email::generate_ics_caldav_unattended(&details);
 
     if let Err(e) = api
         .put_ics(
@@ -824,45 +894,65 @@ fn conference_awaiting_link(ev: &MeetEvent) -> bool {
     }
 }
 
-/// Patch start/end on the owner's Google event without touching conferenceData.
+/// What the write-back changes on the owner's Meet event, which a CalDAV PUT
+/// would strip of its conference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerEventChange {
+    /// The first confirmation: `create_meet_for_booking` wrote the event
+    /// with no attendee. Add them, with the description, and let Google send
+    /// its invitation now that the Meet is attached.
+    InviteAttendees,
+    /// A reschedule or re-push: the new times and the description (a guest
+    /// reschedule rotates the links in it). Google sends the attendees the
+    /// update.
+    MoveTimes,
+}
+
+/// Patch the owner's Google event without touching conferenceData, with
+/// `sendUpdates=all` so Google itself tells the attendees (Cascade then
+/// sends them no email of its own for this change).
 ///
 /// Retried, unlike the rest of the write-back: a Google Meet booking's only
 /// representation on the host's calendar is that one Google event, and a
 /// second ICS PUT would strip the conference, so there is no other path that
 /// would eventually correct the time. When every attempt fails the caller has
 /// to tell the host, because nothing else in the product ever would.
-pub async fn patch_owner_event_times(
+pub async fn patch_owner_event(
     pool: &SqlitePool,
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
     details: &crate::email::BookingDetails,
+    change: OwnerEventChange,
     api: &dyn GoogleMeetApi,
 ) -> Result<()> {
-    patch_owner_event_times_with_config(
+    patch_owner_event_with_config(
         pool,
         key,
         user_id,
         booking_uid,
         details,
+        change,
         api,
         &PatchTimesConfig::default(),
     )
     .await
 }
 
-pub async fn patch_owner_event_times_with_config(
+#[allow(clippy::too_many_arguments)]
+pub async fn patch_owner_event_with_config(
     pool: &SqlitePool,
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
     details: &crate::email::BookingDetails,
+    change: OwnerEventChange,
     api: &dyn GoogleMeetApi,
     config: &PatchTimesConfig,
 ) -> Result<()> {
     let attempts = config.max_attempts.max(1);
     for attempt in 0..attempts {
-        match patch_owner_event_times_once(pool, key, user_id, booking_uid, details, api).await {
+        match patch_owner_event_once(pool, key, user_id, booking_uid, details, change, api).await {
             Ok(()) => return Ok(()),
             Err(e) if attempt + 1 == attempts => return Err(e),
             Err(e) => {
@@ -881,12 +971,13 @@ pub async fn patch_owner_event_times_with_config(
     unreachable!("loop returns on the last attempt")
 }
 
-async fn patch_owner_event_times_once(
+async fn patch_owner_event_once(
     pool: &SqlitePool,
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
     details: &crate::email::BookingDetails,
+    change: OwnerEventChange,
     api: &dyn GoogleMeetApi,
 ) -> Result<()> {
     let source = google_write_source_for_user(pool, user_id)
@@ -906,6 +997,16 @@ async fn patch_owner_event_times_once(
         .find_event_id(&access_token, &calendar_id, booking_uid)
         .await?
         .ok_or_else(|| anyhow!("Google event not found for iCalUID {}", booking_uid))?;
+
+    if change == OwnerEventChange::InviteAttendees {
+        let body = json!({
+            "attendees": attendees_patch_value(details),
+            "description": description_patch_value(details),
+        });
+        return api
+            .patch_event(&access_token, &calendar_id, &event_id, &body, "all")
+            .await;
+    }
 
     // bookings.start_at / end_at are naive host-zone datetimes and each has
     // its own date, so they survive midnight wrap and mixed guest/host tz in
@@ -938,7 +1039,46 @@ async fn patch_owner_event_times_once(
         rfc3339_range(&details.date, &details.start_time, &details.end_time, tz)
     }
     .ok_or_else(|| anyhow!("could not convert booking times to RFC3339"))?;
-    api.patch_times(&access_token, &calendar_id, &event_id, &start, &end)
+    let mut body = times_patch_body(&start, &end);
+    body["description"] = description_patch_value(details);
+    api.patch_event(&access_token, &calendar_id, &event_id, &body, "all")
+        .await
+}
+
+/// Cascade: delete the booking's event from a Google calendar through the
+/// Calendar API with `sendUpdates=none`, so Google emails nobody (a CalDAV
+/// DELETE always makes it email the attendees). `calendar_href` is the
+/// source's write calendar. An event Google cannot find is an error: the
+/// caller then deletes over CalDAV rather than risk leaving it behind.
+#[allow(clippy::too_many_arguments)]
+pub async fn delete_event_silently(
+    pool: &SqlitePool,
+    key: &[u8; 32],
+    source_id: &str,
+    access_token_enc: Option<&str>,
+    token_expires_at: Option<&str>,
+    calendar_href: &str,
+    booking_uid: &str,
+    api: &dyn GoogleMeetApi,
+) -> Result<()> {
+    let calendar_id = calendar_id_from_caldav_href(calendar_href)
+        .ok_or_else(|| anyhow!("cannot parse calendarId from write_calendar_href"))?;
+    let access_token_enc = access_token_enc
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("Google source has no access token"))?;
+    let access_token = crate::oauth2_caldav::get_valid_access_token(
+        pool,
+        key,
+        source_id,
+        access_token_enc,
+        token_expires_at,
+    )
+    .await?;
+    let event_id = api
+        .find_event_id(&access_token, &calendar_id, booking_uid)
+        .await?
+        .ok_or_else(|| anyhow!("Google event not found for iCalUID {}", booking_uid))?;
+    api.delete_event(&access_token, &calendar_id, &event_id, "none")
         .await
 }
 
@@ -1070,8 +1210,10 @@ async fn booking_details_for_meet(
     let (_, end_time) = split_stored_datetime(&end_at)?;
 
     // What the guest typed, read the way every other push reads it, so the
-    // Meet copy cannot drift from the CalDAV one (#266).
-    let (notes, guest_phone) = crate::web::booking_guest_input(pool, &uid).await;
+    // Meet copy cannot drift from the CalDAV one (#266). Cascade: never the
+    // phone, which Google would show every attendee.
+    let (notes, _) = crate::web::booking_guest_input(pool, &uid).await;
+    let calendar_links = crate::web::booking_guest_links(pool, &uid).await;
     let additional_attendees = crate::web::booking_additional_attendees(pool, &uid).await;
     let sequence = crate::web::booking_ics_sequence(pool, &uid).await;
 
@@ -1089,9 +1231,7 @@ async fn booking_details_for_meet(
         host_email,
         uid,
         notes,
-        // The phone goes into the host's calendar copy like every other
-        // write-back (#261), labelled in the host's language.
-        guest_phone,
+        calendar_links,
         location: None,
         reminder_minutes,
         additional_attendees,
@@ -1383,6 +1523,12 @@ mod tests {
         omit_status_on_patch: bool,
         hangout: String,
         events: Mutex<HashMap<String, String>>,
+        /// Every successful `patch_event`: (body, sendUpdates).
+        patches: Mutex<Vec<(Value, String)>>,
+        /// Every `delete_event`: (event id, sendUpdates).
+        deletes: Mutex<Vec<(String, String)>>,
+        /// The ICS of the last `put_ics`.
+        last_ics: Mutex<Option<String>>,
     }
 
     impl FakeApi {
@@ -1398,6 +1544,9 @@ mod tests {
                 omit_status_on_patch: false,
                 hangout: hangout.to_string(),
                 events: Mutex::new(HashMap::new()),
+                patches: Mutex::new(Vec::new()),
+                deletes: Mutex::new(Vec::new()),
+                last_ics: Mutex::new(None),
             }
         }
     }
@@ -1410,9 +1559,10 @@ mod tests {
             _access_token: &str,
             _calendar_href: &str,
             uid: &str,
-            _ics: &str,
+            ics: &str,
         ) -> Result<()> {
             self.put_count.fetch_add(1, Ordering::SeqCst);
+            *self.last_ics.lock().unwrap() = Some(ics.to_string());
             self.events
                 .lock()
                 .unwrap()
@@ -1476,19 +1626,37 @@ mod tests {
             })
         }
 
-        async fn patch_times(
+        async fn patch_event(
             &self,
             _access_token: &str,
             _calendar_id: &str,
             _event_id: &str,
-            _start_rfc3339: &str,
-            _end_rfc3339: &str,
+            body: &Value,
+            send_updates: &str,
         ) -> Result<()> {
             self.times_patches.fetch_add(1, Ordering::SeqCst);
             if self.times_patch_failures.load(Ordering::SeqCst) > 0 {
                 self.times_patch_failures.fetch_sub(1, Ordering::SeqCst);
                 return Err(anyhow!("Google Calendar PATCH 503 : backendError"));
             }
+            self.patches
+                .lock()
+                .unwrap()
+                .push((body.clone(), send_updates.to_string()));
+            Ok(())
+        }
+
+        async fn delete_event(
+            &self,
+            _access_token: &str,
+            _calendar_id: &str,
+            event_id: &str,
+            send_updates: &str,
+        ) -> Result<()> {
+            self.deletes
+                .lock()
+                .unwrap()
+                .push((event_id.to_string(), send_updates.to_string()));
             Ok(())
         }
     }
@@ -2031,6 +2199,206 @@ mod tests {
         assert_eq!(url.as_deref(), Some("https://meet.google.com/created-room"));
         assert_eq!(api.put_count.load(Ordering::SeqCst), 1);
         assert_eq!(api.conference_patches.load(Ordering::SeqCst), 1);
+        // Cascade: Google emails every attendee of a CalDAV-created event at
+        // once, before the conference exists. The PUT lists none; the
+        // write-back adds them through the API once the Meet is attached.
+        let ics = api.last_ics.lock().unwrap().clone().unwrap();
+        assert!(!ics.contains("ATTENDEE"), "{ics}");
+        assert!(ics.contains("ORGANIZER"), "{ics}");
+    }
+
+    /// Cascade: the first confirmation adds the attendees, all required, and
+    /// the description with the guest's links, and asks Google to send the
+    /// invitation (`sendUpdates=all`), now that the Meet is attached.
+    #[tokio::test]
+    async fn patch_owner_event_invites_the_attendees_through_google() {
+        let pool = memory_pool().await;
+        let key = [0u8; 32];
+        let alice = insert_user(&pool, "alice@invite.example.com", "Alice").await;
+        let source_id = insert_google_source(&pool, &alice, true).await;
+        seed_access_token(&pool, &source_id, &key).await;
+        let et = insert_event_type(&pool, &alice, None, "round_robin", "google_meet").await;
+        let (_, uid) = insert_booking(
+            &pool,
+            &et,
+            None,
+            Some("https://meet.google.com/aaa-bbbb-ccc"),
+        )
+        .await;
+        let api = FakeApi::new("https://meet.google.com/aaa-bbbb-ccc");
+        api.events
+            .lock()
+            .unwrap()
+            .insert(uid.clone(), "ev-invite".to_string());
+        let details = crate::email::BookingDetails {
+            additional_attendees: vec!["friend@example.com".to_string()],
+            host_attendees: vec!["cohost@example.com".to_string()],
+            notes: Some("Bring the quote".to_string()),
+            guest_phone: Some("+33612345678".to_string()),
+            calendar_links: Some(crate::email::CalendarLinks {
+                reschedule_url: Some("https://cal.test/booking/reschedule/r1".to_string()),
+                cancel_url: Some("https://cal.test/booking/cancel/c1".to_string()),
+                ..Default::default()
+            }),
+            ..meet_details(&uid)
+        };
+
+        patch_owner_event_with_config(
+            &pool,
+            &key,
+            &alice,
+            &uid,
+            &details,
+            OwnerEventChange::InviteAttendees,
+            &api,
+            &PatchTimesConfig {
+                max_attempts: 1,
+                retry_delay: std::time::Duration::ZERO,
+            },
+        )
+        .await
+        .unwrap();
+
+        let patches = api.patches.lock().unwrap();
+        assert_eq!(patches.len(), 1);
+        let (body, send_updates) = &patches[0];
+        assert_eq!(send_updates, "all");
+        assert!(body.get("start").is_none(), "{body}");
+        let attendees = body["attendees"].as_array().unwrap();
+        let emails: Vec<&str> = attendees
+            .iter()
+            .map(|a| a["email"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            emails,
+            [
+                "bob@example.com",
+                "friend@example.com",
+                "cohost@example.com"
+            ]
+        );
+        assert!(attendees.iter().all(|a| a["optional"] == json!(false)));
+        assert_eq!(attendees[0]["displayName"], "Bob");
+        let description = body["description"].as_str().unwrap();
+        assert_eq!(
+            description,
+            "Bring the quote\n\nReschedule: https://cal.test/booking/reschedule/r1\nCancel booking: https://cal.test/booking/cancel/c1"
+        );
+    }
+
+    /// Cascade: a reschedule moves the times, rewrites the description (a
+    /// guest reschedule rotates the links) and asks Google to send the
+    /// attendees the update.
+    #[tokio::test]
+    async fn patch_owner_event_moves_the_times_and_tells_the_attendees() {
+        let pool = memory_pool().await;
+        let key = [0u8; 32];
+        let alice = insert_user(&pool, "alice@move.example.com", "Alice").await;
+        let source_id = insert_google_source(&pool, &alice, true).await;
+        seed_access_token(&pool, &source_id, &key).await;
+        let et = insert_event_type(&pool, &alice, None, "round_robin", "google_meet").await;
+        let (_, uid) = insert_booking(
+            &pool,
+            &et,
+            None,
+            Some("https://meet.google.com/aaa-bbbb-ccc"),
+        )
+        .await;
+        let api = FakeApi::new("https://meet.google.com/aaa-bbbb-ccc");
+        api.events
+            .lock()
+            .unwrap()
+            .insert(uid.clone(), "ev-move".to_string());
+        let details = crate::email::BookingDetails {
+            calendar_links: Some(crate::email::CalendarLinks {
+                cancel_url: Some("https://cal.test/booking/cancel/c2".to_string()),
+                ..Default::default()
+            }),
+            ..meet_details(&uid)
+        };
+        patch_owner_event_with_config(
+            &pool,
+            &key,
+            &alice,
+            &uid,
+            &details,
+            OwnerEventChange::MoveTimes,
+            &api,
+            &PatchTimesConfig {
+                max_attempts: 1,
+                retry_delay: std::time::Duration::ZERO,
+            },
+        )
+        .await
+        .unwrap();
+        let patches = api.patches.lock().unwrap();
+        let (body, send_updates) = &patches[0];
+        assert_eq!(send_updates, "all");
+        assert!(body["start"]["dateTime"].is_string(), "{body}");
+        assert!(body["end"]["dateTime"].is_string(), "{body}");
+        assert!(body.get("attendees").is_none(), "{body}");
+        assert_eq!(
+            body["description"],
+            "Cancel booking: https://cal.test/booking/cancel/c2"
+        );
+    }
+
+    /// Cascade: the quiet delete goes through the Calendar API with
+    /// `sendUpdates=none`, the one way to remove the event without Google
+    /// emailing the attendees.
+    #[tokio::test]
+    async fn delete_event_silently_tells_google_to_send_nothing() {
+        let pool = memory_pool().await;
+        let key = [0u8; 32];
+        let alice = insert_user(&pool, "alice@quiet.example.com", "Alice").await;
+        let source_id = insert_google_source(&pool, &alice, true).await;
+        seed_access_token(&pool, &source_id, &key).await;
+        let (enc, expires): (String, String) = sqlx::query_as(
+            "SELECT access_token_enc, token_expires_at FROM caldav_sources WHERE id = ?",
+        )
+        .bind(&source_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let api = FakeApi::new("https://meet.google.com/aaa-bbbb-ccc");
+        api.events
+            .lock()
+            .unwrap()
+            .insert("uid-quiet".to_string(), "ev-quiet".to_string());
+        let href =
+            "https://apidata.googleusercontent.com/caldav/v2/alice%40quiet.example.com/events/";
+
+        delete_event_silently(
+            &pool,
+            &key,
+            &source_id,
+            Some(&enc),
+            Some(&expires),
+            href,
+            "uid-quiet",
+            &api,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            *api.deletes.lock().unwrap(),
+            vec![("ev-quiet".to_string(), "none".to_string())]
+        );
+
+        // An event Google cannot find is an error, so the caller falls back
+        // to a CalDAV DELETE rather than leave it on the host's calendar.
+        assert!(delete_event_silently(
+            &pool,
+            &key,
+            &source_id,
+            Some(&enc),
+            Some(&expires),
+            href,
+            "uid-unknown",
+            &api,
+        )
+        .await
+        .is_err());
     }
 
     /// Seed a decryptable access token so the retry tests reach the fake API
@@ -2091,12 +2459,13 @@ mod tests {
             .unwrap()
             .insert(uid.clone(), "ev-retry".to_string());
 
-        let res = patch_owner_event_times_with_config(
+        let res = patch_owner_event_with_config(
             &pool,
             &key,
             &alice,
             &uid,
             &meet_details(&uid),
+            OwnerEventChange::MoveTimes,
             &api,
             &PatchTimesConfig {
                 max_attempts: 3,
@@ -2134,12 +2503,13 @@ mod tests {
             .unwrap()
             .insert(uid.clone(), "ev-gone".to_string());
 
-        let res = patch_owner_event_times_with_config(
+        let res = patch_owner_event_with_config(
             &pool,
             &key,
             &alice,
             &uid,
             &meet_details(&uid),
+            OwnerEventChange::MoveTimes,
             &api,
             &PatchTimesConfig {
                 max_attempts: 3,

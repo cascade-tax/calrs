@@ -483,10 +483,12 @@ pub(super) async fn approve_booking_by_token(
             resource_name: booking_resource_label(&state.pool, &uid).await,
             sequence: booking_ics_sequence(&state.pool, &uid).await,
             attendee_languages: booking_attendee_languages(&state.pool, &uid).await,
+            calendar_links: None,
         };
 
         // Push to CalDAV calendar
-        caldav_push_booking(&state.pool, &state.secret_key, &user_id, &uid, &details).await;
+        let google_notified =
+            caldav_push_booking(&state.pool, &state.secret_key, &user_id, &uid, &details).await;
         resource_push_booking(&state.pool, &state.secret_key, &uid, &details).await;
 
         // Notify watcher teams. An approved reschedule was offered to them when
@@ -529,6 +531,7 @@ pub(super) async fn approve_booking_by_token(
                     guest_reschedule_url.as_deref(),
                     (cancel_notice_min, reschedule_notice_min),
                     reschedule_approval,
+                    google_notified,
                 )
                 .await;
 
@@ -1277,17 +1280,6 @@ pub(super) async fn guest_cancel_booking(
     .await
     .unwrap_or(None);
 
-    // Delete from CalDAV calendar, after the response: these call outside
-    // services (`spawn_after_response`).
-    if let Some(user_id) = host_user_id.clone() {
-        let state = Arc::clone(&state);
-        let uid = uid.clone();
-        spawn_after_response(async move {
-            caldav_delete_booking(&state.pool, &state.secret_key, &user_id, &uid).await;
-            resource_delete_booking(&state.pool, &state.secret_key, &uid).await;
-        });
-    }
-
     // Convert event-type-local stored times into the guest's tz; see #101.
     let stored_tz = get_host_tz(&state.pool, &et_id).await;
     let guest_tz_parsed = guest_timezone.parse::<Tz>().unwrap_or(Tz::UTC);
@@ -1328,10 +1320,18 @@ pub(super) async fn guest_cancel_booking(
     // cancels a reschedule still awaiting approval (#267).
     let details = with_invite_holders(&state.pool, details, prev_status == "pending").await;
 
-    // Send cancellation emails
-    if let Ok(Some(smtp_config)) =
-        crate::email::load_smtp_config(&state.pool, &state.secret_key).await
+    // Delete from the calendar, then send the cancellation emails, all after
+    // the response: these call outside services (`spawn_after_response`).
+    // Cascade: in that order, because a delete from the organizer's Google
+    // calendar has Google email the guest and the attendees its own
+    // cancellation, and they then get no Cascade copy of it.
+    let smtp = crate::email::load_smtp_config(&state.pool, &state.secret_key)
+        .await
+        .ok()
+        .flatten();
     {
+        let state = Arc::clone(&state);
+        let host_user_id = host_user_id.clone();
         let details = details.clone();
         // The host notice goes to whoever hosts the booking, each in their
         // own language: the assigned member, every eligible member of a
@@ -1365,17 +1365,32 @@ pub(super) async fn guest_cancel_booking(
             },
             None => details.clone(),
         };
-        spawn_emails(async move {
-            log_email_result(
-                crate::email::send_guest_cancellation(&smtp_config, &guest_details).await,
-                "guest_cancellation",
-                &details.uid,
-            );
-            log_email_result(
-                crate::email::send_guest_attendee_cancellations(&smtp_config, &guest_details).await,
-                "attendee_cancellation",
-                &details.uid,
-            );
+        spawn_after_response(async move {
+            let mut google_notified = false;
+            if let Some(user_id) = host_user_id.as_deref() {
+                google_notified =
+                    caldav_delete_booking(&state.pool, &state.secret_key, user_id, &details.uid)
+                        .await;
+                resource_delete_booking(&state.pool, &state.secret_key, &details.uid).await;
+            }
+            let Some(smtp_config) = smtp else {
+                return;
+            };
+            if google_notified {
+                tracing::info!(uid = %details.uid, "guest cancellation left to Google's own");
+            } else {
+                log_email_result(
+                    crate::email::send_guest_cancellation(&smtp_config, &guest_details).await,
+                    "guest_cancellation",
+                    &details.uid,
+                );
+                log_email_result(
+                    crate::email::send_guest_attendee_cancellations(&smtp_config, &guest_details)
+                        .await,
+                    "attendee_cancellation",
+                    &details.uid,
+                );
+            }
             for host_details in &host_notices {
                 log_email_result(
                     crate::email::send_host_cancellation(&smtp_config, host_details).await,
@@ -2323,7 +2338,17 @@ pub(super) async fn guest_reschedule_booking(
             // including the legacy fallback for pre-#147 bookings whose
             // event sits on the owner's calendar. Must run before the href
             // is cleared below, which drops the only pointer to it.
-            caldav_delete_booking(&state.pool, &state.secret_key, &host_user_id, &uid).await;
+            // Cascade: silently. A CalDAV DELETE would have Google email the
+            // guest "Canceled event" beside Cascade's pending notice; the
+            // approval re-creates the event and Google invites them again.
+            caldav_delete_booking_with(
+                &state.pool,
+                &state.secret_key,
+                &host_user_id,
+                &uid,
+                GoogleRemoval::Silent,
+            )
+            .await;
             let _ = sqlx::query("UPDATE bookings SET caldav_calendar_href = NULL WHERE id = ?")
                 .bind(&booking_id)
                 .execute(&state.pool)
@@ -2468,7 +2493,9 @@ pub(super) async fn guest_reschedule_booking(
             attendee_languages: booking_attendee_languages(&state.pool, &uid).await,
             ..Default::default()
         };
-        caldav_push_booking(
+        // Cascade: Google emails the guest and the attendees the update
+        // itself when this lands on the organizer's Google calendar.
+        let google_notified = caldav_push_booking(
             &state.pool,
             &state.secret_key,
             &host_user_id,
@@ -2528,49 +2555,53 @@ pub(super) async fn guest_reschedule_booking(
             };
             spawn_emails(async move {
                 let uid = reschedule_details.uid.as_str();
-                // Notify guest with confirmation + ICS
-                log_email_result(
-                    crate::email::send_guest_reschedule_notification(
-                        &smtp_config,
-                        &reschedule_details,
-                        guest_cancel_url.as_deref(),
-                        guest_reschedule_url.as_deref(),
-                    )
-                    .await,
-                    "guest_reschedule_notification",
-                    uid,
-                );
-
-                // The attendees' copy moves with the guest's (#267). A booking
-                // never confirmed before (a request rescheduled once its event
-                // type stopped requiring approval) has not told them yet.
-                if attendees_told {
-                    // Cascade: human-facing times are 12-hour.
-                    let old_time = format!(
-                        "{} \u{2013} {}",
-                        format_time_12h(&reschedule_details.old_start_time),
-                        format_time_12h(&reschedule_details.old_end_time)
-                    );
-                    log_email_result(
-                        crate::email::send_guest_attendee_reschedule(
-                            &smtp_config,
-                            &push_details,
-                            Some((&reschedule_details.old_date, &old_time)),
-                        )
-                        .await,
-                        "attendee_reschedule",
-                        uid,
-                    );
+                if google_notified {
+                    tracing::info!(uid, "guest reschedule email left to Google's own update");
                 } else {
+                    // Notify guest with confirmation + ICS
                     log_email_result(
-                        crate::email::send_guest_attendee_confirmations(
+                        crate::email::send_guest_reschedule_notification(
                             &smtp_config,
-                            &push_details,
+                            &reschedule_details,
+                            guest_cancel_url.as_deref(),
+                            guest_reschedule_url.as_deref(),
                         )
                         .await,
-                        "attendee_confirmation",
+                        "guest_reschedule_notification",
                         uid,
                     );
+
+                    // The attendees' copy moves with the guest's (#267). A booking
+                    // never confirmed before (a request rescheduled once its event
+                    // type stopped requiring approval) has not told them yet.
+                    if attendees_told {
+                        // Cascade: human-facing times are 12-hour.
+                        let old_time = format!(
+                            "{} \u{2013} {}",
+                            format_time_12h(&reschedule_details.old_start_time),
+                            format_time_12h(&reschedule_details.old_end_time)
+                        );
+                        log_email_result(
+                            crate::email::send_guest_attendee_reschedule(
+                                &smtp_config,
+                                &push_details,
+                                Some((&reschedule_details.old_date, &old_time)),
+                            )
+                            .await,
+                            "attendee_reschedule",
+                            uid,
+                        );
+                    } else {
+                        log_email_result(
+                            crate::email::send_guest_attendee_confirmations(
+                                &smtp_config,
+                                &push_details,
+                            )
+                            .await,
+                            "attendee_confirmation",
+                            uid,
+                        );
+                    }
                 }
 
                 // Notify host

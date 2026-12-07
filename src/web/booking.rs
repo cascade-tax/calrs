@@ -833,6 +833,7 @@ pub(super) async fn handle_group_booking(
         resource_name: booking_resource_label(&state.pool, &uid).await,
         sequence: 0,
         attendee_languages: Vec::new(),
+        calendar_links: None,
     };
 
     // For confirmed bookings, push to CalDAV and notify watchers regardless of
@@ -842,8 +843,9 @@ pub(super) async fn handle_group_booking(
     let push_fallback_user = assigned_user_id
         .clone()
         .unwrap_or_else(|| member_contacts[0].0.clone());
+    let mut google_notified = false;
     if !needs_approval {
-        caldav_push_booking(
+        google_notified = caldav_push_booking(
             &state.pool,
             &state.secret_key,
             &push_fallback_user,
@@ -919,6 +921,7 @@ pub(super) async fn handle_group_booking(
             guest_reschedule_url,
             cancel_notice_min,
             reschedule_notice_min,
+            google_notified,
         });
     }
 
@@ -1516,12 +1519,14 @@ async fn handle_dynamic_group_booking(
         resource_name: booking_resource_label(&state.pool, &uid).await,
         sequence: 0,
         attendee_languages: Vec::new(),
+        calendar_links: None,
     };
 
     // Push confirmed bookings to the owner's CalDAV regardless of SMTP.
     // ICS includes co-participants as ATTENDEEs.
+    let mut google_notified = false;
     if !needs_approval {
-        caldav_push_booking(
+        google_notified = caldav_push_booking(
             &state.pool,
             &state.secret_key,
             &owner_user_id,
@@ -1572,6 +1577,7 @@ async fn handle_dynamic_group_booking(
             guest_reschedule_url,
             cancel_notice_min,
             reschedule_notice_min,
+            google_notified,
         });
     }
 
@@ -2191,12 +2197,16 @@ pub(super) async fn handle_booking_for_user(
             resource_name: booking_resource_label(&state.pool, &uid).await,
             sequence: 0,
             attendee_languages: Vec::new(),
+            calendar_links: None,
         };
 
         // Push confirmed bookings to CalDAV regardless of SMTP availability.
+        let mut google_notified = false;
         if !needs_approval {
             if let Some(uid_user) = host_user_id.as_deref() {
-                caldav_push_booking(&state.pool, &state.secret_key, uid_user, &uid, &details).await;
+                google_notified =
+                    caldav_push_booking(&state.pool, &state.secret_key, uid_user, &uid, &details)
+                        .await;
                 resource_push_booking(&state.pool, &state.secret_key, &uid, &details).await;
             }
         }
@@ -2241,6 +2251,7 @@ pub(super) async fn handle_booking_for_user(
                 guest_reschedule_url,
                 cancel_notice_min,
                 reschedule_notice_min,
+                google_notified,
             });
         }
     }
@@ -3048,12 +3059,16 @@ pub(super) async fn handle_booking(
             resource_name: booking_resource_label(&state.pool, &uid).await,
             sequence: 0,
             attendee_languages: Vec::new(),
+            calendar_links: None,
         };
 
         // Push confirmed bookings to CalDAV regardless of SMTP availability.
+        let mut google_notified = false;
         if !needs_approval {
             if let Some(uid_user) = host_user_id.as_deref() {
-                caldav_push_booking(&state.pool, &state.secret_key, uid_user, &uid, &details).await;
+                google_notified =
+                    caldav_push_booking(&state.pool, &state.secret_key, uid_user, &uid, &details)
+                        .await;
                 resource_push_booking(&state.pool, &state.secret_key, &uid, &details).await;
             }
         }
@@ -3098,6 +3113,7 @@ pub(super) async fn handle_booking(
                 guest_reschedule_url,
                 cancel_notice_min,
                 reschedule_notice_min,
+                google_notified,
             });
         }
     }

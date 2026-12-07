@@ -199,6 +199,27 @@ pub struct BookingDetails {
     /// and reads their copies in their own language. Every other attendee
     /// reads the booking's language. See `attendee_lang`.
     pub attendee_languages: Vec<(String, String)>,
+    /// Cascade: the guest's own booking links, written into the calendar
+    /// event's description by the write-back so they reach the guest in the
+    /// invitation a Google calendar sends itself. Filled from the stored
+    /// tokens just before each write (`web::booking_guest_links`); `None`
+    /// everywhere else, and always on shared resource calendars.
+    pub calendar_links: Option<CalendarLinks>,
+}
+
+/// Cascade: the guest-facing links written into a calendar event's
+/// description, in the language the guest booked in.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct CalendarLinks {
+    pub reschedule_url: Option<String>,
+    pub cancel_url: Option<String>,
+    /// The event type's notice windows, stated under the links as the
+    /// confirmation email states them. The pages behind the links enforce
+    /// them.
+    pub reschedule_notice_min: Option<i32>,
+    pub cancel_notice_min: Option<i32>,
+    /// `bookings.language`; `None` reads English.
+    pub language: Option<String>,
 }
 
 #[derive(Clone, Default)]

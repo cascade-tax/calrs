@@ -64,9 +64,18 @@ fn summarize(failures: &[(String, String)]) -> String {
     }
 }
 
+/// What a push did across every calendar the booking belongs to.
+#[derive(Default)]
+pub(super) struct PushOutcome {
+    /// (user id, message) per source that was not written; empty on success.
+    pub(super) failures: Vec<(String, String)>,
+    /// Google emailed the guest about this change itself
+    /// (`google_mails_attendees`).
+    pub(super) google_notified: bool,
+}
+
 /// Push a booking to every calendar it belongs to (see
-/// `booking_write_targets`) and record the outcome on the booking. Returns
-/// the failures as (user id, message), empty on success.
+/// `booking_write_targets`) and record the outcome on the booking.
 pub(super) async fn push_and_record(
     pool: &SqlitePool,
     key: &[u8; 32],
@@ -74,34 +83,28 @@ pub(super) async fn push_and_record(
     booking_uid: &str,
     details: &crate::email::BookingDetails,
     kind: PushKind,
-) -> Vec<(String, String)> {
-    let mut failures = Vec::new();
+) -> PushOutcome {
+    // Cascade: every copy carries the guest's current links in its
+    // description, read from the row so a reschedule writes the rotated ones
+    // and a retry the same ones as the first push.
+    let details = &crate::email::BookingDetails {
+        calendar_links: super::booking_guest_links(pool, booking_uid).await,
+        ..details.clone()
+    };
+    let mut outcome = PushOutcome::default();
     for target in super::booking_write_targets(pool, booking_uid, user_id).await {
-        // The only host-language text in the event is the phone label, and
-        // each copy belongs to its target: every collective member reads it
-        // in their own language, and a caller that left `host_language`
-        // unset (a claim) no longer falls back to English (#266).
-        let localized;
-        let details = if details.guest_phone.is_some() {
-            localized = crate::email::BookingDetails {
-                host_language: crate::email::user_language(pool, &target).await,
-                ..details.clone()
-            };
-            &localized
-        } else {
-            details
-        };
-        for msg in
-            super::caldav_push_booking_for_user(pool, key, &target, booking_uid, details).await
-        {
-            failures.push((target.clone(), msg));
+        let pushed =
+            super::caldav_push_booking_for_user(pool, key, &target, booking_uid, details).await;
+        outcome.google_notified |= pushed.google_notified;
+        for msg in pushed.failures {
+            outcome.failures.push((target.clone(), msg));
         }
     }
-    let attempts = record_outcome(pool, booking_uid, &failures, kind, Utc::now()).await;
+    let attempts = record_outcome(pool, booking_uid, &outcome.failures, kind, Utc::now()).await;
     if kind == PushKind::Retry && attempts >= ALERT_AFTER_ATTEMPTS {
-        alert_hosts_once(pool, key, booking_uid, details, &failures).await;
+        alert_hosts_once(pool, key, booking_uid, details, &outcome.failures).await;
     }
-    failures
+    outcome
 }
 
 /// Failed attempts after which the host is emailed: the initial push and two
@@ -372,8 +375,8 @@ pub(crate) async fn retry_failed_writebacks(
             continue;
         };
         attempted += 1;
-        let failures = push_and_record(pool, key, &owner_id, uid, &details, PushKind::Retry).await;
-        if failures.is_empty() {
+        let outcome = push_and_record(pool, key, &owner_id, uid, &details, PushKind::Retry).await;
+        if outcome.failures.is_empty() {
             tracing::info!(uid = %uid, "calendar write-back retry succeeded");
         }
 

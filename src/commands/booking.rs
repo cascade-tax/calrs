@@ -462,8 +462,12 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: BookingCommands) -> Res
                         None
                     })
                     .flatten();
+                    // Cascade: a delete from the organizer's Google calendar
+                    // has Google email the guest its own cancellation.
+                    let mut google_notified = false;
                     if let Some(user_id) = &host_user_id {
-                        crate::web::caldav_delete_booking(pool, key, user_id, &uid).await;
+                        google_notified =
+                            crate::web::caldav_delete_booking(pool, key, user_id, &uid).await;
                     }
                     crate::web::resource_delete_booking(pool, key, &uid).await;
 
@@ -533,12 +537,6 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: BookingCommands) -> Res
                             let details =
                                 crate::web::with_invite_holders(pool, details, false).await;
 
-                            print!(
-                                "  {} Sending cancellation to {}… ",
-                                "…".dimmed(),
-                                guest_email
-                            );
-                            io::stdout().flush().unwrap();
                             // The guest's CANCEL carries the invite's ORGANIZER
                             // (the assigned member, or a collective booking's
                             // stored organizer, #161), or calendar clients that
@@ -554,24 +552,42 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: BookingCommands) -> Res
                                     }
                                     None => details.clone(),
                                 };
-                            match crate::email::send_guest_cancellation(
-                                &smtp_config,
-                                &guest_details,
-                            )
-                            .await
-                            {
-                                Ok(_) => println!("{}", "sent".green()),
-                                Err(e) => println!("{} {}", "failed:".red(), e),
+                            if google_notified {
+                                println!(
+                                    "  {} Google emailed {} the cancellation",
+                                    "…".dimmed(),
+                                    guest_email
+                                );
+                            } else {
+                                print!(
+                                    "  {} Sending cancellation to {}… ",
+                                    "…".dimmed(),
+                                    guest_email
+                                );
+                                io::stdout().flush().unwrap();
+                                match crate::email::send_guest_cancellation(
+                                    &smtp_config,
+                                    &guest_details,
+                                )
+                                .await
+                                {
+                                    Ok(_) => println!("{}", "sent".green()),
+                                    Err(e) => println!("{} {}", "failed:".red(), e),
+                                }
+                                for attendee in &guest_details.additional_attendees {
+                                    println!(
+                                        "  {} Sending cancellation to {}",
+                                        "…".dimmed(),
+                                        attendee
+                                    );
+                                }
+                                // Failures are logged per attendee.
+                                let _ = crate::email::send_guest_attendee_cancellations(
+                                    &smtp_config,
+                                    &guest_details,
+                                )
+                                .await;
                             }
-                            for attendee in &guest_details.additional_attendees {
-                                println!("  {} Sending cancellation to {}", "…".dimmed(), attendee);
-                            }
-                            // Failures are logged per attendee.
-                            let _ = crate::email::send_guest_attendee_cancellations(
-                                &smtp_config,
-                                &guest_details,
-                            )
-                            .await;
 
                             print!(
                                 "  {} Sending cancellation to {}… ",

@@ -580,6 +580,62 @@ pub(super) fn host_time_display_exact(
     host_time_display(date, start_time, end_time, guest_timezone, host_timezone)
 }
 
+/// Cascade: the guest's booking links as description lines, in the language
+/// the guest booked in: Reschedule and Cancel when the booking has them, then
+/// the event type's notice windows as the confirmation email states them.
+/// Event types have no switch that turns a link off; the pages behind the
+/// links enforce the notice windows.
+pub fn calendar_links_lines(links: &CalendarLinks) -> Vec<String> {
+    let lang = lang_or_en(links.language.as_deref());
+    let mut lines = Vec::new();
+    if let Some(url) = &links.reschedule_url {
+        lines.push(format!("{}: {}", t(lang, "email-action-reschedule"), url));
+    }
+    if let Some(url) = &links.cancel_url {
+        lines.push(format!(
+            "{}: {}",
+            t(lang, "email-action-cancel-booking"),
+            url
+        ));
+    }
+    let notice = |shown: bool, minutes: Option<i32>, key: &str| {
+        minutes
+            .filter(|m| shown && *m > 0)
+            .map(|m| ta(lang, key, [("minutes", m.to_string().as_str())]))
+    };
+    lines.extend(notice(
+        links.reschedule_url.is_some(),
+        links.reschedule_notice_min,
+        "email-confirm-reschedule-notice",
+    ));
+    lines.extend(notice(
+        links.cancel_url.is_some(),
+        links.cancel_notice_min,
+        "email-confirm-cancel-notice",
+    ));
+    lines
+}
+
+/// Cascade: the description the write-back gives the calendar event, as
+/// plain text for the Calendar API: what the guest wrote (on one line, as the
+/// CalDAV copy has it), a blank line, then `calendar_links_lines`. Never the
+/// guest's phone. `None` when there is nothing to say.
+pub fn calendar_event_description(details: &BookingDetails) -> Option<String> {
+    let notes = details
+        .notes
+        .as_deref()
+        .map(|n| n.replace('\r', "").replace('\n', " ").trim().to_string())
+        .filter(|n| !n.is_empty());
+    let links = details
+        .calendar_links
+        .as_ref()
+        .map(calendar_links_lines)
+        .filter(|lines| !lines.is_empty())
+        .map(|lines| lines.join("\n"));
+    let parts: Vec<String> = notes.into_iter().chain(links).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 /// Generate an .ics VCALENDAR string for a booking
 pub fn generate_ics(details: &BookingDetails, method: &str) -> String {
     generate_ics_impl(details, method, false, true)
@@ -605,6 +661,15 @@ pub fn generate_ics_caldav(details: &BookingDetails) -> String {
     generate_ics_impl(details, "", true, true)
 }
 
+/// Cascade: the write-back copy with no ATTENDEE. Google emails every
+/// attendee of an event its organizer's calendar receives over CalDAV,
+/// whatever SCHEDULE-AGENT says; the Google Meet path writes the event
+/// without them, attaches the conference, and only then adds the attendees
+/// through the Calendar API, so Google's one invitation carries the Meet.
+pub fn generate_ics_caldav_unattended(details: &BookingDetails) -> String {
+    generate_ics_impl(details, "", true, false)
+}
+
 fn generate_ics_impl(
     details: &BookingDetails,
     method: &str,
@@ -627,30 +692,36 @@ fn generate_ics_impl(
         .as_ref()
         .map(|l| format!("LOCATION:{}\r\n", sanitize_ics(l)))
         .unwrap_or_default();
-    // The phone goes only into the host's own calendar copy (#261): an email
-    // attachment also reaches additional attendees, who have no use for it.
-    let phone = details
-        .guest_phone
-        .as_ref()
-        .filter(|p| schedule_agent_client && !p.trim().is_empty())
-        .map(|p| {
-            sanitize_ics(&format!(
-                "{} {}",
-                t(host_lang(details), "email-detail-phone"),
-                p
-            ))
-        });
+    // Cascade: no copy carries the guest's phone. Google shares the
+    // organizer's description with every attendee (guest-added attendees and
+    // collective co-hosts alike); host emails and the dashboard show it.
     let notes = details
         .notes
         .as_ref()
         .filter(|n| !n.trim().is_empty())
         .map(|n| sanitize_ics(n));
-    let description: Vec<String> = phone.into_iter().chain(notes).collect();
+    // The guest's links ride on the write-back only: Google mails that
+    // description to the attendees itself (see `calendar_links_lines`).
+    let links = details
+        .calendar_links
+        .as_ref()
+        .filter(|_| schedule_agent_client)
+        .map(calendar_links_lines)
+        .filter(|lines| !lines.is_empty())
+        .map(|lines| {
+            lines
+                .iter()
+                .map(|l| sanitize_ics(l))
+                .collect::<Vec<_>>()
+                .join("\\n")
+        });
+    let description: Vec<String> = notes.into_iter().chain(links).collect();
     let description_line = if description.is_empty() {
         String::new()
     } else {
-        // `\n` is the escaped line break of an RFC 5545 TEXT value.
-        format!("DESCRIPTION:{}\r\n", description.join("\\n"))
+        // `\n` is the escaped line break of an RFC 5545 TEXT value; a blank
+        // line separates what the guest wrote from the links.
+        format!("DESCRIPTION:{}\r\n", description.join("\\n\\n"))
     };
     let valarm = details
         .reminder_minutes

@@ -107,6 +107,26 @@ branch is based on the production release pinned by
   `METHOD:PUBLISH` copy without ATTENDEE lines; guest mail, the guest's
   calendar download and CalDAV write-back keep their attendees. An upstream
   port drops these as already present.
+- One email per booking event when Google invites the guest. Google runs its
+  own scheduling for a CalDAV write to the organizer's own Google calendar and
+  ignores `SCHEDULE-AGENT=CLIENT` (measured 2026-12-07): a PUT that creates
+  the event emails an invitation, a later PUT an update, a DELETE a
+  cancellation. When such a write or delete is verified on the host's own
+  OAuth Google calendar (`google_mails_attendees`), Cascade sends the guest
+  and the guest-added attendees no confirmation, reschedule notice or
+  cancellation of its own; host emails are unchanged. Any other outcome (no
+  write-back, a refused or unreadable write, another provider, a co-host's
+  calendar, approval pending) keeps Cascade's guest emails, so a failure
+  gives a duplicate rather than silence. The CalDAV copy's description holds
+  the notes plus the guest's Reschedule and Cancel links in the guest's
+  language (with the notice windows); the guest phone is never written to the
+  shared event. A Google Meet booking PUTs the event without attendees,
+  attaches Meet, then adds the attendees (all required) with the Calendar API
+  and `sendUpdates=all`, so Google's one invitation carries the Meet link; a
+  Meet reschedule patches the times the same way. A dashboard cancellation
+  with a reason, and a reschedule sent for approval, delete the Google event
+  with `sendUpdates=none` so Cascade's email is the guest's one; if that
+  quiet delete fails, the CalDAV delete runs and the reason still goes out.
 
 The deployment repository's weekly upstream review compares this branch with
 `olivierlambert/calrs`, reviews new releases and security changes, and reports
@@ -122,7 +142,7 @@ builder layers across Cloud Build workers. Build release images with:
 gcloud builds submit . \
   --project cascade-calendar-prod \
   --config cloudbuild.yaml \
-  --substitutions _TAG=1.20.6-cascade.6
+  --substitutions _TAG=1.20.6-cascade.7
 ```
 
 The `build-cache` tag is build infrastructure, not a deployable release. Pin

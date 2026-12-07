@@ -1213,18 +1213,6 @@ pub(super) async fn cancel_booking(
 
     tracing::info!(booking_id = %bid, status = new_status, "booking {}", new_status);
 
-    // The calendar deletes call outside services: they run after the
-    // redirect, as the approval's write-back does (`spawn_after_response`).
-    if !was_pending {
-        let state = Arc::clone(&state);
-        let user_id = user.id.clone();
-        let uid = uid.clone();
-        spawn_after_response(async move {
-            caldav_delete_booking(&state.pool, &state.secret_key, &user_id, &uid).await;
-            resource_delete_booking(&state.pool, &state.secret_key, &uid).await;
-        });
-    }
-
     // Convert event-type-local stored times into the guest's tz; see #101.
     // Computed once, outside the SMTP-only block, so SMS can use it too.
     let stored_tz = get_host_tz(&state.pool, &et_id).await;
@@ -1279,29 +1267,77 @@ pub(super) async fn cancel_booking(
         None => details.clone(),
     };
 
-    if let Ok(Some(smtp_config)) =
-        crate::email::load_smtp_config(&state.pool, &state.secret_key).await
+    // The calendar deletes call outside services: they run after the
+    // redirect, as the approval's write-back does (`spawn_after_response`),
+    // and the emails after them. Cascade: a delete from the organizer's
+    // Google calendar has Google email the guest and the attendees its own
+    // cancellation, and they then get no Cascade copy of it. A host who
+    // wrote a reason gets the delete done quietly instead, so the guest
+    // reads it in Cascade's cancellation: Google's cannot carry it.
+    let smtp = crate::email::load_smtp_config(&state.pool, &state.secret_key)
+        .await
+        .ok()
+        .flatten();
     {
+        let state = Arc::clone(&state);
+        let user_id = user.id.clone();
         let details = details.clone();
         let guest_details = guest_details.clone();
-        spawn_emails(async move {
-            log_email_result(
-                crate::email::send_guest_attendee_cancellations(&smtp_config, &guest_details).await,
-                "attendee_cancellation",
-                &details.uid,
-            );
+        let removal = if details.reason.is_some() {
+            GoogleRemoval::Silent
+        } else {
+            GoogleRemoval::Notify
+        };
+        spawn_after_response(async move {
+            let mut google_notified = false;
+            if !was_pending {
+                google_notified = caldav_delete_booking_with(
+                    &state.pool,
+                    &state.secret_key,
+                    &user_id,
+                    &details.uid,
+                    removal,
+                )
+                .await;
+                resource_delete_booking(&state.pool, &state.secret_key, &details.uid).await;
+            }
+            let Some(smtp_config) = smtp else {
+                return;
+            };
             if was_pending {
+                log_email_result(
+                    crate::email::send_guest_attendee_cancellations(&smtp_config, &guest_details)
+                        .await,
+                    "attendee_cancellation",
+                    &details.uid,
+                );
                 log_email_result(
                     crate::email::send_guest_decline_notice(&smtp_config, &guest_details).await,
                     "guest_decline_notice",
                     &details.uid,
                 );
             } else {
-                log_email_result(
-                    crate::email::send_guest_cancellation(&smtp_config, &guest_details).await,
-                    "guest_cancellation",
-                    &details.uid,
-                );
+                // A reason only Cascade's email carries: when the quiet
+                // delete fell back to one Google announces, the guest gets
+                // both rather than lose it.
+                if google_notified && details.reason.is_none() {
+                    tracing::info!(uid = %details.uid, "guest cancellation left to Google's own");
+                } else {
+                    log_email_result(
+                        crate::email::send_guest_attendee_cancellations(
+                            &smtp_config,
+                            &guest_details,
+                        )
+                        .await,
+                        "attendee_cancellation",
+                        &details.uid,
+                    );
+                    log_email_result(
+                        crate::email::send_guest_cancellation(&smtp_config, &guest_details).await,
+                        "guest_cancellation",
+                        &details.uid,
+                    );
+                }
                 log_email_result(
                     crate::email::send_host_cancellation(&smtp_config, &details).await,
                     "host_cancellation",
@@ -1594,10 +1630,12 @@ pub(super) async fn confirm_booking(
             resource_name: booking_resource_label(&state.pool, &uid).await,
             sequence: booking_ics_sequence(&state.pool, &uid).await,
             attendee_languages: booking_attendee_languages(&state.pool, &uid).await,
+            calendar_links: None,
         };
 
         // Push to CalDAV calendar
-        caldav_push_booking(&state.pool, &state.secret_key, &user.id, &uid, &details).await;
+        let google_notified =
+            caldav_push_booking(&state.pool, &state.secret_key, &user.id, &uid, &details).await;
         resource_push_booking(&state.pool, &state.secret_key, &uid, &details).await;
 
         // Notify watcher teams, as the token approve path does: a booking that
@@ -1661,6 +1699,7 @@ pub(super) async fn confirm_booking(
                     guest_reschedule_url.as_deref(),
                     (cancel_notice_min, reschedule_notice_min),
                     reschedule_approval,
+                    google_notified,
                 )
                 .await;
 

@@ -295,11 +295,14 @@ async fn retry_success_clears_the_error_without_duplicating() {
     assert_eq!(dav.stored(), 1, "a re-push must not add a second event");
 }
 
-/// #266: the retry rebuilt the event without the guest phone, so a booking
-/// whose first push failed reached the host's calendar with the notes and
-/// no phone once a retry landed.
+/// #266: a retry rebuilds the event with the same guest input as the first
+/// push: the notes. Cascade: and the guest's links, never the phone, which
+/// Google would show every attendee.
 #[tokio::test]
-async fn a_retried_writeback_keeps_the_guest_phone_and_notes() {
+async fn a_retried_writeback_keeps_the_notes_and_links_but_not_the_phone() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let _vars = crate::test_support::EnvGuard::new();
+    std::env::set_var("CALRS_BASE_URL", "https://cal.test");
     let (pool, dav, host, id, uid) = writeback_fixture(DavMode::Reject).await;
     sqlx::query(
         "UPDATE event_types SET sms_phone_mode = 'optional' \
@@ -326,15 +329,25 @@ async fn a_retried_writeback_keeps_the_guest_phone_and_notes() {
         1
     );
     let event = dav.only_event();
-    assert!(event.contains("+33612345678"), "{event}");
+    assert!(!event.contains("+33612345678"), "{event}");
     assert!(event.contains("Bring the quote"), "{event}");
+    let cancel_token: String = sqlx::query_scalar("SELECT cancel_token FROM bookings WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let unfolded = event.replace("\r\n ", "");
+    assert!(
+        unfolded.contains(&format!("https://cal.test/booking/cancel/{cancel_token}")),
+        "{event}"
+    );
 }
 
-/// #266: a claim re-pushed the host's event with no `host_language`, so the
-/// phone label fell back to English, and listed the claimant before the
-/// attendees the guest invited, the reverse of every later push.
+/// #266: a claim listed the claimant before the attendees the guest invited,
+/// the reverse of every later push. Cascade: and the re-pushed event carries
+/// no phone, in any language.
 #[tokio::test]
-async fn a_claim_keeps_the_host_language_and_the_attendee_order() {
+async fn a_claim_keeps_the_attendee_order_and_no_phone() {
     let _env = crate::test_support::ENV_LOCK.lock().await;
     let (app, pool, _, et_id) = setup_test_app().await;
     let host: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'test@example.com'")
@@ -390,7 +403,7 @@ async fn a_claim_keeps_the_host_language_and_the_attendee_order() {
     assert!(response.status().is_success(), "{}", response.status());
 
     let event = dav.only_event();
-    assert!(event.contains("Téléphone : +33612345678"), "{event}");
+    assert!(!event.contains("+33612345678"), "{event}");
     let friend = event.find("mailto:friend@test.com").expect("friend listed");
     let claimant = event
         .find("mailto:watcher@test.com")
@@ -737,4 +750,268 @@ async fn sources_dashboard_shows_the_sync_error() {
         body.contains("PROPFIND returned 401 Unauthorized"),
         "{body}"
     );
+}
+
+// --- Cascade: one email per booking event when Google invites the guest ---
+
+/// A Google write source on the mock server whose calendar is
+/// `calendar_email`'s own, as an OAuth-connected Google calendar is.
+async fn seed_google_write_source(
+    pool: &SqlitePool,
+    user_id: &str,
+    base: &str,
+    calendar_email: &str,
+) -> String {
+    let account_id: String = sqlx::query_scalar("SELECT id FROM accounts WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let source_id = uuid::Uuid::new_v4().to_string();
+    let href = format!(
+        "/dav/caldav/v2/{}/events/",
+        urlencoding::encode(calendar_email)
+    );
+    let expires = (Utc::now() + Duration::hours(2)).to_rfc3339();
+    sqlx::query(
+        "INSERT INTO caldav_sources (id, account_id, name, url, username, enabled, write_calendar_href, \
+         auth_type, oauth2_provider, access_token_enc, token_expires_at) \
+         VALUES (?, ?, 'Google', ?, ?, 1, ?, 'oauth2', 'google', ?, ?)",
+    )
+    .bind(&source_id)
+    .bind(&account_id)
+    .bind(base)
+    .bind(calendar_email)
+    .bind(&href)
+    .bind(crate::crypto::encrypt_password(&[0u8; 32], "token").unwrap())
+    .bind(&expires)
+    .execute(pool)
+    .await
+    .unwrap();
+    source_id
+}
+
+#[test]
+fn google_mails_attendees_only_from_the_organizers_own_google_calendar() {
+    let own = "https://apidata.googleusercontent.com/caldav/v2/host%40firm.test/events/";
+    assert!(google_mails_attendees(
+        "oauth2",
+        Some("google"),
+        own,
+        "Host@Firm.test"
+    ));
+    // A co-host's or a shared calendar: that copy sends nothing.
+    assert!(!google_mails_attendees(
+        "oauth2",
+        Some("google"),
+        "https://apidata.googleusercontent.com/caldav/v2/other%40firm.test/events/",
+        "host@firm.test"
+    ));
+    // Any other server, or Google over a password, gets Cascade's emails.
+    assert!(!google_mails_attendees(
+        "basic",
+        None,
+        own,
+        "host@firm.test"
+    ));
+    assert!(!google_mails_attendees(
+        "oauth2",
+        Some("microsoft"),
+        own,
+        "host@firm.test"
+    ));
+    assert!(!google_mails_attendees(
+        "oauth2",
+        Some("google"),
+        "/dav/cal/",
+        "host@firm.test"
+    ));
+}
+
+/// Book the test event type as `guest` and wait for the background work.
+async fn book_as(app: &Router, guest: &str) {
+    let csrf = "csrf-google-invite";
+    let form = format!(
+        "_csrf={}&date={}&time=10%3A00&name=Google+Guest&email={}&notes=Agenda&tz=UTC",
+        csrf,
+        far_future_monday(),
+        urlencoding::encode(guest)
+    );
+    let response = app
+        .clone()
+        .oneshot(post_form_unauthed(
+            "/u/testuser/test-meeting/book",
+            csrf,
+            &form,
+        ))
+        .await
+        .unwrap();
+    assert!(response.status() == 200 || response.status().is_redirection());
+    settle_background().await;
+}
+
+async fn booking_tokens(pool: &SqlitePool, guest: &str) -> (String, String, String) {
+    sqlx::query_as("SELECT uid, cancel_token, reschedule_token FROM bookings WHERE guest_email = ?")
+        .bind(guest)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The host's own Google calendar emails the guest Google's invitation when
+/// the event is written there, so Cascade sends the guest nothing more. The
+/// event carries the guest's links and no phone; the host still hears from
+/// Cascade.
+#[tokio::test]
+async fn a_booking_google_invites_the_guest_to_sends_no_second_confirmation() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let _vars = crate::test_support::EnvGuard::new();
+    std::env::set_var("CALRS_BASE_URL", "https://cal.test");
+    let (app, pool, _, _) = setup_test_app().await;
+    let (port, mails) = spawn_capturing_mta().await;
+    use_capturing_mta(&pool, port).await;
+    let host: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (base, dav) = spawn_mock_dav(DavMode::Ok).await;
+    seed_google_write_source(&pool, &host, &base, "test@example.com").await;
+
+    book_as(&app, "invited@test.com").await;
+
+    assert!(
+        settled_mails_to(&mails, "invited@test.com")
+            .await
+            .is_empty(),
+        "Google's invitation is the guest's one email"
+    );
+    assert!(!settled_mails_to(&mails, "test@example.com")
+        .await
+        .is_empty());
+    let (_, cancel, reschedule) = booking_tokens(&pool, "invited@test.com").await;
+    let event = dav.only_event().replace("\r\n ", "");
+    assert!(
+        event.contains(&format!("https://cal.test/booking/cancel/{cancel}")),
+        "{event}"
+    );
+    assert!(
+        event.contains(&format!("https://cal.test/booking/reschedule/{reschedule}")),
+        "{event}"
+    );
+    assert!(event.contains("ATTENDEE"), "{event}");
+}
+
+/// A Google calendar that is not the organizer's, or a write Google refused,
+/// sends nothing to the guest, so Cascade's confirmation still goes out.
+#[tokio::test]
+async fn the_guest_keeps_cascades_confirmation_when_google_will_not_send_one() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let _vars = crate::test_support::EnvGuard::new();
+    std::env::set_var("CALRS_BASE_URL", "https://cal.test");
+    for (mode, calendar, guest) in [
+        (DavMode::Ok, "shared@example.com", "shared-cal@test.com"),
+        (DavMode::Reject, "test@example.com", "refused@test.com"),
+        (DavMode::Drop, "test@example.com", "unreadable@test.com"),
+    ] {
+        let (app, pool, _, _) = setup_test_app().await;
+        let (port, mails) = spawn_capturing_mta().await;
+        use_capturing_mta(&pool, port).await;
+        let host: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let (base, _dav) = spawn_mock_dav(mode).await;
+        seed_google_write_source(&pool, &host, &base, calendar).await;
+
+        book_as(&app, guest).await;
+
+        let to_guest = settled_mails_to(&mails, guest).await;
+        assert_eq!(to_guest.len(), 1, "{mode:?} on {calendar}: {to_guest:?}");
+    }
+}
+
+/// The plain CalDAV path is unchanged: Cascade confirms to the guest.
+#[tokio::test]
+async fn a_password_caldav_calendar_still_gets_cascades_confirmation() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let (app, pool, _, _) = setup_test_app().await;
+    let (port, mails) = spawn_capturing_mta().await;
+    use_capturing_mta(&pool, port).await;
+    let host: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (base, dav) = spawn_mock_dav(DavMode::Ok).await;
+    seed_write_source(&pool, &host, &base).await;
+
+    book_as(&app, "plain@test.com").await;
+
+    assert_eq!(settled_mails_to(&mails, "plain@test.com").await.len(), 1);
+    assert_eq!(dav.stored(), 1);
+}
+
+/// A guest reschedule and cancellation through the links are each one email
+/// from Google: Cascade tells only the host.
+#[tokio::test]
+async fn guest_reschedule_and_cancel_leave_the_guest_emails_to_google() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let _vars = crate::test_support::EnvGuard::new();
+    std::env::set_var("CALRS_BASE_URL", "https://cal.test");
+    let (app, pool, _, _) = setup_test_app().await;
+    let (port, mails) = spawn_capturing_mta().await;
+    use_capturing_mta(&pool, port).await;
+    let host: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (base, dav) = spawn_mock_dav(DavMode::Ok).await;
+    seed_google_write_source(&pool, &host, &base, "test@example.com").await;
+    book_as(&app, "mover@test.com").await;
+    let host_mails = settled_mails_to(&mails, "test@example.com").await.len();
+    let puts = dav.puts();
+
+    let (_, _, reschedule) = booking_tokens(&pool, "mover@test.com").await;
+    let csrf = "csrf-google-move";
+    let new_date = (chrono::NaiveDate::parse_from_str(&far_future_monday(), "%Y-%m-%d").unwrap()
+        + Duration::days(1))
+    .format("%Y-%m-%d")
+    .to_string();
+    let response = app
+        .clone()
+        .oneshot(post_form_unauthed(
+            &format!("/booking/reschedule/{reschedule}"),
+            csrf,
+            &format!("_csrf={csrf}&date={new_date}&time=11%3A00&tz=UTC"),
+        ))
+        .await
+        .unwrap();
+    assert!(response.status() == 200 || response.status().is_redirection());
+    settle_background().await;
+    assert!(dav.puts() > puts, "the move is written to Google");
+    assert!(settled_mails_to(&mails, "mover@test.com").await.is_empty());
+    let after_move = settled_mails_to(&mails, "test@example.com").await.len();
+    assert!(after_move > host_mails, "the host still hears of the move");
+    // The rewritten event carries the rotated links.
+    let (_, cancel, _) = booking_tokens(&pool, "mover@test.com").await;
+    let event = dav.only_event().replace("\r\n ", "");
+    assert!(
+        event.contains(&format!("https://cal.test/booking/cancel/{cancel}")),
+        "{event}"
+    );
+
+    let csrf = "csrf-google-cancel";
+    let response = app
+        .clone()
+        .oneshot(post_form_unauthed(
+            &format!("/booking/cancel/{cancel}"),
+            csrf,
+            &format!("_csrf={csrf}"),
+        ))
+        .await
+        .unwrap();
+    assert!(response.status().is_success() || response.status().is_redirection());
+    settle_background().await;
+    assert_eq!(dav.stored(), 0, "the event is deleted from Google");
+    assert!(settled_mails_to(&mails, "mover@test.com").await.is_empty());
+    assert!(settled_mails_to(&mails, "test@example.com").await.len() > after_move);
 }

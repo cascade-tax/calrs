@@ -7,13 +7,18 @@ use super::*;
 /// Push a confirmed booking to the calendar(s) it belongs to: the assigned
 /// member's, every member's for collective team event types, or the given
 /// user's for personal bookings (see [`booking_write_targets`]).
+///
+/// Returns whether Google itself told the guest (see
+/// [`google_mails_attendees`]): the guest's invitation, update or Meet
+/// invitation went out from the organizer's Google calendar, so the caller
+/// sends no guest-facing email of its own for this change.
 pub(super) async fn caldav_push_booking(
     pool: &SqlitePool,
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
     details: &crate::email::BookingDetails,
-) {
+) -> bool {
     // Records the outcome on the booking: a failure is retried from the
     // background loop and shown to the host (#162).
     writeback::push_and_record(
@@ -24,7 +29,37 @@ pub(super) async fn caldav_push_booking(
         details,
         writeback::PushKind::Fresh,
     )
-    .await;
+    .await
+    .google_notified
+}
+
+/// Cascade: whether Google itself emails the event's attendees when this
+/// write-back source changes it. Measured on 2026-12-07 against
+/// arthur@cascade.tax: Google runs its own scheduling for a CalDAV write to
+/// the calendar of the event's ORGANIZER and ignores `SCHEDULE-AGENT=CLIENT`.
+/// A PUT that creates the event sends every ATTENDEE an invitation, a PUT
+/// that changes it an update, a DELETE a cancellation. Calendar API writes
+/// send nothing unless `sendUpdates` asks. A copy on another member's
+/// calendar is that member's attendee copy and sends nothing, so only the
+/// organizer's own Google calendar counts.
+pub(crate) fn google_mails_attendees(
+    auth_type: &str,
+    oauth2_provider: Option<&str>,
+    calendar_href: &str,
+    organizer_email: &str,
+) -> bool {
+    auth_type == "oauth2"
+        && oauth2_provider == Some("google")
+        && crate::google_meet::calendar_id_from_caldav_href(calendar_href)
+            .is_some_and(|id| id.trim().eq_ignore_ascii_case(organizer_email.trim()))
+}
+
+/// What one user's write-back did: the sources it could not write, and
+/// whether one of the writes was Google telling the attendees itself.
+#[derive(Default)]
+pub(super) struct UserPush {
+    pub(super) failures: Vec<String>,
+    pub(super) google_notified: bool,
 }
 
 /// Email the host when the Google Meet time patch failed for good.
@@ -80,15 +115,19 @@ async fn notify_host_meet_time_desync(
 ///
 /// Returns one message per source the booking could not be written to (or
 /// written but not read back), empty when every write landed or the user
-/// has nothing to write to.
+/// has nothing to write to, and whether Google emailed the attendees about
+/// one of the writes (`google_mails_attendees`). A write that was accepted
+/// but could not be read back does not count: when in doubt the guest gets
+/// Cascade's own email too.
 pub(super) async fn caldav_push_booking_for_user(
     pool: &SqlitePool,
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
     details: &crate::email::BookingDetails,
-) -> Vec<String> {
+) -> UserPush {
     let mut failures = Vec::new();
+    let mut google_notified = false;
     // Find all sources with write_calendar_href configured for this user
     let sources: Vec<(
         String,
@@ -139,7 +178,7 @@ pub(super) async fn caldav_push_booking_for_user(
             // Silence here is what made #147 hard to diagnose.
             tracing::warn!(user_id = %user_id, uid = %booking_uid, "calendar write-back skipped: no enabled CalDAV source for this user");
         }
-        return failures;
+        return UserPush::default();
     }
 
     let ics = crate::email::generate_ics_caldav(details);
@@ -177,26 +216,59 @@ pub(super) async fn caldav_push_booking_for_user(
                     .ok()
                     .flatten();
             // First confirm: `create_meet_for_booking` just PUT the event at
-            // these times. Patching immediately is a wasted Calendar round-trip
-            // and a spurious warning when the iCalUID index is still stale.
-            // Reschedule / re-push already have an href and need the patch.
-            if stored_href
+            // these times with no attendee and attached the Meet. Cascade:
+            // the attendees are added now, through the Calendar API with
+            // `sendUpdates=all`, so Google's one invitation carries the Meet
+            // and the description's links. Reschedule / re-push already have
+            // an href and patch the times and the links (rotated by a guest
+            // reschedule), and Google sends the attendees the update.
+            let first_confirm = stored_href
                 .flatten()
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .is_some()
+                .is_none();
+            let mails = google_mails_attendees(
+                auth_type,
+                oauth2_provider.as_deref(),
+                calendar_href,
+                &details.host_email,
+            );
+            let change = if first_confirm {
+                crate::google_meet::OwnerEventChange::InviteAttendees
+            } else {
+                crate::google_meet::OwnerEventChange::MoveTimes
+            };
+            match crate::google_meet::patch_owner_event(
+                pool,
+                key,
+                user_id,
+                booking_uid,
+                details,
+                change,
+                &crate::google_meet::LiveGoogleMeetApi,
+            )
+            .await
             {
-                if let Err(e) = crate::google_meet::patch_owner_event_times(
-                    pool,
-                    key,
-                    user_id,
-                    booking_uid,
-                    details,
-                    &crate::google_meet::LiveGoogleMeetApi,
-                )
-                .await
-                {
+                Ok(()) => {
+                    google_notified |= mails;
+                    tracing::info!(
+                        uid = %booking_uid,
+                        calendar_href = %calendar_href,
+                        first_confirm,
+                        "google meet: patched the event through the Calendar API, skipped CalDAV PUT to preserve conferenceData"
+                    );
+                }
+                Err(e) if first_confirm => {
+                    // The host's event holds the Meet but no guest. Google
+                    // sent nothing, so Cascade's own confirmation goes out.
+                    tracing::warn!(
+                        error = %e,
+                        uid = %booking_uid,
+                        "google meet: could not add the attendees to the Meet event"
+                    );
+                }
+                Err(e) => {
                     tracing::warn!(
                         error = %e,
                         uid = %booking_uid,
@@ -209,12 +281,6 @@ pub(super) async fn caldav_push_booking_for_user(
                     // them to discover it at the old time.
                     notify_host_meet_time_desync(pool, key, booking_uid, details, &e.to_string())
                         .await;
-                } else {
-                    tracing::info!(
-                        uid = %booking_uid,
-                        calendar_href = %calendar_href,
-                        "google meet: patched event times, skipped CalDAV PUT to preserve conferenceData"
-                    );
                 }
             }
 
@@ -287,6 +353,12 @@ pub(super) async fn caldav_push_booking_for_user(
 
         match written {
             Ok(()) => {
+                google_notified |= google_mails_attendees(
+                    auth_type,
+                    oauth2_provider.as_deref(),
+                    calendar_href,
+                    &details.host_email,
+                );
                 tracing::info!(uid = %booking_uid, calendar_href = %calendar_href, "calendar write-back succeeded (verified)");
             }
             Err(e) => {
@@ -295,7 +367,10 @@ pub(super) async fn caldav_push_booking_for_user(
             }
         }
     }
-    failures
+    UserPush {
+        failures,
+        google_notified,
+    }
 }
 
 /// A calendar client for one of a user's write-back sources, whatever its
@@ -338,6 +413,146 @@ async fn write_provider_for_source(
     .await
 }
 
+/// Cascade: how a booking leaves a Google calendar that organizes it. Its
+/// other copies (non-Google servers, another member's attendee copy) are
+/// deleted over CalDAV either way, which emails nobody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GoogleRemoval {
+    /// A CalDAV DELETE: Google emails every attendee its own cancellation.
+    Notify,
+    /// A Calendar API delete with `sendUpdates=none`: nobody is emailed,
+    /// because Cascade sends the guest something Google cannot say (a
+    /// reschedule awaiting approval, the host's reason for cancelling). Falls
+    /// back to a CalDAV DELETE when the API call fails: a stray Google email
+    /// beats an event left blocking the host's calendar.
+    Silent,
+}
+
+/// One write source a booking's event may be deleted from.
+struct DeleteSource {
+    id: String,
+    url: String,
+    username: String,
+    password_enc: Option<String>,
+    calendar_href: String,
+    auth_type: String,
+    access_token_enc: Option<String>,
+    token_expires_at: Option<String>,
+    provider_type: String,
+    oauth2_provider: Option<String>,
+}
+
+type DeleteSourceRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+);
+
+impl From<DeleteSourceRow> for DeleteSource {
+    fn from(row: DeleteSourceRow) -> Self {
+        let (
+            id,
+            url,
+            username,
+            password_enc,
+            calendar_href,
+            auth_type,
+            access_token_enc,
+            token_expires_at,
+            provider_type,
+            oauth2_provider,
+        ) = row;
+        Self {
+            id,
+            url,
+            username,
+            password_enc,
+            calendar_href,
+            auth_type,
+            access_token_enc,
+            token_expires_at,
+            provider_type,
+            oauth2_provider,
+        }
+    }
+}
+
+const DELETE_SOURCE_COLUMNS: &str = "cs.id, cs.url, cs.username, cs.password_enc, cs.write_calendar_href, cs.auth_type, cs.access_token_enc, cs.token_expires_at, cs.provider_type, cs.oauth2_provider";
+
+/// Delete the booking's event from one source at `calendar_href`. Returns
+/// whether Google emailed the attendees about it (`google_mails_attendees`).
+async fn delete_from_source(
+    pool: &SqlitePool,
+    key: &[u8; 32],
+    source: &DeleteSource,
+    calendar_href: &str,
+    booking_uid: &str,
+    organizer_email: Option<&str>,
+    removal: GoogleRemoval,
+) -> bool {
+    let organizes = organizer_email.is_some_and(|email| {
+        google_mails_attendees(
+            &source.auth_type,
+            source.oauth2_provider.as_deref(),
+            calendar_href,
+            email,
+        )
+    });
+    if organizes && removal == GoogleRemoval::Silent {
+        match crate::google_meet::delete_event_silently(
+            pool,
+            key,
+            &source.id,
+            source.access_token_enc.as_deref(),
+            source.token_expires_at.as_deref(),
+            calendar_href,
+            booking_uid,
+            &crate::google_meet::LiveGoogleMeetApi,
+        )
+        .await
+        {
+            Ok(()) => {
+                tracing::info!(uid = %booking_uid, calendar = %calendar_href, "calendar event deleted without Google emailing the attendees");
+                return false;
+            }
+            Err(e) => {
+                tracing::warn!(uid = %booking_uid, calendar = %calendar_href, error = %e, "silent Google delete failed, deleting over CalDAV");
+            }
+        }
+    }
+    let client = match crate::providers::build_provider_for_source(
+        pool,
+        key,
+        &source.id,
+        &source.provider_type,
+        &source.url,
+        &source.username,
+        source.password_enc.as_deref(),
+        &source.auth_type,
+        source.access_token_enc.as_deref(),
+        source.token_expires_at.as_deref(),
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    match client.delete_event(calendar_href, booking_uid).await {
+        Ok(()) => organizes,
+        Err(e) => {
+            tracing::error!(uid = %booking_uid, calendar = %calendar_href, error = %e, "calendar event delete failed");
+            false
+        }
+    }
+}
+
 /// Delete a booking from a user's CalDAV calendar by looking up their write-enabled source directly.
 /// Used for team bookings where we don't track per-booking caldav_calendar_href.
 async fn caldav_delete_for_user(
@@ -345,61 +560,33 @@ async fn caldav_delete_for_user(
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
-) {
-    let sources: Vec<(
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
-        "SELECT cs.id, cs.url, cs.username, cs.password_enc, cs.write_calendar_href, cs.auth_type, cs.access_token_enc, cs.token_expires_at, cs.provider_type
+    organizer_email: Option<&str>,
+    removal: GoogleRemoval,
+) -> bool {
+    let sources: Vec<DeleteSourceRow> = sqlx::query_as(&format!(
+        "SELECT {DELETE_SOURCE_COLUMNS}
          FROM caldav_sources cs
          JOIN accounts a ON a.id = cs.account_id
-         WHERE a.user_id = ? AND cs.enabled = 1 AND cs.write_calendar_href IS NOT NULL",
-    )
+         WHERE a.user_id = ? AND cs.enabled = 1 AND cs.write_calendar_href IS NOT NULL"
+    ))
     .bind(user_id)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
 
-    for (
-        source_id,
-        url,
-        username,
-        password_enc,
-        calendar_href,
-        auth_type,
-        access_token_enc,
-        token_expires_at,
-        provider_type,
-    ) in &sources
-    {
-        let client = match crate::providers::build_provider_for_source(
+    let mut google_notified = false;
+    for source in sources.into_iter().map(DeleteSource::from) {
+        let href = source.calendar_href.clone();
+        google_notified |= delete_from_source(
             pool,
             key,
-            source_id,
-            provider_type,
-            url,
-            username,
-            password_enc.as_deref(),
-            auth_type,
-            access_token_enc.as_deref(),
-            token_expires_at.as_deref(),
+            &source,
+            &href,
+            booking_uid,
+            organizer_email,
+            removal,
         )
-        .await
-        {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-        let delete_result = client.delete_event(calendar_href, booking_uid).await;
-        if let Err(e) = delete_result {
-            tracing::error!(uid = %booking_uid, user = %user_id, calendar = %calendar_href, error = %e, "calendar event delete failed");
-        }
+        .await;
     }
 
     // Remove cached event
@@ -415,15 +602,32 @@ async fn caldav_delete_for_user(
     .bind(user_id)
     .execute(pool)
     .await;
+    google_notified
 }
 
-/// Delete a booking from the host's CalDAV calendar.
+/// Delete a booking from the host's CalDAV calendar. A Google calendar that
+/// organizes the event emails the attendees its own cancellation
+/// (`GoogleRemoval::Notify`); see [`caldav_delete_booking_with`].
 pub(crate) async fn caldav_delete_booking(
     pool: &SqlitePool,
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
-) {
+) -> bool {
+    caldav_delete_booking_with(pool, key, user_id, booking_uid, GoogleRemoval::Notify).await
+}
+
+/// Delete a booking from the host's CalDAV calendar(s). Returns whether
+/// Google emailed the guest a cancellation itself (`google_mails_attendees`),
+/// in which case the caller sends the guest and the guest-added attendees no
+/// cancellation of its own.
+pub(crate) async fn caldav_delete_booking_with(
+    pool: &SqlitePool,
+    key: &[u8; 32],
+    user_id: &str,
+    booking_uid: &str,
+    removal: GoogleRemoval,
+) -> bool {
     // Check if this booking was pushed to CalDAV
     let info: Option<(String,)> = sqlx::query_as(
         "SELECT caldav_calendar_href FROM bookings WHERE uid = ? AND caldav_calendar_href IS NOT NULL",
@@ -437,9 +641,16 @@ pub(crate) async fn caldav_delete_booking(
         Some((href,)) => href,
         None => {
             tracing::debug!(uid = %booking_uid, "calendar delete skipped: booking was never pushed");
-            return;
+            return false;
         }
     };
+
+    // The ORGANIZER the write-back wrote: Google only emails from that
+    // person's own calendar.
+    let organizer_email = booking_host_identity(pool, booking_uid)
+        .await
+        .map(|(_, email, _)| email);
+    let organizer_email = organizer_email.as_deref();
 
     // Resolve whose calendar the event actually lives on (#147): the
     // assigned member's, every member's for collective, else the caller's.
@@ -447,37 +658,30 @@ pub(crate) async fn caldav_delete_booking(
     if targets.len() > 1 {
         // Collective: one stored href cannot describe N member calendars;
         // delete by uid from every member's write sources instead.
+        let mut google_notified = false;
         for target in &targets {
-            caldav_delete_for_user(pool, key, target, booking_uid).await;
+            google_notified |=
+                caldav_delete_for_user(pool, key, target, booking_uid, organizer_email, removal)
+                    .await;
         }
-        return;
+        return google_notified;
     }
     let target = targets.first().map(String::as_str).unwrap_or(user_id);
 
-    // Get the source credentials and provider type
-    type SourceRow = (
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-    );
-    async fn find_source(pool: &SqlitePool, user: &str, href: &str) -> Option<SourceRow> {
-        sqlx::query_as(
-            "SELECT cs.id, cs.url, cs.username, cs.password_enc, cs.auth_type, cs.access_token_enc, cs.token_expires_at, cs.provider_type
+    async fn find_source(pool: &SqlitePool, user: &str, href: &str) -> Option<DeleteSource> {
+        sqlx::query_as::<_, DeleteSourceRow>(&format!(
+            "SELECT {DELETE_SOURCE_COLUMNS}
              FROM caldav_sources cs
              JOIN accounts a ON a.id = cs.account_id
              WHERE a.user_id = ? AND cs.enabled = 1 AND cs.write_calendar_href = ?
-             LIMIT 1",
-        )
+             LIMIT 1"
+        ))
         .bind(user)
         .bind(href)
         .fetch_optional(pool)
         .await
         .unwrap_or(None)
+        .map(DeleteSource::from)
     }
 
     let mut cache_user = target;
@@ -492,48 +696,25 @@ pub(crate) async fn caldav_delete_booking(
         }
     }
 
-    let (
-        source_id,
-        url,
-        username,
-        password_enc,
-        auth_type,
-        access_token_enc,
-        token_expires_at,
-        provider_type,
-    ) = match source {
-        Some(s) => s,
-        None => {
-            // The href no longer matches any write source (write calendar
-            // changed since the push). Best effort: delete by uid from the
-            // target's current write sources.
-            tracing::warn!(uid = %booking_uid, user_id = %target, href = %calendar_href, "calendar delete: stored href matches no write source, falling back to delete-by-uid");
-            caldav_delete_for_user(pool, key, target, booking_uid).await;
-            return;
-        }
+    let Some(source) = source else {
+        // The href no longer matches any write source (write calendar
+        // changed since the push). Best effort: delete by uid from the
+        // target's current write sources.
+        tracing::warn!(uid = %booking_uid, user_id = %target, href = %calendar_href, "calendar delete: stored href matches no write source, falling back to delete-by-uid");
+        return caldav_delete_for_user(pool, key, target, booking_uid, organizer_email, removal)
+            .await;
     };
 
-    let client = match crate::providers::build_provider_for_source(
+    let google_notified = delete_from_source(
         pool,
         key,
-        &source_id,
-        &provider_type,
-        &url,
-        &username,
-        password_enc.as_deref(),
-        &auth_type,
-        access_token_enc.as_deref(),
-        token_expires_at.as_deref(),
+        &source,
+        &calendar_href,
+        booking_uid,
+        organizer_email,
+        removal,
     )
-    .await
-    {
-        Ok(c) => c,
-        Err(_) => return,
-    };
-    let delete_result = client.delete_event(&calendar_href, booking_uid).await;
-    if let Err(e) = delete_result {
-        tracing::error!(uid = %booking_uid, error = %e, "calendar event delete failed");
-    }
+    .await;
 
     // Also remove the cached event from local DB so it doesn't block availability
     let _ = sqlx::query(
@@ -548,6 +729,7 @@ pub(crate) async fn caldav_delete_booking(
     .bind(cache_user)
     .execute(pool)
     .await;
+    google_notified
 }
 
 // --- Shared resource reservation (write-back) ---
@@ -714,6 +896,7 @@ pub(super) async fn resource_push_booking(
     let ics = crate::email::generate_ics_caldav(&crate::email::BookingDetails {
         notes: None,
         guest_phone: None,
+        calendar_links: None,
         ..details.clone()
     });
 
@@ -914,6 +1097,47 @@ pub(crate) async fn booking_ics_sequence(pool: &SqlitePool, booking_uid: &str) -
         .flatten()
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(0)
+}
+
+/// Cascade: the guest's Reschedule and Cancel links for the calendar event's
+/// description (`BookingDetails::calendar_links`), from the tokens stored on
+/// the booking at the moment of the write, so a guest reschedule (which
+/// rotates them) writes its new links. `None` without a public base URL or
+/// a booking.
+pub(crate) async fn booking_guest_links(
+    pool: &SqlitePool,
+    booking_uid: &str,
+) -> Option<crate::email::CalendarLinks> {
+    let base = crate::settings::base_url()?;
+    let base = base.trim_end_matches('/');
+    let (cancel_token, reschedule_token, cancel_notice_min, reschedule_notice_min, language): (
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT b.cancel_token, b.reschedule_token, et.cancel_notice_min, et.reschedule_notice_min, b.language
+         FROM bookings b JOIN event_types et ON et.id = b.event_type_id
+         WHERE b.uid = ?",
+    )
+    .bind(booking_uid)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()?;
+    let url = |kind: &str, token: Option<String>| {
+        token
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("{base}/booking/{kind}/{t}"))
+    };
+    Some(crate::email::CalendarLinks {
+        reschedule_url: url("reschedule", reschedule_token),
+        cancel_url: url("cancel", cancel_token),
+        reschedule_notice_min,
+        cancel_notice_min,
+        language: crate::email::supported_language(language),
+    })
 }
 
 /// Saved language of the watcher who claimed the booking, under the address
