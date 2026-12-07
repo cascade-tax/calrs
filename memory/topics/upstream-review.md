@@ -1,5 +1,15 @@
 # Cal.rs upstream review and production baseline
 
+## December 7, 2026 — 1.20.6-cascade.7 deployed
+
+Source `503045a796a3320e9ea132e675563ea3a3e39508` (one email per booking event
+when the organizer's Google calendar invites the guest; recorded in CASCADE.md)
+is in production as `1.20.6-cascade.7`, digest
+`sha256:ce02d2e3cfd0ce0784e250235d5a0a614a9d1e62912f645d91eae7de1e32bc24`.
+1397 tests passed. A move to upstream 2.0.x must keep it: Google ignores
+`SCHEDULE-AGENT=CLIENT` on the organizer's own calendar, so upstream's
+write-back still double-emails Google guests.
+
 ## November 22, 2026 — 1.20.6-cascade.6 deployed
 
 Source `e8416472718fd82799aebf3f18cb11153c078a2b` (upstream #460/#461 and
