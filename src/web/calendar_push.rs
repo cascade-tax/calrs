@@ -239,6 +239,9 @@ pub(super) async fn caldav_push_booking_for_user(
             } else {
                 crate::google_meet::OwnerEventChange::MoveTimes
             };
+            // Set when Google has no event for this booking at all, so the
+            // conference it held is gone too.
+            let mut event_missing = false;
             match crate::google_meet::patch_owner_event(
                 pool,
                 key,
@@ -267,8 +270,16 @@ pub(super) async fn caldav_push_booking_for_user(
                         uid = %booking_uid,
                         "google meet: could not add the attendees to the Meet event"
                     );
+                    if e.is::<crate::google_meet::MeetEventMissing>() {
+                        // Nothing on the host's calendar: a failure the
+                        // dashboard shows and the retry loop tries again
+                        // (Google's iCalUID index can lag a fresh PUT).
+                        event_missing = true;
+                        failures.push(format!("{source_name}: {e:#}"));
+                    }
                 }
                 Err(e) => {
+                    event_missing = e.is::<crate::google_meet::MeetEventMissing>();
                     tracing::warn!(
                         error = %e,
                         uid = %booking_uid,
@@ -291,13 +302,27 @@ pub(super) async fn caldav_push_booking_for_user(
             // a ghost event (with its Meet) blocking the host's own
             // availability, the pending-reschedule path never clears the old
             // time, and `cancel_orphaned_bookings` cannot see the booking at
-            // all. Recorded even when the time patch failed: the patch says
-            // nothing about whether the event exists.
-            let _ = sqlx::query("UPDATE bookings SET caldav_calendar_href = ? WHERE uid = ?")
-                .bind(calendar_href)
-                .bind(booking_uid)
-                .execute(pool)
-                .await;
+            // all. Recorded even when the time patch failed for another
+            // reason, which says nothing about whether the event exists.
+            //
+            // Cascade: never when Google has no event for this booking. An
+            // href then claims an event the next sync cannot find, and the
+            // orphan sweep cancels the booking as "deleted by the host"
+            // (2026-12-08: an approved Meet reschedule, cancelled 73 seconds
+            // later).
+            if event_missing {
+                tracing::error!(
+                    uid = %booking_uid,
+                    calendar_href = %calendar_href,
+                    "google meet: no event on the host's Google calendar for this booking; not recording it as written"
+                );
+            } else {
+                let _ = sqlx::query("UPDATE bookings SET caldav_calendar_href = ? WHERE uid = ?")
+                    .bind(calendar_href)
+                    .bind(booking_uid)
+                    .execute(pool)
+                    .await;
+            }
             // Later PUTs to other calendars must not overwrite this: cancel
             // keys off one href, and that has to be the Meet-holding calendar.
             preserved_meet_href = true;

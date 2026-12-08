@@ -22,6 +22,13 @@ struct MockDav {
     puts: std::sync::atomic::AtomicUsize,
     /// Answer every HEAD with 400, as iCloud does.
     head_bad_request: std::sync::atomic::AtomicBool,
+    /// Google Calendar API side (`/calendar/v3/...`): the Meet link
+    /// attached to each event, by iCalUID.
+    meet_links: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// Conferences created so far, numbering the next Meet link.
+    conferences: std::sync::atomic::AtomicUsize,
+    /// Every non-conference `events.patch`: (iCalUID, body, sendUpdates).
+    api_patches: std::sync::Mutex<Vec<(String, serde_json::Value, String)>>,
 }
 
 impl MockDav {
@@ -38,6 +45,104 @@ impl MockDav {
     fn stored(&self) -> usize {
         self.stored.lock().unwrap().len()
     }
+    /// The stored path of the event with this iCalUID, if the calendar holds it.
+    fn path_of(&self, uid: &str) -> Option<String> {
+        let suffix = format!("/{uid}.ics");
+        self.stored
+            .lock()
+            .unwrap()
+            .keys()
+            .find(|path| {
+                urlencoding::decode(path)
+                    .map(|p| p.ends_with(&suffix))
+                    .unwrap_or(false)
+            })
+            .cloned()
+    }
+
+    /// A minimal Google Calendar API over the same store: events are looked
+    /// up by iCalUID (which doubles as the event id), a conference patch
+    /// attaches a fresh Meet link, other patches are recorded, and a delete
+    /// removes the event.
+    fn calendar_api(
+        &self,
+        method: &axum::http::Method,
+        rest: &str,
+        query: &str,
+        body: &str,
+    ) -> (axum::http::StatusCode, String) {
+        use axum::http::{Method, StatusCode};
+        let param = |name: &str| {
+            query.split('&').find_map(|pair| {
+                let (k, v) = pair.split_once('=')?;
+                (k == name).then(|| urlencoding::decode(v).map(|v| v.into_owned()).ok())?
+            })
+        };
+        let mut parts = rest.split('/');
+        let _calendar = parts.next();
+        let _events = parts.next();
+        let event_id = parts
+            .next()
+            .map(|id| urlencoding::decode(id).map(|v| v.into_owned()).unwrap());
+        let Some(uid) = event_id else {
+            // events.list?iCalUID=
+            let uid = param("iCalUID").unwrap_or_default();
+            let items = if self.path_of(&uid).is_some() {
+                serde_json::json!([{ "id": uid }])
+            } else {
+                serde_json::json!([])
+            };
+            return (
+                StatusCode::OK,
+                serde_json::json!({ "items": items }).to_string(),
+            );
+        };
+        let Some(path) = self.path_of(&uid) else {
+            return (StatusCode::NOT_FOUND, r#"{"error":"notFound"}"#.to_string());
+        };
+        let event = |link: Option<String>| {
+            serde_json::json!({
+                "id": uid,
+                "hangoutLink": link,
+                "conferenceData": { "status": { "statusCode": "success" } },
+            })
+            .to_string()
+        };
+        if *method == Method::DELETE {
+            self.stored.lock().unwrap().remove(&path);
+            (StatusCode::NO_CONTENT, String::new())
+        } else if *method == Method::PATCH {
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            if body.get("conferenceData").is_some() {
+                let n = self
+                    .conferences
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    + 1;
+                let link = format!("https://meet.google.com/mock-meet-{n:03}");
+                self.meet_links
+                    .lock()
+                    .unwrap()
+                    .insert(uid.clone(), link.clone());
+                (StatusCode::OK, event(Some(link)))
+            } else {
+                self.api_patches.lock().unwrap().push((
+                    uid.clone(),
+                    body,
+                    param("sendUpdates").unwrap_or_default(),
+                ));
+                (
+                    StatusCode::OK,
+                    event(self.meet_links.lock().unwrap().get(&uid).cloned()),
+                )
+            }
+        } else {
+            (
+                StatusCode::OK,
+                event(self.meet_links.lock().unwrap().get(&uid).cloned()),
+            )
+        }
+    }
+
     /// The body of the one event the collection holds.
     fn only_event(&self) -> String {
         let stored = self.stored.lock().unwrap();
@@ -54,12 +159,18 @@ async fn spawn_mock_dav(mode: DavMode) -> (String, Arc<MockDav>) {
         stored: std::sync::Mutex::new(std::collections::HashMap::new()),
         puts: std::sync::atomic::AtomicUsize::new(0),
         head_bad_request: std::sync::atomic::AtomicBool::new(false),
+        meet_links: std::sync::Mutex::new(std::collections::HashMap::new()),
+        conferences: std::sync::atomic::AtomicUsize::new(0),
+        api_patches: std::sync::Mutex::new(Vec::new()),
     });
     let state = dav.clone();
     let app = Router::new().fallback(move |method: Method, uri: Uri, body: String| {
         let dav = state.clone();
         async move {
             let path = uri.path().to_string();
+            if let Some(rest) = path.strip_prefix("/calendar/v3/calendars/") {
+                return dav.calendar_api(&method, rest, uri.query().unwrap_or(""), &body);
+            }
             if method == Method::PUT {
                 dav.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let mode = *dav.mode.lock().unwrap();
@@ -1014,4 +1125,229 @@ async fn guest_reschedule_and_cancel_leave_the_guest_emails_to_google() {
     assert_eq!(dav.stored(), 0, "the event is deleted from Google");
     assert!(settled_mails_to(&mails, "mover@test.com").await.is_empty());
     assert!(settled_mails_to(&mails, "test@example.com").await.len() > after_move);
+}
+
+// --- Google Meet: a reschedule sent for approval (2026-12-08 incident) ---
+
+/// The test host's own Google calendar on a mock that also answers the
+/// Calendar API, with `test-meeting` minting Google Meet. Returns the app,
+/// pool, mock, captured mail, the host id, the source id and the mock base.
+#[allow(clippy::type_complexity)]
+async fn google_meet_fixture() -> (
+    Router,
+    SqlitePool,
+    Arc<MockDav>,
+    Arc<std::sync::Mutex<Vec<CapturedMail>>>,
+    String,
+    String,
+    String,
+) {
+    let (app, pool, _, _) = setup_test_app().await;
+    let (port, mails) = spawn_capturing_mta().await;
+    use_capturing_mta(&pool, port).await;
+    let host: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let (base, dav) = spawn_mock_dav(DavMode::Ok).await;
+    let source_id = seed_google_write_source(&pool, &host, &base, "test@example.com").await;
+    std::env::set_var(
+        "CALRS_TEST_GOOGLE_CALENDAR_API",
+        format!("{}calendar/v3", base.trim_end_matches("dav/")),
+    );
+    sqlx::query("UPDATE event_types SET location_type = 'google_meet' WHERE slug = 'test-meeting'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    (app, pool, dav, mails, host, source_id, base)
+}
+
+#[allow(clippy::type_complexity)]
+async fn meet_booking_state(
+    pool: &SqlitePool,
+    guest: &str,
+) -> (String, Option<String>, Option<String>, Option<String>) {
+    sqlx::query_as(
+        "SELECT status, meeting_url, caldav_calendar_href, writeback_error \
+         FROM bookings WHERE guest_email = ?",
+    )
+    .bind(guest)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Run the orphan sweep the calendar sync runs after each pass, with the
+/// HEAD check against the mock calendar.
+async fn orphan_sweep(pool: &SqlitePool, source_id: &str, base: &str) {
+    let client = crate::caldav::CaldavClient::with_bearer(base, "token");
+    crate::commands::sync::cancel_orphaned_bookings(pool, &[0u8; 32], Some(&client), source_id)
+        .await;
+}
+
+/// A guest moves a confirmed Google Meet booking on an event type that
+/// requires approval, and the host approves. The quiet delete took the old
+/// event and its Meet with it, so the approval has to mint a new event and
+/// Meet, invite the guest through Google, and keep the booking confirmed
+/// through later syncs. Before the fix the approval reused the dead Meet
+/// link, created no event, recorded an href anyway, and the next sync
+/// cancelled the booking as "deleted by the host".
+///
+/// `legacy_row` replays a booking the old code already left pending with
+/// the dead link, which the approval must recover just the same.
+async fn meet_reschedule_approval_survives_the_orphan_sweep(legacy_row: bool) {
+    let (app, pool, dav, mails, _host, source_id, base) = google_meet_fixture().await;
+    let guest = "meet-mover@test.com";
+    book_as(&app, guest).await;
+
+    let (status, first_meet, href, _) = meet_booking_state(&pool, guest).await;
+    assert_eq!(status, "confirmed");
+    let first_meet = first_meet.expect("the booking got a Meet link");
+    assert!(first_meet.starts_with("https://meet.google.com/mock-meet-"));
+    assert!(href.is_some(), "the Meet event was recorded as written");
+    let (uid, _, reschedule) = booking_tokens(&pool, guest).await;
+    assert!(dav.path_of(&uid).is_some());
+
+    // The host now approves changes: the guest's move waits for them.
+    sqlx::query("UPDATE event_types SET requires_confirmation = 1 WHERE slug = 'test-meeting'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let csrf = "csrf-meet-move";
+    let new_date = (chrono::NaiveDate::parse_from_str(&far_future_monday(), "%Y-%m-%d").unwrap()
+        + Duration::days(3))
+    .format("%Y-%m-%d")
+    .to_string();
+    let response = app
+        .clone()
+        .oneshot(post_form_unauthed(
+            &format!("/booking/reschedule/{reschedule}"),
+            csrf,
+            &format!("_csrf={csrf}&date={new_date}&time=10%3A30&tz=UTC"),
+        ))
+        .await
+        .unwrap();
+    assert!(response.status() == 200 || response.status().is_redirection());
+    settle_background().await;
+
+    let (status, meet, href, _) = meet_booking_state(&pool, guest).await;
+    assert_eq!(status, "pending");
+    assert_eq!(href, None, "the old event was removed while pending");
+    assert!(dav.path_of(&uid).is_none(), "and Google no longer has it");
+    assert_eq!(meet, None, "its Meet link went with it");
+    if legacy_row {
+        sqlx::query("UPDATE bookings SET meeting_url = ? WHERE guest_email = ?")
+            .bind(&first_meet)
+            .bind(guest)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let guest_mails = settled_mails_to(&mails, guest).await.len();
+    let invites_before = dav.api_patches.lock().unwrap().len();
+
+    let confirm_token: String =
+        sqlx::query_scalar("SELECT confirm_token FROM bookings WHERE guest_email = ?")
+            .bind(guest)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let response = app
+        .clone()
+        .oneshot(post_bare(&format!("/booking/approve/{confirm_token}")))
+        .await
+        .unwrap();
+    assert!(response.status().is_success() || response.status().is_redirection());
+    settle_background().await;
+
+    let (status, meet, href, writeback_error) = meet_booking_state(&pool, guest).await;
+    assert_eq!(status, "confirmed");
+    let meet = meet.expect("the approval minted a Meet link");
+    assert_ne!(meet, first_meet, "a new conference, not the deleted one");
+    assert!(href.is_some());
+    assert_eq!(writeback_error, None);
+    assert!(
+        dav.path_of(&uid).is_some(),
+        "the host's Google calendar holds the event again"
+    );
+    {
+        let patches = dav.api_patches.lock().unwrap();
+        let invite = patches[invites_before..]
+            .iter()
+            .find(|(patched, body, _)| patched == &uid && body.get("attendees").is_some())
+            .expect("Google invited the attendees to the new event");
+        assert_eq!(invite.2, "all");
+    }
+    assert_eq!(
+        settled_mails_to(&mails, guest).await.len(),
+        guest_mails,
+        "Google's invitation is the guest's one email for the approval"
+    );
+
+    // Calendar syncs after the approval find the event and leave it alone.
+    for _ in 0..2 {
+        orphan_sweep(&pool, &source_id, &base).await;
+    }
+    let (status, _, _, _) = meet_booking_state(&pool, guest).await;
+    assert_eq!(status, "confirmed", "the sync must not cancel it");
+    assert_eq!(
+        settled_mails_to(&mails, guest).await.len(),
+        guest_mails,
+        "and the guest gets no cancellation"
+    );
+}
+
+#[tokio::test]
+async fn an_approved_meet_reschedule_gets_a_new_event_and_stays_confirmed() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let _vars = crate::test_support::EnvGuard::new();
+    std::env::set_var("CALRS_BASE_URL", "https://cal.test");
+    meet_reschedule_approval_survives_the_orphan_sweep(false).await;
+}
+
+#[tokio::test]
+async fn a_pending_meet_reschedule_left_with_a_dead_link_recovers_on_approval() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let _vars = crate::test_support::EnvGuard::new();
+    std::env::set_var("CALRS_BASE_URL", "https://cal.test");
+    meet_reschedule_approval_survives_the_orphan_sweep(true).await;
+}
+
+/// The write-back's Meet branch patches the host's Google event instead of
+/// writing it. When Google has no event for the booking, the patch fails and
+/// no href may be recorded: one would tell the orphan sweep the host deleted
+/// an event that was never there. The failure is recorded for a retry
+/// instead, and the booking stays confirmed.
+#[tokio::test]
+async fn a_meet_patch_with_no_google_event_records_no_href() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let _vars = crate::test_support::EnvGuard::new();
+    std::env::set_var("CALRS_BASE_URL", "https://cal.test");
+    let (app, pool, dav, _mails, host, source_id, base) = google_meet_fixture().await;
+    let guest = "meet-ghost@test.com";
+    book_as(&app, guest).await;
+    let (uid, _, _) = booking_tokens(&pool, guest).await;
+
+    // The state the old pending-reschedule path left behind: the event and
+    // href gone, the Meet link kept.
+    let path = dav.path_of(&uid).unwrap();
+    dav.stored.lock().unwrap().remove(&path);
+    sqlx::query("UPDATE bookings SET caldav_calendar_href = NULL WHERE guest_email = ?")
+        .bind(guest)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    push_fresh(&pool, &host, &uid).await;
+
+    let (status, meet, href, writeback_error) = meet_booking_state(&pool, guest).await;
+    assert_eq!(status, "confirmed");
+    assert!(meet.is_some());
+    assert_eq!(href, None, "no href for an event Google does not have");
+    let error = writeback_error.expect("the missing event is a recorded failure");
+    assert!(error.contains("Google event not found"), "{error}");
+
+    orphan_sweep(&pool, &source_id, &base).await;
+    let (status, _, _, _) = meet_booking_state(&pool, guest).await;
+    assert_eq!(status, "confirmed");
 }

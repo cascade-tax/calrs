@@ -127,6 +127,12 @@ branch is based on the production release pinned by
   with a reason, and a reschedule sent for approval, delete the Google event
   with `sendUpdates=none` so Cascade's email is the guest's one; if that
   quiet delete fails, the CalDAV delete runs and the reason still goes out.
+  The Meet conference goes with that event, so a reschedule sent for approval
+  also forgets the booking's Meet link (`forget_detached_meet`): the approval
+  mints a new event and Meet, and Google's invitation carries them. The Meet
+  write-back records no `caldav_calendar_href` when Google has no event for
+  the booking (a recorded write-back failure instead), so the sync's orphan
+  sweep cannot cancel it as deleted by the host (2026-12-08 incident).
 
 The deployment repository's weekly upstream review compares this branch with
 `olivierlambert/calrs`, reviews new releases and security changes, and reports

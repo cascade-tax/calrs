@@ -27,6 +27,21 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 
 const CALENDAR_API_BASE: &str = "https://www.googleapis.com/calendar/v3";
+
+/// The Calendar API root. Test builds may point it at a loopback mock with
+/// `CALRS_TEST_GOOGLE_CALENDAR_API`, so a whole booking lifecycle can run
+/// against one fake Google; release builds always use Google.
+#[cfg(not(test))]
+fn calendar_api_base() -> std::borrow::Cow<'static, str> {
+    CALENDAR_API_BASE.into()
+}
+
+#[cfg(test)]
+fn calendar_api_base() -> std::borrow::Cow<'static, str> {
+    std::env::var("CALRS_TEST_GOOGLE_CALENDAR_API")
+        .map(Into::into)
+        .unwrap_or(CALENDAR_API_BASE.into())
+}
 const GOOGLE_CALDAV_MARKER: &str = "/caldav/v2/";
 const HANGOUTS_MEET: &str = "hangoutsMeet";
 
@@ -353,7 +368,7 @@ fn description_patch_value(details: &crate::email::BookingDetails) -> Value {
 pub fn events_list_by_ical_uid_url(calendar_id: &str, ical_uid: &str) -> String {
     format!(
         "{}/calendars/{}/events?iCalUID={}",
-        CALENDAR_API_BASE,
+        calendar_api_base(),
         urlencoding::encode(calendar_id),
         urlencoding::encode(ical_uid)
     )
@@ -362,7 +377,7 @@ pub fn events_list_by_ical_uid_url(calendar_id: &str, ical_uid: &str) -> String 
 pub fn event_patch_url(calendar_id: &str, event_id: &str) -> String {
     format!(
         "{}/calendars/{}/events/{}?conferenceDataVersion={}",
-        CALENDAR_API_BASE,
+        calendar_api_base(),
         urlencoding::encode(calendar_id),
         urlencoding::encode(event_id),
         CONFERENCE_DATA_VERSION
@@ -372,7 +387,7 @@ pub fn event_patch_url(calendar_id: &str, event_id: &str) -> String {
 pub fn event_get_url(calendar_id: &str, event_id: &str) -> String {
     format!(
         "{}/calendars/{}/events/{}",
-        CALENDAR_API_BASE,
+        calendar_api_base(),
         urlencoding::encode(calendar_id),
         urlencoding::encode(event_id)
     )
@@ -454,6 +469,63 @@ pub async fn should_skip_caldav_put(
         Some(source) => source.id == source_id,
         None => false,
     }
+}
+
+/// Cascade: forget a Google Meet link whose calendar event is not on record.
+///
+/// The Meet conference lives on the host's Google event. When that event is
+/// removed while the booking lives on (a guest reschedule waiting for
+/// approval deletes it quietly and clears `caldav_calendar_href`), the
+/// stored link points at a conference nobody will re-attach. Kept, it made
+/// the approval reuse it: no event was created, the write-back patched an
+/// event that no longer existed, still recorded the href, and the next sync
+/// cancelled the booking as deleted by the host. Clearing it makes the
+/// approval mint a new event and Meet (`generate_and_persist`).
+///
+/// Only a `google_meet` booking whose `meeting_url` is a Meet link and
+/// whose `caldav_calendar_href` is empty is touched. Returns whether the
+/// link was cleared.
+pub async fn forget_detached_meet(pool: &SqlitePool, booking_id: &str) -> bool {
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT et.location_type, b.meeting_url, b.caldav_calendar_href
+         FROM bookings b
+         JOIN event_types et ON et.id = b.event_type_id
+         WHERE b.id = ?",
+    )
+    .bind(booking_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some((location_type, meeting_url, href)) = row else {
+        return false;
+    };
+    if location_type != LOCATION_TYPE {
+        return false;
+    }
+    let Some(meeting_url) = meeting_url.filter(|url| is_google_meet_url(url)) else {
+        return false;
+    };
+    if href.as_deref().is_some_and(|h| !h.trim().is_empty()) {
+        return false;
+    }
+    let cleared = sqlx::query(
+        "UPDATE bookings SET meeting_url = NULL
+         WHERE id = ? AND meeting_url = ?
+           AND (caldav_calendar_href IS NULL OR TRIM(caldav_calendar_href) = '')",
+    )
+    .bind(booking_id)
+    .bind(&meeting_url)
+    .execute(pool)
+    .await
+    .is_ok_and(|r| r.rows_affected() == 1);
+    if cleared {
+        tracing::info!(
+            booking_id = %booking_id,
+            "google meet: cleared a Meet link whose calendar event is gone; the next confirmation mints a new one"
+        );
+    }
+    cleared
 }
 
 /// Elect the user whose Google account owns the Meet conference.
@@ -894,6 +966,22 @@ fn conference_awaiting_link(ev: &MeetEvent) -> bool {
     }
 }
 
+/// The booking's event is not on the Meet owner's Google calendar. The
+/// write-back must not record an href for it: `cancel_orphaned_bookings`
+/// would read that as an event the host deleted and cancel the booking.
+#[derive(Debug)]
+pub struct MeetEventMissing {
+    pub ical_uid: String,
+}
+
+impl std::fmt::Display for MeetEventMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Google event not found for iCalUID {}", self.ical_uid)
+    }
+}
+
+impl std::error::Error for MeetEventMissing {}
+
 /// What the write-back changes on the owner's Meet event, which a CalDAV PUT
 /// would strip of its conference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -996,7 +1084,11 @@ async fn patch_owner_event_once(
     let event_id = api
         .find_event_id(&access_token, &calendar_id, booking_uid)
         .await?
-        .ok_or_else(|| anyhow!("Google event not found for iCalUID {}", booking_uid))?;
+        .ok_or_else(|| {
+            anyhow::Error::new(MeetEventMissing {
+                ical_uid: booking_uid.to_string(),
+            })
+        })?;
 
     if change == OwnerEventChange::InviteAttendees {
         let body = json!({
@@ -2529,6 +2621,13 @@ mod tests {
         let et = insert_event_type(&pool, &alice, None, "round_robin", "google_meet").await;
         let existing = "https://meet.google.com/already-there";
         let (bid, _) = insert_booking(&pool, &et, None, Some(existing)).await;
+        // Its event is on record, so the conference is still there.
+        sqlx::query("UPDATE bookings SET caldav_calendar_href = ? WHERE id = ?")
+            .bind("https://apidata.googleusercontent.com/caldav/v2/alice%40gmail.com/events/")
+            .bind(&bid)
+            .execute(&pool)
+            .await
+            .unwrap();
         let url = crate::web::meeting::generate_and_persist(
             &pool,
             &[0u8; 32],
@@ -2540,5 +2639,60 @@ mod tests {
         )
         .await;
         assert_eq!(url.as_deref(), Some(existing));
+    }
+
+    /// Only a Google Meet link with no calendar event on record is
+    /// forgotten: one with an href still has its event, and a Jitsi or
+    /// webhook link never lived on the Google event.
+    #[tokio::test]
+    async fn forget_detached_meet_clears_only_a_meet_link_without_an_event() {
+        let pool = memory_pool().await;
+        let alice = insert_user(&pool, "alice@detached.example.com", "Alice").await;
+        // One event type per booking: they share a start time.
+        let meet_et = || insert_event_type(&pool, &alice, None, "round_robin", "google_meet");
+        let jitsi_et = insert_event_type(&pool, &alice, None, "round_robin", "jitsi_auto").await;
+        let dead = "https://meet.google.com/gone-with-event";
+        let href = "https://apidata.googleusercontent.com/caldav/v2/alice%40gmail.com/events/";
+
+        let (detached, _) = insert_booking(&pool, &meet_et().await, None, Some(dead)).await;
+        let (on_record, _) = insert_booking(&pool, &meet_et().await, None, Some(dead)).await;
+        sqlx::query("UPDATE bookings SET caldav_calendar_href = ? WHERE id = ?")
+            .bind(href)
+            .bind(&on_record)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (jitsi, _) =
+            insert_booking(&pool, &jitsi_et, None, Some("https://meet.jit.si/room")).await;
+        let (not_meet, _) = insert_booking(
+            &pool,
+            &meet_et().await,
+            None,
+            Some("https://meet.jit.si/old-room"),
+        )
+        .await;
+
+        assert!(forget_detached_meet(&pool, &detached).await);
+        assert!(!forget_detached_meet(&pool, &on_record).await);
+        assert!(!forget_detached_meet(&pool, &jitsi).await);
+        assert!(!forget_detached_meet(&pool, &not_meet).await);
+        assert!(!forget_detached_meet(&pool, "no-such-booking").await);
+
+        let url = |id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT meeting_url FROM bookings WHERE id = ?",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(url(detached).await, None);
+        assert_eq!(url(on_record).await.as_deref(), Some(dead));
+        assert!(url(jitsi).await.is_some());
+        assert!(url(not_meet).await.is_some());
     }
 }

@@ -1535,7 +1535,7 @@ fn extract_time(dt_str: &str) -> String {
 /// not be auto-cancelled by sync — a guest-initiated reschedule that requires approval
 /// deletes the prior CalDAV event on purpose, and the orphan sweep would otherwise race
 /// the approval flow and cancel the booking before the host clicks approve.
-async fn cancel_orphaned_bookings(
+pub(crate) async fn cancel_orphaned_bookings(
     pool: &SqlitePool,
     key: &[u8; 32],
     client: Option<&CaldavClient>,

@@ -2354,6 +2354,16 @@ pub(super) async fn guest_reschedule_booking(
                 .execute(&state.pool)
                 .await;
         }
+        // Cascade: a Google Meet conference went with that event. Forget its
+        // link so the approval mints a new event and Meet instead of reusing
+        // a link nothing on the host's calendar holds any more, and tell the
+        // guest "Google Meet" until then rather than the dead link.
+        let loc_value = if crate::google_meet::forget_detached_meet(&state.pool, &booking_id).await
+        {
+            Some(crate::google_meet::failed_mint_location_label(lang))
+        } else {
+            loc_value
+        };
         // Release any resource reservation while the reschedule awaits approval.
         resource_delete_booking(&state.pool, &state.secret_key, &uid).await;
 

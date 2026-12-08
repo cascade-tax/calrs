@@ -414,6 +414,12 @@ pub async fn generate_and_persist(
     // approve) can't rotate the `{random}` room between the email body and
     // the ICS attachment. It also makes the column the actual source of truth
     // every other consumer reads back via COALESCE.
+    //
+    // Cascade: except a Google Meet link whose calendar event is gone (a
+    // guest reschedule sent for approval deletes it). That conference is not
+    // coming back, so it is cleared here and a new event and Meet are minted
+    // below instead of reusing a link the write-back has no event for.
+    crate::google_meet::forget_detached_meet(pool, booking_id).await;
     let existing: Option<Option<String>> =
         sqlx::query_scalar("SELECT meeting_url FROM bookings WHERE id = ?")
             .bind(booking_id)
