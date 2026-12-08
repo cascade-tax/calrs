@@ -1,14 +1,17 @@
 # Cal.rs upstream review and production baseline
 
-## December 8, 2026 — Google Meet reschedule-approval fix, not deployed
+## December 8, 2026 — 1.20.6-cascade.8 deployed (Google Meet reschedule-approval fix)
 
 An approved guest reschedule of a Google Meet booking was cancelled by the
 next sync as "deleted by the host": the pending step quietly deleted the
 Google event but kept the Meet link, so the approval created no event, the
 write-back still recorded an href, and the orphan sweep cancelled it. Fixed on
 `cascade-main` (recorded in CASCADE.md) with end-to-end regression tests
-against a mock Google Calendar API. Production stays `1.20.6-cascade.7` until
-Arthur approves a deploy. A move to upstream 2.0.x must keep the fix.
+against a mock Google Calendar API. Arthur approved the deploy; source
+`5432e670f05b391c33266577449b832fc294977a` is in production as
+`1.20.6-cascade.8`, digest
+`sha256:2a570935489c687974e3665d91a5869d93b1e2ed51c6a15bc647afe0a42b9d7d`.
+A move to upstream 2.0.x must keep the fix.
 
 ## December 7, 2026 — 1.20.6-cascade.7 deployed
 
