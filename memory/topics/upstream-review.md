@@ -11,7 +11,19 @@ against a mock Google Calendar API. Arthur approved the deploy; source
 `5432e670f05b391c33266577449b832fc294977a` is in production as
 `1.20.6-cascade.8`, digest
 `sha256:2a570935489c687974e3665d91a5869d93b1e2ed51c6a15bc647afe0a42b9d7d`.
-A move to upstream 2.0.x must keep the fix.
+A move to upstream 2.0.x must keep the fix, including recovery of already
+pending bookings with a detached Meet link and the write-back failure when
+Google has no event.
+
+The regression test reproduced the cancellation with the fix disabled. The
+mock API tests cover approval followed by an orphan sweep, recovery of legacy
+pending bookings, and a Meet patch with no Google event. All 1,401 tests,
+formatting, Clippy, and CI passed. A pre-deploy backup and a startup rehearsal
+on a copy of production data confirmed all 74 migrations were intact and
+database integrity passed. The post-deploy checks confirmed the pinned digest,
+healthy services, a completed sync, unchanged bookings, and reachable public
+booking and sign-in pages. The guest reschedule and host approval sequence
+was verified against the mock API. See the [December 9 archive note](../recent/2026-12-09.md).
 
 ## December 7, 2026 — 1.20.6-cascade.7 deployed
 

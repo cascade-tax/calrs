@@ -46,6 +46,7 @@ before committing; no hook enforces it in this checkout.
 - [Upstream review status](memory/topics/upstream-review.md) records reviewed
   release gaps, porting constraints, daily-hygiene review closeouts, defect
   status, the confirmed production baseline, archived migration and live-check
-  evidence, and approval gates. Read it before porting upstream work or
-  changing release status.
+  evidence, and approval gates. It also records the Google Meet reschedule
+  approval fix and its regression coverage. Read it before porting upstream
+  work or changing release status.
 - [Instruction audit history](memory/topics/instruction-audits.md) records dated guidance-review outcomes and no-op checkpoints.
