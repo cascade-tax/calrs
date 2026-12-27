@@ -73,3 +73,9 @@ Source is the supplied December 13, 2026 Discord archive (`archive:repo:assistan
 The [combined December 20 audit closeout](../../../assistant/memory/topics/global-instructions-setup.md#december-20-2026--weekly-instruction-audit) lists Cal.rs among the 14 clean root-guidance reviews. The maintained fork is `cascade-main`. Upstream work and production status are tracked in [upstream review](upstream-review.md).
 
 Source: December 20, 2026 Discord archive (`archive:repo:assistant`).
+
+## December 27, 2026 — weekly instruction audit
+
+Cal.rs is absent from the nine repositories listed as changed in the [fleet audit closeout](../../../assistant/memory/topics/global-instructions-setup.md#december-27-2026--weekly-instruction-audit), which gives no individual review outcome for this fork. December 20 remains its last individually confirmed clean root-guidance review. Release and upstream-review results live in [Upstream review](upstream-review.md).
+
+Source: December 27, 2026 Discord archive (`archive:repo:assistant`).
