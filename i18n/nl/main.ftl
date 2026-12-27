@@ -32,6 +32,7 @@ slots-location-phone = Telefoongesprek
 slots-location-google-meet = Google Meet
 
 slots-tz-label = Jouw tijdzone
+slots-tz-fixed = Tijden worden getoond in { $tz }
 slots-time-format-label = Tijdnotatie
 tz-group-common = Veelgebruikte tijdzones
 tz-region-africa = Afrika
@@ -70,6 +71,10 @@ slots-weekday-sun-short = Z
 slots-select-date = Kies een datum
 slots-loading-availability = Beschikbaarheid laden...
 slots-click-highlighted = Klik op een gemarkeerde datum om de beschikbare tijden te zien
+slots-bookable-range-both = Boekbaar van { $from } tot en met { $until }
+slots-bookable-range-from = Boekbaar vanaf { $from }
+slots-bookable-range-until = Boekbaar tot en met { $until }
+slots-no-longer-bookable = Deze afspraak is niet meer boekbaar.
 slots-no-times-month = Geen beschikbare tijden deze maand
 slots-no-times-day = Geen beschikbare tijden op deze dag
 slots-no-availability-participants = Deze maand is er geen tijd waarop alle deelnemers beschikbaar zijn
@@ -86,8 +91,6 @@ book-email-placeholder = sanne@example.com
 book-email-invalid = Vul een volledig e-mailadres in, inclusief het domein (bijv. sanne@example.com).
 book-notes-label = Opmerkingen
 book-notes-optional = (optioneel)
-book-firm-label = Kantoor
-book-firm-placeholder = De Vries & Partners
 book-notes-placeholder = Is er iets wat je wilt bespreken?
 book-additional-guests-label = Extra gasten
 book-additional-guests-hint = (optioneel, maximaal { $max })
@@ -186,7 +189,7 @@ action-error-page-title = Fout bij boekingsactie
 
 # Host-initiated reschedule (booking_host_reschedule.html)
 
-host-resched-page-title = Boeking verzetten — Cascade
+host-resched-page-title = Boeking verzetten — calrs
 host-resched-heading = Boeking verzetten
 host-resched-subtitle = { $guest } krijgt dan een e-mail met het verzoek een nieuw tijdstip te kiezen.
 host-resched-currently = Huidig tijdstip:
@@ -216,6 +219,56 @@ base-powered-by = Mogelijk gemaakt door
 profile-pick-event-type-invite = Kies een afspraaktype om een tijd te boeken.
 profile-no-event-type = Nog geen afspraaktypes beschikbaar.
 
+duration-short-m = { $minutes } min
+duration-short-h = { $hours } u
+duration-short-hm = { $hours } u { $minutes } min
+duration-long-m =
+    { $minutes ->
+        [one] { $minutes } minuut
+       *[other] { $minutes } minuten
+    }
+duration-long-h =
+    { $hours ->
+        [one] { $hours } uur
+       *[other] { $hours } uur
+    }
+duration-long-hm =
+    { $hours ->
+        [one] { $hours } uur
+       *[other] { $hours } uur
+    } { $minutes ->
+        [one] { $minutes } minuut
+       *[other] { $minutes } minuten
+    }
+duration-long-d =
+    { $days ->
+        [one] { $days } dag
+       *[other] { $days } dagen
+    }
+# Public landing pages (/u/{username}, /team/{slug}).
+landing-with-one-of = met een van
+faces-and-more = en nog { $count }
+landing-with-everyone = met iedereen
+landing-days-range = { $first } tot en met { $last }
+landing-days-every = elke dag
+landing-on-request-hint = Elke aanvraag wordt met de hand bevestigd voordat die geboekt is.
+landing-how-it-works = Kies een onderwerp en een tijd die je uitkomt, en je krijgt een bevestiging per e-mail.
+landing-based-in = Gevestigd in { $place }
+landing-speaks = Spreekt { $languages }
+landing-meetings = Afspraken
+landing-hours-vary = Meestal beschikbaar { $days } (tijdzone { $zone }), de tijden verschillen per dag
+landing-time-range = %1 tot %2
+landing-time-range-next = %1 tot %2 de volgende dag
+landing-other-meetings = Andere afspraken
+landing-hours-heading = Meestal beschikbaar, tijdzone { $zone }
+landing-hours-heading-yours = Meestal beschikbaar, in jouw tijd
+landing-hours-toggle = Mijn tijd
+landing-hours-toggle-hint = Toon deze tijden in jouw tijdzone
+landing-days-every-short = Elke dag
+landing-days-span = { $first } t/m { $last }
+landing-host-confirms = Organisator bevestigt
+list-and = { $first } en { $last }
+
 # Month and weekday names + per-locale date format patterns.
 # Used by server-side date formatters in src/i18n.rs.
 
@@ -231,6 +284,18 @@ common-month-9 = september
 common-month-10 = oktober
 common-month-11 = november
 common-month-12 = december
+common-month-short-1 = jan
+common-month-short-2 = feb
+common-month-short-3 = mrt
+common-month-short-4 = apr
+common-month-short-5 = mei
+common-month-short-6 = jun
+common-month-short-7 = jul
+common-month-short-8 = aug
+common-month-short-9 = sep
+common-month-short-10 = okt
+common-month-short-11 = nov
+common-month-short-12 = dec
 
 common-weekday-long-mon = maandag
 common-weekday-long-tue = dinsdag
@@ -247,10 +312,11 @@ common-weekday-long-sun = zondag
 #   ES: abril 2026  /  martes, 12 de marzo de 2026
 common-format-month-year = { $month } { $year }
 common-format-long-date = { $weekday } { $day } { $month } { $year }
+common-format-date = { $day } { $month } { $year }
 
 # Email signatures and shared bits (src/email.rs)
 
-email-signature = — Cascade
+email-signature = — calrs
 email-action-reschedule = Verzetten
 email-action-cancel-booking = Boeking annuleren
 
@@ -280,8 +346,8 @@ email-cancel-ics-attached-html = Er is een agenda-annulering bij deze e-mail gev
 
 # Confirmation email: notice-window policy lines (src/email.rs)
 
-email-confirm-cancel-notice = Let op: annuleren kan tot uiterlijk { $minutes } minuten van tevoren.
-email-confirm-reschedule-notice = Let op: verzetten kan tot uiterlijk { $minutes } minuten van tevoren.
+email-confirm-cancel-notice = Let op: annuleren kan tot uiterlijk { $duration } van tevoren.
+email-confirm-reschedule-notice = Let op: verzetten kan tot uiterlijk { $duration } van tevoren.
 
 # Event type form: Google Meet location + cancel/reschedule minimum notice
 # (templates/event_type_form.html, src/google_meet.rs)
@@ -307,17 +373,31 @@ event-type-form-notice-unit-hours = uur
 event-type-form-notice-unit-days = dagen
 event-type-form-booking-horizon-label = Boekingshorizon
 event-type-form-booking-horizon-help = Hoeveel dagen vooruit gasten kunnen boeken. Laat leeg voor geen limiet, 0 voor alleen vandaag.
+event-type-form-bookable-range-label = Boekbare periode
+event-type-form-bookable-from = van
+event-type-form-bookable-until = tot en met
+event-type-form-bookable-range-help = Alleen deze dagen zijn boekbaar. Laat leeg voor geen limiet. Gebruik uitzonderingen voor andere tijden op losse dagen.
+event-type-form-bookable-range-past-warning = Deze periode is al voorbij. Het afspraaktype wordt niet meer openbaar getoond.
+event-type-form-bookable-range-too-far-warning = Deze periode begint over meer dan een jaar. Gasten kunnen maximaal een jaar vooruit boeken, dus boeken kan vanaf { $date }.
+event-type-form-bookable-range-horizon-warning = De boekingshorizon eindigt voordat deze periode begint. Gasten kunnen boeken vanaf { $date }.
+event-type-form-bookable-range-bookings-outside =
+    { $count ->
+        [one] 1 bestaande boeking valt buiten de boekbare periode.
+       *[other] { $count } bestaande boekingen vallen buiten de boekbare periode.
+    }
+event-type-form-bookable-range-bookings-link = Boekingen bekijken
+event-type-form-saved = Opgeslagen.
 
 # Booking confirmation: cancel/reschedule policy notices (templates/confirmed.html)
 
-confirmed-cancel-notice-info = Annuleren kan tot uiterlijk { $minutes } minuten voor de afspraak.
-confirmed-reschedule-notice-info = Verzetten kan tot uiterlijk { $minutes } minuten voor de afspraak.
+confirmed-cancel-notice-info = Annuleren kan tot uiterlijk { $duration } voor de afspraak.
+confirmed-reschedule-notice-info = Verzetten kan tot uiterlijk { $duration } voor de afspraak.
 
 # Booking action blocked page (templates/booking_action_blocked.html)
 
 booking-blocked-title-cancel = Deze boeking kan niet meer online worden geannuleerd
 booking-blocked-title-reschedule = Deze boeking kan niet meer online worden verzet
-booking-blocked-body = De organisator vraagt minstens { $minutes } minuten van tevoren bericht. Kun je niet aanwezig zijn? Mail dan rechtstreeks naar <a href="mailto:{ $host_email }">{ $host_email }</a>.
+booking-blocked-body = De organisator vraagt minstens { $duration } van tevoren bericht. Kun je niet aanwezig zijn? Mail dan rechtstreeks naar <a href="mailto:{ $host_email }">{ $host_email }</a>.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -344,6 +424,23 @@ nav-section-admin = Beheer
 nav-admin-panel = Beheerpaneel
 nav-sign-out = Uitloggen
 nav-release-notes = Release notes bekijken
+dash-skip-to-content = Naar de inhoud
+dash-open-menu = Menu openen
+dash-shortcuts-title = Sneltoetsen
+dash-shortcut-search = Zoeken op deze pagina
+dash-shortcut-new = Nieuw maken
+dash-shortcut-save = Formulier opslaan
+dash-shortcut-close = Menu's en vensters sluiten
+dash-shortcut-help = Deze hulp tonen
+dash-shortcut-go = Naar { $page }
+dash-shortcut-then = dan
+dash-close = Sluiten
+dash-copied = Link gekopieerd naar het klembord
+dash-copy-manual = Kopieer deze link:
+dash-confirm-again = Klik nogmaals om te bevestigen
+dash-unsaved = Niet-opgeslagen wijzigingen
+dash-no-matches = Niets komt overeen met je zoekopdracht.
+dash-more-actions = Meer acties
 
 # Timezone mismatch banner (templates/dashboard_base.html)
 
@@ -361,41 +458,131 @@ editor-nothing-to-preview = Niets om te bekijken
 # Dashboard overview (templates/dashboard_overview.html)
 
 overview-page-title = Dashboard
-overview-welcome = Welkom, { $name }
-overview-public-page = Openbare pagina:
-overview-avail-banner-title = Standaardbeschikbaarheid
 overview-avail-banner-body = Je standaardwerktijden zijn ingesteld op ma–vr, 9:00–17:00. Deze worden gebruikt wanneer anderen je toevoegen aan dynamische groepsafspraken.
 overview-avail-banner-cta = Controleer je beschikbaarheid
 overview-dismiss = Sluiten
-overview-getting-started = Aan de slag
-overview-getting-started-help = Volg deze stappen om boekingen te gaan ontvangen.
 overview-step-connect-calendar = Koppel een agenda
 overview-step-first-event-type = Maak je eerste afspraaktype aan
-overview-step-share-link = Deel je boekingslink
 overview-pending-approval = In afwachting van goedkeuring
-overview-booking-with = { $title } met { $guest }
-overview-badge-pending = in afwachting
-overview-guest-booked = Geboekt door gast:
 overview-confirm = Bevestigen
 overview-decline = Afwijzen
-overview-stat-event-types = Afspraaktypes
-overview-stat-upcoming = Komende boekingen
-overview-stat-pending = In afwachting van goedkeuring
-overview-stat-sources = Agendabronnen
-overview-quick-actions = Nieuw afspraaktype aanmaken
-overview-action-public-title = Openbare boekingspagina
-overview-action-public-desc = Deel een link — iedereen kan een tijdslot kiezen en een afspraak met je boeken.
-overview-action-team-title = Teamplanning
-overview-action-team-desc = Verdeel boekingen over teamleden of vind een tijd waarop iedereen kan.
-overview-action-team-desc-empty = Maak eerst een team aan en stel daarna gedeelde afspraaktypes in.
-overview-action-private-title = Privé, alleen op uitnodiging
-overview-action-private-desc = Genereer eenmalige links voor specifieke contacten. Niemand anders kan boeken.
-overview-action-shared-title = Gedeelde uitnodigingslinks
-overview-action-shared-desc = Elke collega in het team kan boekingslinks genereren om extern te delen.
-overview-action-reason-calendar = Koppel eerst een agenda
-overview-action-reason-ask-admin = Vraag een beheerder om een team aan te maken
-overview-action-reason-team-admin = Vereist een team — maak er eerst een aan
-overview-action-reason-team-member = Vereist een team — vraag een beheerder
+overview-copy-link = Boekingslink kopiëren
+overview-chart-title = Afspraken per week
+overview-chart-this-week = Deze week
+overview-chart-week-of = Week van { $date }
+overview-series-confirmed = Bevestigd
+overview-series-pending = In afwachting
+overview-series-cancelled = Geannuleerd of afgewezen
+overview-view-data = Als tabel bekijken
+overview-table-week = Week
+overview-types-title = Per type afspraak
+overview-types-other = Overige types
+overview-agenda-title = Hierna
+overview-agenda-today = Vandaag
+overview-agenda-tomorrow = Morgen
+overview-agenda-join = Deelnemen
+overview-agenda-empty = Geen afspraken in de komende 14 dagen. Deel je boekingslink om er te krijgen.
+overview-agenda-all = Alle boekingen
+nav-main-label = Hoofdnavigatie
+dash-shortcuts-short = Sneltoetsen
+dash-hint-to-decide = { $count } te beslissen
+dash-hint-failing = { $count } mislukt
+common-format-day-date = { $weekday } { $day } { $month }
+common-format-short-date = { $day } { $month }
+bookings-summary = Komend: { $upcoming }. Wacht op je beslissing: { $pending }. Tijden in { $tz }.
+sources-state-failing = Mislukt
+troubleshoot-previous-day = Vorige dag
+troubleshoot-next-day = Volgende dag
+overview-new-meeting-type = Nieuw afspraaktype
+overview-step-connect = Koppelen
+overview-step-create = Maken
+overview-links-title = Je boekingslinks
+overview-open-calendar = Je agenda openen
+overview-week-title = Deze week
+overview-week-closed = gesloten
+overview-week-total = { $booked } geboekt
+overview-week-short = W{ $week }
+overview-time-range = { $from } tot { $to }
+overview-until = tot { $time }
+overview-expires = Verloopt { $when }
+overview-guest-and-more = { $name } en { $count } anderen
+overview-greeting-night = Hallo, { $name }
+overview-greeting-morning = Goedemorgen, { $name }
+overview-greeting-afternoon = Goedemiddag, { $name }
+overview-greeting-evening = Goedenavond, { $name }
+overview-mast-date = { $date }, week { $week }
+overview-sum-now = Je afspraak met { $guest } loopt tot { $time }.
+overview-sum-today = Vandaag zie je { $guest } om { $time }.
+overview-sum-tomorrow = Morgen zie je { $guest } om { $time }.
+overview-sum-later = Je volgende afspraak is met { $guest } op { $day } om { $time }.
+overview-sum-more-today = { $count ->
+    [one] Daarna volgt vandaag nog één afspraak.
+   *[other] Daarna volgen vandaag nog { $count } afspraken.
+}
+overview-sum-none = Niets geboekt in de komende 14 dagen.
+overview-sum-pending = { $count ->
+    [one] Eén verzoek wacht op je antwoord.
+   *[other] { $count } verzoeken wachten op je antwoord.
+}
+overview-sum-guests = { $count ->
+    [one] { $name } en nog één persoon
+   *[other] { $name } en nog { $count } personen
+}
+overview-hero-title = Hierna
+overview-when-now = Nu, tot { $time }
+overview-when-minutes = { $count ->
+    [one] over 1 minuut
+   *[other] over { $count } minuten
+}
+overview-when-hours = { $count ->
+    [one] over 1 uur
+   *[other] over { $count } uur
+}
+overview-when-today-night = later vannacht
+overview-when-today-morning = vanochtend
+overview-when-today-afternoon = vanmiddag
+overview-when-today-evening = vanavond
+overview-when-tomorrow-night = morgen heel vroeg
+overview-when-tomorrow-morning = morgenochtend
+overview-when-tomorrow-afternoon = morgenmiddag
+overview-when-tomorrow-evening = morgenavond
+overview-when-weekday-night = { $day } heel vroeg
+overview-when-weekday-morning = { $day }ochtend
+overview-when-weekday-afternoon = { $day }middag
+overview-when-weekday-evening = { $day }avond
+overview-when-days = { $count ->
+    [one] over 1 dag
+   *[other] over { $count } dagen
+}
+overview-pulse-held = { $count ->
+    [one] Eén afspraak in de afgelopen 30 dagen, { $time } met gasten.
+   *[other] { $count } afspraken in de afgelopen 30 dagen, { $time } met gasten.
+}
+overview-pulse-held-vs = { $count ->
+    [one] Eén afspraak in de afgelopen 30 dagen, { $time } met gasten, tegenover { $prev } in de 30 dagen daarvoor.
+   *[other] { $count } afspraken in de afgelopen 30 dagen, { $time } met gasten, tegenover { $prev } in de 30 dagen daarvoor.
+}
+overview-pulse-booked = { $count ->
+    [one] In dezelfde periode kwam er één nieuwe boeking binnen.
+   *[other] In dezelfde periode kwamen er { $count } nieuwe boekingen binnen.
+}
+overview-pulse-booked-only = { $count ->
+    [one] In de afgelopen 30 dagen kwam er één nieuwe boeking binnen.
+   *[other] In de afgelopen 30 dagen kwamen er { $count } nieuwe boekingen binnen.
+}
+overview-links-page = Je pagina
+overview-agenda-nothing-else = Verder niets in de komende 14 dagen.
+overview-setup-count = { $count ->
+    [one] 1 ding om in te stellen
+   *[other] { $count } dingen om in te stellen
+}
+overview-ruler-booked = Geboekt
+overview-ruler-pending = Wacht op een beslissing
+overview-ruler-unavailable = Niet beschikbaar (je agenda)
+overview-key-open = Open voor boekingen
+overview-ruler-unreadable = Herhalende afspraak die calrs niet kan lezen
+overview-ruler-unreadable-tip = Voor de zekerheid als bezet gerekend. Probleemoplossing laat zien om welke afspraak het gaat.
+overview-figures-title = Laatste 30 dagen
 
 # Dashboard bookings (templates/dashboard_bookings.html)
 
@@ -403,7 +590,6 @@ bookings-page-title = Boekingen
 bookings-pending-approval = In afwachting van goedkeuring
 bookings-available-to-claim = Beschikbaar om over te nemen
 bookings-upcoming = Komende boekingen
-bookings-with = { $title } met { $guest }
 bookings-guest-booked = Geboekt door gast:
 bookings-resource = Faciliteit:
 bookings-confirm = Bevestigen
@@ -419,6 +605,31 @@ bookings-confirm-cancel = Annulering bevestigen
 bookings-back = Terug
 bookings-empty = Nog geen komende boekingen.<br>Deel je { $link } zodat mensen een afspraak met je kunnen boeken.
 bookings-empty-link-label = links naar afspraaktypes
+bookings-search-placeholder = Zoek gasten, e-mails of afspraken
+bookings-recent = Afgelopen 30 dagen
+bookings-cancelled = Geannuleerd en afgewezen
+
+# Host notes on a booking (templates/booking_notes.html, bookings page, overview, host emails)
+
+host-notes-title = Notities van de organisatoren
+host-notes-hint = Zichtbaar voor de organisatoren van deze boeking, een teamlid dat de boeking heeft overgenomen en een beheerder die optreedt als een van de organisatoren. Ze worden nooit aan de gast getoond en nooit aan de uitnodiging of het agenda-item toegevoegd.
+host-notes-placeholder = Bijvoorbeeld: wat er in een gesprek is gezegd, wat er voorbereid moet worden.
+host-notes-save = Notities opslaan
+host-notes-saved = Notities opgeslagen.
+host-notes-too-long = Notities van de organisatoren mogen maximaal { $max } tekens lang zijn.
+host-notes-conflict = Deze notities zijn gewijzigd nadat deze pagina werd geopend. De opgeslagen versie staat hieronder; opnieuw opslaan vervangt die door de tekst in het veld.
+host-notes-current = Opgeslagen versie:
+host-notes-last-edit = Laatst bewerkt door { $name }, { $when }
+host-notes-last-edit-anon = Laatst bewerkt op { $when }
+host-notes-edit = Notitie bewerken
+host-notes-marker = Notitie van de organisatoren
+host-notes-cleared = (gewist)
+host-notes-last-edit-as = Laatst bewerkt door { $name } (beheerder, als { $host }), { $when }
+dash-not-found-title = Niet gevonden
+dash-not-found-body = Deze pagina bestaat niet, of dit account heeft er geen toegang toe.
+host-notes-from-guest = Van de gast:
+bookings-host-notes = Notities van de organisatoren:
+email-detail-host-notes = Notities van de organisatoren:
 
 # Dashboard teams listing (templates/dashboard_teams.html)
 
@@ -433,6 +644,8 @@ teams-empty = Nog geen teams.
 teams-empty-admin = { $link } om samen te werken met je team.
 teams-empty-admin-link-label = Maak er een aan
 teams-empty-member = Teams worden aangemaakt door beheerders. Vraag je beheerder om er een aan te maken en jou als lid toe te voegen.
+teams-subtitle = Mensen die afspraken delen, om de beurt of allemaal samen geboekt.
+teams-search-placeholder = Filteren op naam of link
 
 # Dashboard invite links (templates/dashboard_internal.html)
 
@@ -440,7 +653,6 @@ invite-links-page-title = Uitnodigingslinks
 invite-links-heading = Uitnodigingslinks
 invite-links-new = Nieuwe interne afspraak
 invite-links-help = Genereer eenmalige boekingslinks voor interne afspraaktypes. Elke ingelogde collega kan hier links aanmaken en delen.
-invite-links-duration = { $minutes } min
 invite-links-hosted-by = Georganiseerd door { $host }
 invite-links-get-link = Link ophalen
 invite-links-invites = Uitnodigingen
@@ -463,6 +675,7 @@ sources-heading = Agendabronnen
 sources-add = Toevoegen
 sources-last-sync = Laatst gesynchroniseerd:
 sources-sync-failing = Synchronisatie mislukt sinds { $since } UTC: { $error }
+sources-sync-check-password = De agendaserver heeft je inloggegevens geweigerd. Kies ‘{ $edit }’, controleer je gebruikersnaam en sla je huidige wachtwoord op.
 sources-sync = Synchroniseren
 sources-full-resync = Volledig opnieuw synchroniseren
 sources-full-resync-title = Cache wissen en alle afspraken opnieuw ophalen van de server
@@ -473,10 +686,28 @@ sources-edit = Bewerken
 sources-remove = Verwijderen
 sources-remove-confirm = Bron '{ $name }' verwijderen? Hiermee worden alle gesynchroniseerde afspraken van deze bron verwijderd.
 sources-no-write-calendar = Geen agenda gekozen om naar te schrijven. Bevestigde boekingen blijven in calrs en worden niet naar deze agenda gezet. Kies hieronder een agenda om terugschrijven in te schakelen.
+sources-write-calendar-read-only = De agenda waarin boekingen worden geschreven is nu alleen-lezen, dus ze komen er niet meer in. Kies hieronder een agenda waarin je kunt schrijven.
+sources-write-calendar-refused = Die agenda kan geen boekingen ontvangen: het is geen agenda van deze bron, of het account kan er niet in schrijven. Kies een andere.
+sources-microsoft-not-ready = calrs is nog niet klaar met het lezen van deze agenda. Tot dan tonen je boekingspagina's geen vrije tijd. Dat duurt na het koppelen tot ongeveer een minuut; duurt het langer, dan zegt de synchronisatiefout hierboven waarom.
 sources-write-bookings-to = Boekingen schrijven naar:
 sources-write-none = Geen (niet schrijven)
 sources-empty = Geen agendabronnen gekoppeld. { $link } om beschikbaarheid te controleren.
 sources-empty-link-label = Voeg er een toe
+sources-subtitle = Agenda's die calrs leest om te weten wanneer je bezet bent, en waarin het nieuwe boekingen schrijft.
+sources-never-synced = Nog nooit gesynchroniseerd
+sources-calendars = Agenda's
+sources-calendars-synced = Gesynchroniseerde agenda's: { $synced } van { $total }
+source-calendars-page-title = Te synchroniseren agenda's
+source-calendars-heading = Te synchroniseren agenda's
+source-calendars-back = Terug naar agendabronnen
+source-calendars-help = Kies welke agenda's van { $name } calrs synchroniseert. Niet-aangevinkte agenda's worden nooit opgehaald en blokkeren je beschikbaarheid niet.
+source-calendars-select-all = Alles selecteren
+source-calendars-select-none = Niets selecteren
+source-calendars-write-badge = Boekingen worden hier geschreven
+source-calendars-write-hint = Bevestigde boekingen worden in deze agenda geschreven, of die nu gesynchroniseerd wordt of niet.
+source-calendars-save = Opslaan
+source-calendars-saved = Opgeslagen. Nieuw aangevinkte agenda's worden bij de volgende synchronisatie opgehaald; gebruik Synchroniseren op de bronnenpagina om ze nu op te halen.
+source-calendars-empty = Nog geen agenda's gevonden voor deze bron. Start een synchronisatie om ze te vinden.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -487,8 +718,11 @@ event-types-badge-disabled = uitgeschakeld
 event-types-badge-internal = intern
 event-types-badge-private = privé
 event-types-badge-resources = faciliteiten
+event-types-badge-active = actief
+event-types-badge-expired = verlopen
+event-types-badge-range-from = vanaf { $date }
+event-types-badge-range-until = t/m { $date }
 event-types-send-invites = Uitnodigingen versturen
-event-types-duration = { $minutes } min
 event-types-mode-collective = collectief
 event-types-mode-round-robin = round-robin
 event-types-edit = Bewerken
@@ -504,10 +738,11 @@ event-types-delete = Verwijderen
 event-types-delete-confirm = Afspraaktype '{ $title }' verwijderen? Dit kan niet ongedaan worden gemaakt.
 event-types-duplicate = Dupliceren
 event-types-duplicate-title = { $title } (kopie)
-event-types-duplicate-failed-title = Dupliceren mislukt
-event-types-duplicate-no-slug = Er is geen vrije slug meer voor nog een kopie van dit afspraaktype.
 event-types-empty = Nog geen afspraaktypes. { $link } om boekingen te gaan ontvangen.
 event-types-empty-link-label = Maak er een aan
+event-types-subtitle = De afspraken die mensen met je kunnen boeken. Kopieer een link of sluit hem in op je site.
+event-types-search-placeholder = Filteren op titel of link
+event-types-switch-label = Neemt boekingen aan
 
 # Markdown editor toolbar (templates/settings.html, templates/team_form.html)
 
@@ -523,6 +758,7 @@ editor-preview = Voorbeeld
 
 settings-page-title = Instellingen
 settings-heading = Profiel en instellingen
+settings-subtitle = Je openbare profiel, taal, tijdzone en standaard werktijden.
 settings-public-page-label = Je openbare boekingspagina
 settings-copy = Kopiëren
 settings-copied = Gekopieerd!
@@ -567,6 +803,8 @@ settings-add-window = Tijdvak toevoegen
 settings-remove-window = Tijdvak verwijderen
 settings-save = Instellingen opslaan
 settings-appearance = Weergave
+settings-card-profile = Profiel
+settings-card-languages = Talen
 settings-theme-system = Systeem
 settings-theme-light = Licht
 settings-theme-dark = Donker
@@ -611,6 +849,11 @@ auth-error-email-invalid = Voer een geldig e-mailadres in
 auth-error-email-domain = E-maildomein niet toegestaan
 auth-error-password-length = Wachtwoord moet minimaal 12 tekens lang zijn
 auth-error-email-taken = E-mailadres is al geregistreerd
+auth-sso-linked-elsewhere = Een account met dit e-mailadres is al gekoppeld aan een andere SSO-identiteit. Neem contact op met je beheerder.
+auth-sso-local-mfa = Er bestaat al een account met dit e-mailadres dat tweestapsverificatie gebruikt, dus het kan niet automatisch aan SSO worden gekoppeld. Neem contact op met je beheerder.
+auth-sso-no-account = Er is geen account voor dit e-mailadres en nieuwe accounts worden niet automatisch aangemaakt. Neem contact op met je beheerder.
+auth-sso-unverified = Je identiteitsprovider heeft je e-mailadres niet geverifieerd. Vraag je beheerder om het bij de provider te laten verifiëren en probeer het daarna opnieuw.
+auth-sso-no-email = Je identiteitsprovider heeft geen e-mailadres meegestuurd. Vraag je beheerder om het met calrs te delen en probeer het daarna opnieuw.
 auth-error-create-failed = Account aanmaken mislukt
 
 # Calendar source test and write-back setup (templates/source_test.html, templates/source_write_setup.html)
@@ -664,14 +907,13 @@ team-profile-empty = Nog geen afspraaktypes beschikbaar.
 troubleshoot-page-title = Beschikbaarheid controleren
 troubleshoot-empty = Geen afspraaktypes gevonden. { $link } om je beschikbaarheid te controleren.
 troubleshoot-empty-link-label = Maak er een aan
-troubleshoot-empty-team-only = Geen persoonlijke of collectieve afspraaktypes gevonden. Round-robin-teamafspraaktypes worden hier niet ondersteund.
 troubleshoot-subtitle = Bekijk waarom tijdsloten beschikbaar of geblokkeerd zijn voor { $title }
-troubleshoot-duration = { $minutes } min
-troubleshoot-buffer-before = { $minutes } min buffertijd vooraf
-troubleshoot-buffer-after = { $minutes } min buffertijd achteraf
-troubleshoot-min-notice = { $minutes } min aankondigingstijd
+troubleshoot-buffer-before = { $duration } buffertijd vooraf
+troubleshoot-buffer-after = { $duration } buffertijd achteraf
+troubleshoot-min-notice = { $duration } aankondigingstijd
 troubleshoot-blocked-override = Geblokkeerd door datumuitzondering (vrije dag)
 troubleshoot-custom-hours-active = Uitzondering met aangepaste tijden actief (vervangt wekelijkse regels)
+troubleshoot-microsoft-not-ready = Je Microsoft-agenda is nog niet voor het eerst gesynchroniseerd: tot dan is elk tijdstip bezet. Zie Agendabronnen.
 troubleshoot-legend-available = Beschikbaar
 troubleshoot-legend-calendar-event = Agenda-afspraak
 troubleshoot-legend-booking = Boeking
@@ -685,9 +927,10 @@ troubleshoot-none-no-rules = Geen beschikbaarheidsregels voor deze dag van de we
 troubleshoot-none-all-bookable = Geen geblokkeerde tijdsloten binnen de beschikbare uren. Alle tijden zijn te boeken.
 troubleshoot-label-outside = Buiten beschikbaarheid
 troubleshoot-label-available = Beschikbaar
-troubleshoot-label-min-notice = Min. aankondigingstijd ({ $minutes } min)
+troubleshoot-label-min-notice = Min. aankondigingstijd ({ $duration })
 troubleshoot-label-beyond-horizon = Buiten boekingshorizon ({ $days } dagen)
-troubleshoot-label-buffer = Buffertijd ({ $minutes } min)
+troubleshoot-label-outside-date-range = Buiten de boekbare periode
+troubleshoot-label-buffer = Buffertijd ({ $duration })
 troubleshoot-label-resource-busy = Faciliteit bezet: { $names }
 troubleshoot-detail-around = Rond: { $label }
 troubleshoot-detail-around-booking = Rond boeking van { $guest }
@@ -701,7 +944,7 @@ invites-back-teams = Terug naar teams
 invites-back-event-types = Terug naar afspraaktypes
 invites-intro = Verstuur uitnodigingslinks voor { $title }
 invites-capped = <strong>Invoer is beperkt tot { $max } ontvangers per keer.</strong> Verstuur de rest in een volgende ronde.
-invites-failed-hint = — bekijk de serverlogs voor details.
+invites-failed-hint = Bekijk de serverlogs voor details.
 invites-quick-link = Snelle link
 invites-quick-link-help = Genereer een eenmalige link en kopieer die naar je klembord.
 invites-get-link = Link ophalen
@@ -763,6 +1006,7 @@ source-form-heading-edit = Agendabron bewerken
 source-form-heading-add = Een agenda koppelen
 source-form-subtitle-edit = Werk de verbinding bij. Laat het wachtwoord leeg om het huidige te behouden. Synchroniseer na het wijzigen van de URL of gebruikersnaam om de lijst met gevonden agenda's te vernieuwen.
 source-form-subtitle-add = Koppel een CalDAV-server of Microsoft Exchange (EWS) zodat calrs je beschikbaarheid kan controleren wanneer gasten een afspraak boeken.
+source-form-server-title = CalDAV- of Exchange-server
 source-form-backend = Backend
 source-form-preset = Voorinstelling
 source-form-connect-google = Koppelen met Google
@@ -791,6 +1035,8 @@ source-form-help-icloud = <strong>iCloud</strong> — Gebruik <code>https://cald
 source-form-help-zimbra = <strong>Zimbra</strong> — Gebruik het DAV-endpoint van je Zimbra-server.<br> Meestal: <code>https://mail.example.com/dav/</code>
 source-form-help-sogo = <strong>SOGo</strong> — Gebruik het SOGo-DAV-endpoint.<br> Meestal: <code>https://mail.example.com/SOGo/dav/</code>
 source-form-help-radicale = <strong>Radicale</strong> — Gebruik de root-URL van de server.<br> Meestal: <code>https://cal.example.com/</code>
+source-form-help-baikal = <strong>Baikal</strong>: Gebruik het DAV-endpoint van je Baikal-server.<br> Meestal: <code>https://cal.example.com/dav.php/</code>
+source-form-help-kerio = <strong>Kerio Connect</strong>: Gebruik het CalDAV-endpoint van je Kerio Connect-server.<br> Meestal: <code>https://mail.example.com/caldav/</code><br> Kerio toont elke agenda waarop je geabonneerd bent. Kies na het toevoegen van de bron met de knop <em>Agenda's</em> welke gesynchroniseerd worden.
 source-form-help-exchange = <strong>Microsoft Exchange (EWS)</strong>. Gebruik het SOAP-endpoint:<br> <code>https://mail.example.com/EWS/Exchange.asmx</code><br> De gebruikersnaam is het e-mailadres van de mailbox; voor dit account moet inloggen met HTTP Basic-authenticatie via TLS zijn toegestaan (schakel dit in op een servicemailbox als je tenant Basic heeft uitgeschakeld).<br> Kies ook <strong>Microsoft Exchange (EWS)</strong> in het Backend-menu hierboven.
 source-form-help-google = <strong>Google Agenda</strong>: koppelen via OAuth2. Geen wachtwoord nodig.<br>
 source-form-help-other = Voer de <strong>DAV-root-URL</strong> van je CalDAV-server in — niet een specifieke agenda of openbare link.<br> calrs vindt je agenda's automatisch via PROPFIND (RFC 4791).
@@ -828,7 +1074,7 @@ team-form-submit = Team aanmaken
 # Team settings (templates/team_settings.html)
 
 team-settings-page-title = Instellingen
-team-settings-subtitle = Teaminstellingen — teambeheerders kunnen deze bewerken.
+team-settings-subtitle = Teaminstellingen: teambeheerders kunnen deze bewerken.
 team-settings-public-url = Openbare URL
 team-settings-public-url-help = Iedereen kan via deze link boeken.
 team-settings-invite-link = Uitnodigingslink
@@ -839,6 +1085,7 @@ team-settings-description-placeholder = Vertel mensen over dit team...
 team-settings-description-help = Wordt getoond op de openbare boekingspagina van het team. Ondersteunt **vet**, *cursief* en [links](url).
 team-settings-visibility-help = Openbare teams worden vermeld op de teamprofielpagina. Voor privéteams is een uitnodigingslink nodig.
 team-settings-members-help = Beheer wie bij dit team hoort. Voeg losse gebruikers toe of koppel OIDC-groepen voor automatische synchronisatie.
+team-settings-time-off-help = Geplande afwezigheid van de leden, in jouw tijdzone, { $timezone }. Hun notities blijven privé.
 team-settings-role-member = Lid
 team-settings-role-admin = Beheerder
 team-settings-oidc-group = OIDC-groep
@@ -853,6 +1100,7 @@ team-settings-delete-confirm = Team '{ $name }' verwijderen? Dit kan niet ongeda
 
 etf-heading-edit = Afspraaktype bewerken
 etf-heading-new = Nieuw afspraaktype
+etf-disabled-banner = Dit afspraaktype is uitgeschakeld, dus niemand kan het nog boeken.
 etf-team = Team
 etf-team-hint = (optioneel — laat leeg voor een persoonlijk afspraaktype)
 etf-team-personal = Persoonlijk
@@ -925,7 +1173,7 @@ etf-view-week-short = week
 etf-view-column-short = kolom
 etf-default-view-help = De weergave die gasten standaard zien. Ze kunnen altijd van weergave wisselen.
 etf-conflict-calendars = Agenda's voor conflicten
-etf-conflict-calendars-help = Kies welke agenda's worden gecontroleerd op conflicten. Als je niets selecteert, worden alle agenda's gebruikt.
+etf-conflict-calendars-help = Kies welke agenda's worden gecontroleerd op conflicten. Als je niets selecteert, worden je bezette agenda's gecontroleerd, maar niet de agenda's die collega's met je hebben gedeeld: selecteer alle agenda's die moeten blokkeren, ook gedeelde.
 etf-no-resources = Nog geen gedeelde faciliteiten ingesteld. Voeg er een toe (demolab, vergaderruimte) in het { $link } om die hier verplicht te maken.
 etf-section-access = Toegang en meldingen
 etf-visibility-public = Openbaar — zichtbaar op je profiel
@@ -936,6 +1184,9 @@ etf-vis-internal = Intern
 etf-reminder = Boekingsherinnering
 etf-reminder-none = Geen herinnering
 etf-reminder-help = Stuur jou en je gast vóór de afspraak een herinnering per e-mail.
+etf-guest-footer = E-mailvoettekst
+etf-guest-footer-placeholder = bijv. Vragen? Telefoon: +31 20 123 4567
+etf-guest-footer-help = Wordt onderaan elke e-mail geplaatst die de gast over deze boeking ontvangt, in elke taal. Vervangt de standaardvoettekst van de beheerder. Alleen vet, cursief en links.
 etf-dynamic-group = Dynamische groepslink
 etf-dynamic-group-help = Maak een ad-hoc afspraaklink die de beschikbaarheid van jou en andere gebruikers controleert.
 etf-dynamic-group-search = Zoek een gebruiker om toe te voegen...
@@ -943,6 +1194,8 @@ etf-dynamic-group-note = Alleen gebruikers die dynamische groepslinks toestaan, 
 etf-dynamic-group-url = URL van groepslink
 etf-watcher-teams = Meekijkende teams
 etf-watcher-teams-help = Geselecteerde teams krijgen een melding als er geboekt wordt. Leden kunnen boekingen overnemen om als deelnemer aan te sluiten.
+etf-watcher-team-locked = Niet een van je teams, het blijft gekoppeld
+etf-watcher-team-private = Een privéteam
 etf-save = Wijzigingen opslaan
 etf-create = Afspraaktype aanmaken
 etf-js-loading = Laden...
@@ -1017,11 +1270,23 @@ etf-webhook-hint = De afspraak-URL per boeking wordt opgehaald via de webhook di
 # Admin panel (templates/admin.html)
 
 admin-page-title = Beheer
-admin-heading = Beheerdashboard
 admin-action-refused = Actie geweigerd:
 admin-error-last-admin = Dit is de laatste actieve beheerder. Maak eerst iemand anders beheerder of schakel een andere beheerder in.
 admin-logo = Bedrijfslogo
-admin-logo-help = Wordt getoond op openbare boekingspagina's. Aanbevolen: PNG of SVG, max. 2 MB.
+admin-logo-help = Wordt getoond op openbare boekingspagina's. PNG, JPEG, GIF of WebP, max. 2 MB.
+admin-logo-light = Licht thema
+admin-logo-dark = Donker thema
+admin-logo-dark-help = Optioneel. Wordt getoond wanneer de bezoeker het donkere thema gebruikt; zonder dit logo wordt in beide thema's het lichte logo gebruikt.
+admin-logo-refused = Het logo is niet opgeslagen. Upload een PNG-, JPEG-, GIF- of WebP-afbeelding van maximaal 2 MB.
+admin-favicon = Favicon
+admin-favicon-help = Verschijnt in browsertabbladen en bladwijzers. Aanbevolen: een vierkante PNG van minstens 32×32 pixels, max. 512 KB. Zonder eigen favicon wordt de calrs-krab getoond.
+admin-favicon-saved = Het favicon is opgeslagen.
+admin-favicon-refused = Het favicon is niet opgeslagen. Upload een PNG-, JPEG-, GIF- of WebP-afbeelding van maximaal 512 KB.
+admin-upload-save-failed = Het bestand kon niet in de gegevensmap van de server worden geschreven. De serverlog bevat de details.
+
+# User and team avatar uploads (#307)
+avatar-upload-refused = De afbeelding is niet opgeslagen. Upload een PNG-, JPEG-, GIF- of WebP-afbeelding van maximaal 2 MB.
+avatar-upload-save-failed = De afbeelding kon niet op de server worden opgeslagen. Probeer het later opnieuw, of vraag je beheerder het serverlogboek te bekijken.
 admin-company-link = Bedrijfslink
 admin-company-link-help = Het logo linkt naar deze URL op openbare boekingspagina's. Laat leeg voor geen link.
 admin-theme = Thema
@@ -1042,7 +1307,7 @@ admin-color-bg = Achtergrond
 admin-color-surface = Oppervlak
 admin-color-text = Tekst
 admin-save-theme = Thema opslaan
-admin-users = Gebruikers ({ $count })
+admin-users = Gebruikers
 admin-user-filter = Filter op naam of e-mail…
 admin-badge-admin = beheerder
 admin-badge-disabled = uitgeschakeld
@@ -1054,7 +1319,7 @@ admin-enable = Inschakelen
 admin-delete = Verwijderen
 admin-no-users-match = Geen gebruikers gevonden met dit filter.
 admin-no-users = Nog geen gebruikers.
-admin-groups = Groepen ({ $count })
+admin-groups = Groepen
 admin-group-filter = Filter op groepsnaam…
 admin-group-name = Groepsnaam
 admin-weight = gewicht:
@@ -1070,6 +1335,14 @@ admin-base-url = Basis-URL
 admin-base-url-help = Openbare URL van deze installatie. Wordt gebruikt voor OIDC-redirects en links in e-mails (goedkeuren/afwijzen, annuleren, herinneringen).
 admin-private-hosts = Toegestane privéhosts
 admin-private-hosts-help = Kommagescheiden hostnamen die naar privé- of gereserveerde IP-adressen mogen resolven voor CalDAV/EWS-bronnen (uitzondering op de SSRF-beveiliging). Voeg alleen hosts toe die je zelf beheert (bijv. een agendaserver op hetzelfde Docker-netwerk). Laat leeg om de beveiliging voor alle hosts actief te houden.
+admin-trusted-proxies = Vertrouwde proxy's
+admin-trusted-proxies-help = Adressen of CIDR-bereiken van de reverse proxy's waarvan de X-Forwarded-For-header wordt geloofd bij het onderscheiden van clients voor de snelheidslimieten. Laat leeg voor de standaard (loopback-, privé-, unieke lokale en link-local-bereiken: een proxy op dezelfde host of hetzelfde Docker-netwerk). Vul none in als calrs direct bereikbaar is, zodat een client zich niet als een ander adres kan voordoen.
+admin-trusted-proxies-everyone = Vertrouwde proxy's: "{ $entry }" zou elk adres vertrouwen, zodat elke client zich als een ander kan voordoen. Vul in plaats daarvan het adres of bereik van je proxy in.
+admin-trusted-proxies-invalid = Vertrouwde proxy's: "{ $entry }" is geen IP-adres of CIDR-bereik.
+admin-german-formal = Aanspreekvorm in het Duits
+admin-german-formal-du = Informeel (du)
+admin-german-formal-sie = Formeel (Sie)
+admin-german-formal-help = Hoe pagina's en e-mails bezoekers aanspreken van wie de browser om Duits vraagt. Wie een taal koos in Profiel en instellingen, houdt die.
 admin-unset-env = Verwijder de omgevingsvariabele om dit hier te kunnen bewerken.
 admin-save-system = Systeeminstellingen opslaan
 admin-status = Status:
@@ -1088,7 +1361,7 @@ admin-issuer-url = Issuer-URL
 admin-client-id-label = Client-ID
 admin-client-secret = Client-secret
 admin-keep-current-hint = (laat leeg om de huidige waarde te behouden)
-admin-keep-current-set-hint = (laat leeg om de huidige waarde te behouden — momenteel ingesteld)
+admin-keep-current-set-hint = (laat leeg om de huidige waarde te behouden, momenteel ingesteld)
 admin-keep-unchanged = Laat leeg om ongewijzigd te laten
 admin-oidc-auto-register = Nieuwe gebruikers automatisch registreren via OIDC
 admin-save-oidc = OIDC-instellingen opslaan
@@ -1177,6 +1450,8 @@ admin-sms-test-checked = Inloggegevens geaccepteerd.
 admin-sms-test-error = De SMS-gateway heeft het verzoek geweigerd.
 admin-sms-captcha-warning = Het boekingsformulier is openbaar en het ontvangende nummer komt van de gast, dus SMS zonder captcha is een open relay waarvoor iemand anders jou kosten kan laten maken. Stel hierboven de captcha in en beperk de bestemmingslanden in de instellingen van je gateway zelf.
 admin-sms-sent-today = Vandaag verzonden:
+admin-sms-segments-today = Vandaag gefactureerde segmenten:
+admin-sms-unknown-today = Zonder antwoord van de gateway, meegeteld voor de limiet:
 admin-sms-of-cap = van { $cap }
 admin-sms-config-error = Fout in SMS-configuratie:
 admin-sms-gateway = Gateway:
@@ -1189,8 +1464,8 @@ admin-sms-docs = API-documentatie van { $provider }
 admin-sms-country = Standaard landcode
 admin-sms-country-hint = (gebruikt als gasten een lokaal telefoonnummer invoeren)
 admin-sms-daily-cap = Daglimiet
-admin-sms-daily-cap-hint = (berichten per dag voor de hele installatie, 0 voor geen limiet)
-admin-sms-daily-cap-help = Boven de limiet stopt calrs met SMS'en en blijft het e-mails versturen, zodat boekingen nooit mislukken omdat het SMS-budget op is.
+admin-sms-daily-cap-hint = (gefactureerde SMS-segmenten per UTC-dag voor de hele installatie, 0 voor geen limiet)
+admin-sms-daily-cap-help = Een bericht tot 160 tekens is één segment, of tot 70 als het een teken buiten het GSM-alfabet bevat; een langer bericht kost één segment per 153 tekens (67), en testberichten tellen ook mee. Boven de limiet stopt calrs met SMS'en en blijft het e-mails versturen, zodat boekingen nooit mislukken omdat het SMS-budget op is.
 admin-save-sms = SMS-instellingen opslaan
 admin-send-test-sms = Stuur een testbericht naar
 admin-send-test-sms-hint-check = (laat leeg om alleen de inloggegevens te controleren)
@@ -1200,15 +1475,166 @@ admin-sms-clear-confirm = De SMS-configuratie in de database verwijderen?
 admin-sms-allow-all = Alle gebruikers SMS laten inschakelen voor hun afspraaktypes
 admin-sms-allow-all-help = Standaard uit: SMS kost tegoed op het hier ingestelde account, dus alleen beheerders mogen een afspraaktype in een SMS-modus zetten.
 admin-save-policy = Beleid opslaan
-admin-page-of = Pagina %1 van %2
-admin-show-more-js = Nog %1 tonen
-admin-show-fewer = Minder tonen
+admin-guest-footer = Voettekst van e-mails aan gasten
+admin-guest-footer-help = Een korte tekst onderaan elke e-mail aan gasten en deelnemers: bevestigingen, herinneringen, annuleringen enzovoort. E-mails aan de host en aan het teamlid dat de boeking heeft overgenomen blijven ongewijzigd.
+admin-guest-footer-default = Standaardvoettekst
+admin-guest-footer-default-help = Wordt gebruikt als een afspraaktype geen eigen voettekst heeft. Dezelfde tekst wordt in elke taal verstuurd. Alleen vet, cursief en links.
+admin-guest-footer-allow-all = Alle gebruikers een voettekst laten instellen voor hun afspraaktypes
+admin-guest-footer-allow-all-help = Standaard uit: de voettekst gaat uit naam van deze installatie, dus alleen beheerders mogen er een schrijven. Een voettekst op een afspraaktype vervangt de standaard hierboven.
+admin-save-guest-footer = Voettekst opslaan
+
+# Admin panel: overview, section tabs, users table (templates/admin.html)
+
+admin-copy = Kopiëren
+admin-copied = Gekopieerd
+admin-sections = Beheeronderdelen
+admin-tab-overview = Overzicht
+admin-tab-users = Gebruikers
+admin-tab-access = Inloggen en beveiliging
+admin-tab-notifications = E-mail en sms
+admin-tab-meetings = Vergaderlinks
+admin-tab-resources = Faciliteiten
+admin-tab-branding = Huisstijl
+admin-tab-system = Systeem
+admin-att-title = Vraagt aandacht
+admin-mast-users = { $count ->
+    [one] { $count } gebruiker
+   *[other] { $count } gebruikers
+}
+admin-mast-bookings = { $count ->
+    [one] { $count } boeking
+   *[other] { $count } boekingen
+}
+admin-mast-attention = { $count ->
+    [one] { $count } punt vraagt aandacht.
+   *[other] { $count } punten vragen aandacht.
+}
+admin-mast-clear = Niets vraagt aandacht.
+admin-sev-failing = Mislukt
+admin-sev-missing = Ontbreekt
+admin-sev-off = Uit
+admin-sev-exposed = Onbeschermd
+admin-sev-expiring = Verloopt
+admin-sev-stale = Verouderd
+admin-fig-title = Kerncijfers
+admin-chart-week-short = Wk { $week }
+admin-chart-now = nu
+admin-chart-ended-key = Geannuleerd of afgewezen, geteld onder elke week
+admin-pct = { $value }%
+admin-att-review = Bekijken
+admin-att-smtp-error = De SMTP-configuratie uit de omgeving is ongeldig: er worden geen e-mails verzonden.
+admin-att-smtp-missing = E-mail is niet geconfigureerd: gasten en hosts krijgen geen bevestigingen, herinneringen of annuleringen.
+admin-att-smtp-disabled = Het verzenden van e-mail staat uit.
+admin-att-sources-failing = Agendabronnen waarvan de synchronisatie mislukt
+admin-att-writeback = Komende boekingen die ontbreken in de agenda van de host
+admin-att-sms-captcha = Sms is geconfigureerd zonder captcha: het openbare boekingsformulier kan worden gebruikt om betaalde berichten te versturen.
+admin-att-resources-failing = Faciliteitenfeeds waarvan de synchronisatie mislukt
+admin-att-pending-expiring = Openstaande aanvragen die binnen 24 uur verlopen
+admin-att-sources-stale = Agendabronnen die al meer dan 24 uur niet zijn gesynchroniseerd
+admin-att-base-url = De openbare basis-URL is niet ingesteld: links in e-mails en doorverwijzingen voor single sign-on werken mogelijk niet.
+admin-kpi-bookings = Boekingen, laatste 30 dagen
+admin-kpi-prev = Vorige 30 dagen: { $count }
+admin-kpi-upcoming = Komende afspraken
+admin-kpi-upcoming-week = Komende 7 dagen: { $count }
+admin-kpi-pending = Openstaande aanvragen
+admin-kpi-pending-expiring = Verlopen binnen 24 uur: { $count }
+admin-kpi-pending-none = Niets wacht op goedkeuring
+admin-kpi-pending-ok = Geen enkele verloopt binnen 24 uur
+admin-kpi-active = Actieve gebruikers
+admin-kpi-active-sub = In de laatste 30 dagen ingelogd, van alle ingeschakelde accounts
+admin-chart-weekly = Boekingen per week
+admin-chart-weekly-help = Boekingen per week over de laatste 12 weken, naar hun huidige status.
+admin-series-confirmed = Bevestigd
+admin-series-pending = In afwachting
+admin-series-ended = Geannuleerd of afgewezen
+admin-chart-bar-label = Week van { $week }: { $confirmed } bevestigd, { $pending } in afwachting, { $ended } geannuleerd of afgewezen
+admin-chart-table = Als tabel tonen
+admin-chart-week = Week van
+admin-chart-total = Totaal
+admin-chart-empty = Geen boekingen in de laatste 12 weken.
+admin-status-title = Boekingen per status
+admin-status-empty = Nog geen boekingen.
+admin-st-cancelled = Geannuleerd
+admin-st-declined = Afgewezen
+admin-svc-title = Diensten
+admin-svc-email = E-mail (SMTP)
+admin-svc-sms = Sms
+admin-svc-oidc = Single sign-on (OIDC)
+admin-svc-google = Google Agenda
+admin-svc-microsoft = Microsoft 365 / Outlook.com
+admin-svc-registration = Zelf registreren
+admin-svc-jitsi = Jitsi-vergaderlinks
+admin-svc-webhook = Vergaderwebhook
+admin-svc-base-url = Openbare basis-URL
+admin-state-error = fout
+admin-top-event-types = Meest geboekte afspraaktypes
+admin-top-hosts = Drukst bezette hosts
+admin-top-help = Bevestigde boekingen van de laatste 90 dagen.
+admin-top-empty = Geen bevestigde boekingen in de laatste 90 dagen.
+admin-top-team = team
+admin-health-title = Agendastatus
+admin-health-help = Synchronisatiestatus van elke agendabron, en boekingen die niet in de agenda van een host konden worden geschreven.
+admin-health-healthy = Gezond
+admin-health-failing = Mislukt
+admin-health-stale = 24 uur niet gesynchroniseerd
+admin-health-disabled = Uitgeschakeld
+admin-health-writeback-count = Mislukte terugschrijvingen
+admin-health-no-sources = Er is nog geen agendabron gekoppeld.
+admin-health-failing-title = Bronnen waarvan de synchronisatie mislukt
+admin-health-col-source = Bron
+admin-health-col-owner = Eigenaar
+admin-health-col-error = Laatste fout
+admin-health-col-since = Mislukt sinds
+admin-health-attempts = Mislukte pogingen: { $count }
+admin-health-owner-hint = De beschikbaarheid wordt verder berekend op basis van de laatste geslaagde synchronisatie. De eigenaar ziet de fout op de pagina met agendabronnen en krijgt een e-mail als die aanhoudt.
+admin-health-writeback-title = Boekingen die ontbreken in de agenda van de host
+admin-health-col-booking = Boeking
+admin-health-col-host = Host
+admin-health-col-retry = Nieuwe poging
+admin-health-retrying = wordt opnieuw geprobeerd
+admin-health-retry-exhausted = pogingen opgebruikt
+admin-health-resources-title = Faciliteitenfeeds waarvan de synchronisatie mislukt
+admin-inv-title = Inventaris
+admin-inv-users = Gebruikersaccounts
+admin-inv-users-sub = Beheerders: { $admins }, uitgeschakeld: { $disabled }
+admin-inv-signin-sub = Wachtwoord: { $local }, SSO: { $sso }
+admin-inv-new-users = Nieuwe accounts, 30 dagen
+admin-inv-mfa-sub = Lokale accounts met tweestapsverificatie
+admin-inv-teams = Teams
+admin-inv-groups-sub = OIDC-groepen: { $count }
+admin-inv-event-types = Afspraaktypes
+admin-inv-event-types-sub = Ingeschakeld: { $enabled }, team: { $team }
+admin-inv-bookings = Boekingen
+admin-inv-bookings-sub = Bevestigd: { $count }
+admin-inv-sources = Agendabronnen
+admin-inv-sources-sub = Ingeschakeld: { $count }
+admin-inv-resources-failing = Mislukte feeds: { $count }
+admin-inv-sms = Sms, laatste 30 dagen
+admin-inv-sms-today = vandaag: { $count }
+admin-users-filter-label = Gebruikers filteren
+admin-filter-all = Alle
+admin-filter-admins = Beheerders
+admin-filter-disabled = Uitgeschakeld
+admin-filter-never = Nooit ingelogd
+admin-provider-local = Wachtwoord
+admin-provider-oidc = SSO
+admin-col-user = Gebruiker
+admin-col-role = Rol
+admin-col-signin = Inloggen
+admin-col-last = Laatst ingelogd
+admin-col-created = Lid sinds
+admin-col-actions = Acties
+admin-user-actions = Acties voor { $name }
+admin-role-user = lid
+admin-badge-mfa = 2FA
+admin-delete-confirm-btn = Definitief verwijderen
+admin-users-shown = %1 van %2 gebruikers
 
 # Admin panel: strings carrying markup or literal braces (templates/admin.html)
 
 admin-delete-user-confirm = Gebruiker { $email } definitief verwijderen?{"\u000A"}{"\u000A"}Hiermee worden het gebruikersrecord, het planningsaccount, de agendabronnen, de afspraaktypes en alle gegevens die alleen van deze gebruiker zijn verwijderd. Eerdere boekingen worden samen met hun afspraaktypes verwijderd.{"\u000A"}{"\u000A"}Voor OIDC/SSO-gebruikers: als automatisch registreren is ingeschakeld, wordt deze persoon bij de volgende keer inloggen opnieuw aangemaakt.{"\u000A"}{"\u000A"}Dit kan niet ongedaan worden gemaakt.
 admin-system-settings-help = Openbare URL en netwerkbeveiligingsinstellingen. Deze kun je ook instellen met de omgevingsvariabelen <code>CALRS_BASE_URL</code> en <code>CALRS_ALLOW_PRIVATE_HOSTS</code>. Als een omgevingsvariabele is ingesteld, <strong>heeft die voorrang</strong> op de waarde hieronder.
-admin-set-by-env = — ingesteld via omgevingsvariabele ({ $var }), overschrijft de opgeslagen waarde
+admin-set-by-env = ingesteld via omgevingsvariabele ({ $var }), overschrijft de opgeslagen waarde
 admin-google-help = Om de koppeling met Google Agenda in te schakelen, maak je OAuth2-inloggegevens aan in de <a href="https://console.cloud.google.com/apis/credentials" target="_blank" style="color: var(--accent);">Google Cloud Console</a>. Schakel de <strong>CalDAV API</strong> (bezette tijden lezen en boekingen terugschrijven) en de <strong>Google Calendar API</strong> (Google Meet-links) in en voeg daarna { $redirect_uri } toe als geautoriseerde redirect-URI.
 admin-room-pattern-help = Beschikbare tokens: <code>{"{"}username{"}"}</code> (organisator), <code>{"{"}event{"}"}</code> (slug van het afspraaktype), <code>{"{"}date{"}"}</code> (JJJJMMDD), <code>{"{"}random{"}"}</code> (8 tekens). Standaard: { $default }.
 admin-room-pattern-warning = Zonder <code>{"{"}random{"}"}</code> is de ruimtenaam voorspelbaar: twee gasten die op dezelfde dag hetzelfde afspraaktype boeken, delen dan een ruimte en kunnen elkaars vergadering zien. Vaste ruimtes zijn toegestaan (bijv. één persoonlijke ruimte per organisator), maar schakel dit alleen in als je de afweging begrijpt.
@@ -1222,12 +1648,6 @@ admin-sms-env-error-help = Corrigeer de omgevingsvariabelen <code>CALRS_SMS_*</c
 admin-sms-env-managed = Beheerd via <strong>omgevingsvariabelen</strong> (overschrijven de database). Pas de variabelen <code>CALRS_SMS_*</code> aan om dit te wijzigen, of verwijder ze om SMS hier te beheren.
 admin-sms-env-help = Je kunt dit ook instellen via omgevingsvariabelen (die dit overschrijven): <code>CALRS_SMS_PROVIDER</code>, <code>CALRS_SMS_API_KEY</code>, <code>CALRS_SMS_API_SECRET</code>, <code>CALRS_SMS_SENDER</code>, <code>CALRS_SMS_BASE_URL</code>, <code>CALRS_SMS_DAILY_CAP</code>, <code>CALRS_SMS_DEFAULT_COUNTRY_CODE</code>.
 admin-sms-trial-warning = <strong>De proefmodus van Twilio staat aan</strong> (<code>CALRS_SMS_TWILIO_TRIAL</code>). Gasten ontvangen het vooraf gedefinieerde <code>sms_appointment_reminders</code>-sjabloon van Twilio, niet het echte bericht, en alleen nummers die in je Twilio-console zijn geverifieerd worden bereikt. Dit is een testhulpmiddel voor proefaccounts. Verwijder de variabele voordat je boekingen aanneemt.
-
-admin-show-more =
-    { $count ->
-        [one] Nog { $count } tonen
-       *[other] Nog { $count } tonen
-    }
 
 # Calendar source form: backend picker (templates/source_form.html)
 
@@ -1254,6 +1674,8 @@ form-error-event-type-duration = De duur moet een geheel aantal minuten zijn, va
 form-error-event-type-number = Buffertijden, minimale aankondigingstijd, herinnering en extra gasten moeten gehele getallen zijn, 0 of meer.
 form-error-event-type-horizon = De boekingshorizon moet een geheel aantal dagen zijn, 0 of meer. Laat het leeg voor geen limiet.
 form-error-location-required = Locatiegegevens zijn verplicht (bijv. een link voor een videogesprek, een telefoonnummer of een adres).
+form-error-bookable-range-order = De einddatum moet op of na de begindatum liggen.
+form-error-bookable-range-invalid = Vul datums in als JJJJ-MM-DD.
 form-error-not-team-admin = Je bent geen teambeheerder van dit team.
 form-error-no-account = Geen planningsaccount gevonden. Neem contact op met een beheerder.
 form-error-all-fields-required = Alle velden zijn verplicht.
@@ -1292,6 +1714,7 @@ error-access-denied = Toegang geweigerd.
 error-slot-unavailable = Dit tijdslot is niet meer beschikbaar.
 error-slot-too-soon = Dit tijdslot is niet meer beschikbaar (te kort van tevoren).
 error-slot-beyond-horizon = Dit tijdslot valt buiten de boekingsperiode.
+error-slot-not-yet-bookable = Dit tijdslot is nog niet te boeken.
 error-invite-required = Voor dit afspraaktype is een uitnodigingslink nodig.
 error-invite-invalid = Ongeldige uitnodigingslink.
 error-invite-expired = Deze uitnodigingslink is verlopen.
@@ -1305,8 +1728,6 @@ error-too-many-requests = Te veel verzoeken. Probeer het later opnieuw.
 error-no-members-available = Er zijn geen teamleden beschikbaar voor dit tijdslot.
 error-dynamic-group-public-only = Dynamische groepslinks zijn alleen beschikbaar voor openbare afspraaktypes.
 error-user-not-found = Gebruiker niet gevonden.
-error-title-not-found = Niet gevonden
-error-title-too-many-attempts = Te veel pogingen
 
 # Booking action error page: titles (templates/booking_action_error.html)
 
@@ -1349,6 +1770,7 @@ validate-email-length = Het e-mailadres moet tussen 1 en 255 tekens lang zijn.
 validate-email-invalid = Voer een geldig e-mailadres in.
 validate-notes-length = Opmerkingen mogen maximaal 5000 tekens lang zijn.
 validate-date-too-far = Je kunt niet meer dan een jaar vooruit boeken.
+validate-guest-footer-too-long = De voettekst van de e-mail mag maximaal 500 tekens bevatten.
 
 # Additional guests and dynamic group links (src/web/mod.rs)
 
@@ -1372,8 +1794,16 @@ email-pending-expired-status = Aanvraag verlopen
 email-pending-expired-headline = Je boekingsaanvraag is verlopen: de organisator heeft niet op tijd gereageerd. Kies een ander tijdstip.
 email-pending-expired-action = Kies een ander tijdstip
 bae-body-host-busy = De organisator (of een vereist teamlid) is op dit tijdstip niet meer beschikbaar. Vraag de gast een ander tijdslot te kiezen.
+bae-body-host-not-synced = De Microsoft-agenda van een organisator is nog niet voor het eerst gesynchroniseerd, dus calrs weet niet of dit tijdstip vrij is. Probeer het over een minuut opnieuw of bekijk de synchronisatiefout van de bron onder Agendabronnen.
 bookings-error-generic = Er is iets misgegaan.
+bookings-error-no-bookable-dates = Dit afspraaktype heeft geen boekbare dagen meer, dus de gast kan geen nieuwe tijd kiezen. Verleng eerst de boekingsperiode.
+bookings-error-reschedule-pending = De gast is al gevraagd een nieuwe tijd te kiezen en heeft nog niet gereageerd.
+bookings-error-reschedule-resend-too-soon = Het verzoek is minder dan een uur geleden naar de gast gestuurd. Probeer het later opnieuw.
+bookings-resend-reschedule = Verzoek opnieuw sturen
+bookings-resend-reschedule-hint = Stuur de gast dezelfde link nog eens (hoogstens één keer per uur)
 troubleshoot-detail-pending-request = { $title } (openstaande aanvraag)
+troubleshoot-detail-claimed-booking = { $title } (overgenomen boeking)
+troubleshoot-detail-unsupported-recurrence = { $calendar } (herhaalregel die calrs niet kan lezen, vanaf het begin als bezet gerekend)
 etf-pending-blocks-slot = Openstaande aanvragen blokkeren het tijdslot
 etf-pending-blocks-slot-help = Zolang een aanvraag op je antwoord wacht, kan niemand anders dat tijdstip boeken, bij dit en bij je andere afspraaktypes.
 etf-pending-expiry = Verloop van aanvragen
@@ -1389,11 +1819,9 @@ etf-pending-expiry-hours =
 # Host, watcher and remaining guest emails (src/email.rs, #209)
 
 email-footer-sent-by = Verzonden door
-email-footer-note = Automatische planningsmelding. Beheer je boekingen vanuit je Cascade-dashboard.
 email-sender-via = { $host } via { $instance }
 email-date-at-time = { $date } om { $time }
 email-detail-phone = Telefoon:
-email-detail-firm = Kantoor:
 email-detail-expires = Verloopt:
 email-detail-new-date = Nieuwe datum:
 email-detail-new-time = Nieuwe tijd:
@@ -1419,16 +1847,16 @@ email-host-confirmed-message = Je hebt de boeking met { $guest } goedgekeurd.
 email-host-confirmed-footer = Het evenement is aan je agenda toegevoegd.
 email-host-sync-failure-subject = Actie nodig: agenda niet bijgewerkt voor { $event } ({ $date })
 email-host-sync-failure-heading = Je agenda is niet bijgewerkt
-email-host-sync-failure-intro = Deze boeking is verzet, maar Cascade kon het evenement in je Google Agenda niet bijwerken. De gast heeft de nieuwe tijd; je agenda toont nog de oude.
+email-host-sync-failure-intro = Deze boeking is verzet, maar calrs kon het evenement in je Google Agenda niet bijwerken. De gast heeft de nieuwe tijd; je agenda toont nog de oude.
 email-host-sync-failure-action = Open het evenement in Google Agenda en verplaats het naar de tijd hierboven. Verplaats het bestaande evenement in plaats van het opnieuw aan te maken, anders werkt de Google Meet-link die de gast al heeft niet meer.
 email-writeback-failure-subject = Actie vereist: { $event } ({ $date }) staat niet in je agenda
 email-writeback-failure-heading = Er ontbreekt een boeking in je agenda
-email-writeback-failure-intro = Cascade kon deze boeking ook na meerdere pogingen niet aan je agenda toevoegen. De boeking is bevestigd en de gast heeft de uitnodiging.
-email-writeback-failure-action = Zet het evenement zelf in je agenda zodat je het niet mist, en controleer de agendabron in Cascade. Cascade blijft het nog een paar uur proberen; je krijgt deze e-mail voor deze boeking niet nog een keer.
+email-writeback-failure-intro = calrs kon deze boeking ook na meerdere pogingen niet aan je agenda toevoegen. De boeking is bevestigd en de gast heeft de uitnodiging.
+email-writeback-failure-action = Zet het evenement zelf in je agenda zodat je het niet mist, en controleer de agendabron in calrs. calrs blijft het nog een paar uur proberen; je krijgt deze e-mail voor deze boeking niet nog een keer.
 email-detail-error = Fout:
 email-source-failure-subject = Actie vereist: agendabron "{ $source }" synchroniseert niet
 email-source-failure-heading = Een agendabron synchroniseert niet meer
-email-source-failure-intro = Cascade kan deze agendabron al meer dan een uur niet synchroniseren. Je boekingspagina's bieden nog steeds tijden aan, maar die zijn gebaseerd op de laatste geslaagde synchronisatie, dus evenementen die sindsdien zijn toegevoegd of verplaatst worden niet meegenomen.
+email-source-failure-intro = calrs kan deze agendabron al meer dan een uur niet synchroniseren. Je boekingspagina's bieden nog steeds tijden aan, maar die zijn gebaseerd op de laatste geslaagde synchronisatie, dus evenementen die sindsdien zijn toegevoegd of verplaatst worden niet meegenomen.
 email-source-failure-action = Controleer de bron op de pagina Agendabronnen: meestal is een verlopen wachtwoord of ingetrokken toegang de oorzaak. Je hoort pas weer over deze bron als die herstelt en daarna opnieuw faalt.
 email-detail-source = Agendabron:
 email-detail-failing-since = Faalt sinds:
@@ -1476,3 +1904,585 @@ email-invite-message = { $host } heeft je uitgenodigd om te boeken: { $event }
 email-invite-link = Klik op de link hieronder om een tijdstip te kiezen:
 email-invite-action = Kies een tijdstip
 email-cancel-reason-calendar-deleted = De organisator heeft het agenda-evenement verwijderd.
+
+# Embed snippet generator (templates/embed.html)
+embed-page-title = Insluiten — { $title }
+embed-heading = Insluiten: { $title }
+embed-subtitle = Genereer een codefragment om dit afspraaktype op je eigen website in te sluiten.
+embed-warn-internal = Let op: dit afspraaktype is <strong>intern</strong>. Bezoekers van de ingesloten pagina hebben een geldige uitnodigingslink nodig om te boeken — het gegenereerde fragment bevat die niet. Overweeg de zichtbaarheid op openbaar te zetten om direct in te sluiten.
+embed-warn-private = Let op: dit afspraaktype is <strong>privé</strong>. Bezoekers van de ingesloten pagina hebben een geldige uitnodigingslink nodig om te boeken — het gegenereerde fragment bevat die niet. Overweeg de zichtbaarheid op openbaar te zetten om direct in te sluiten.
+embed-warn-private-team = Let op: dit team is <strong>privé</strong>. Bezoekers van de ingesloten pagina kunnen niet boeken zonder de uitnodigingslink van het team — het gegenereerde fragment bevat die niet. Overweeg het team openbaar te maken om direct in te sluiten.
+embed-need-username = Je moet een <strong>gebruikersnaam</strong> instellen voordat je dit afspraaktype kunt insluiten — de insluitlink is { $path }. { $link } en kom daarna terug.
+embed-need-username-link = Stel een gebruikersnaam in bij de instellingen
+embed-username-placeholder = gebruikersnaam
+embed-tab-inline = Inline
+embed-tab-floating = Zwevende knop
+embed-tab-element = Klik op element
+embed-layout = Indeling
+embed-theme = Thema
+embed-theme-auto = Automatisch (volgt bezoeker)
+embed-brand-color = Merkkleur
+embed-use-org-color = Kleur van de organisatie gebruiken
+embed-fix-time-format = Vaste tijdnotatie (verbergt de 12u/24u-schakelaar)
+embed-fixed-tz = Tijden tonen in de tijdzone van de afspraak (verbergt de tijdzonekeuze)
+embed-fixed-tz-hint = Het best voor afspraken ter plaatse. Bezoekers zien de lokale tijd van de afspraak, met vermelding van de tijdzone.
+embed-button-text = Knoptekst
+embed-button-default = Afspraak maken
+embed-button-position = Knoppositie
+embed-pos-bottom-right = Rechtsonder
+embed-pos-bottom-left = Linksonder
+embed-pos-top-right = Rechtsboven
+embed-pos-top-left = Linksboven
+embed-button-colors = Knopkleuren
+embed-button-fg-placeholder = tekst
+embed-button-colors-hint = Achtergrond / tekst
+embed-show-icon = Agenda-icoon tonen
+embed-element-help = Plaats het fragment één keer in je site en voeg daarna de getoonde data-attributen toe aan elk klikbaar element (knop, link, div) dat het boekingsvenster moet openen.
+embed-snippet = Codefragment
+embed-loading = Laden…
+embed-preview = Live voorbeeld
+embed-preview-back = terug naar voorbeeld
+embed-preview-floating-hint = Klik op de knop om het boekingsvenster te simuleren
+embed-preview-element-hint = Demo-triggers — voeg op je site de data-attributen uit het fragment toe aan een willekeurig element. Klik op een van beide om het venster te proberen:
+embed-preview-text-link = of klik op deze tekstlink
+embed-snippet-attr-comment = Voeg deze attributen toe aan een klikbaar element op je pagina:
+
+# Leftovers in partly translated pages (host reschedule, impersonation banner, slots, team settings)
+host-resched-when = { $date } om { $start } – { $end }
+base-impersonating = Je handelt als { $name }
+slots-rescheduling-banner = Verzetten: { $title } (nu { $date } om { $time })
+slots-invite-required-title = Voor boeken is een uitnodigingslink nodig
+team-settings-slug-url = Gebruikt in de team-URL: { $url }
+team-event-type-no-teams = Er zijn nog geen teams.
+team-event-type-not-team-admin = Je bent van geen enkel team beheerder.
+
+# Google Calendar connection errors (src/web/sources.rs)
+google-error-not-configured = De Google Agenda-koppeling is niet ingesteld. Vraag je beheerder om de Google OAuth2-gegevens in te stellen in het beheerpaneel.
+google-error-no-base-url = De openbare basis-URL is niet ingesteld. Stel die in via de omgevingsvariabele CALRS_BASE_URL of in het beheerpaneel onder Systeeminstellingen voordat je OAuth2-stromen gebruikt.
+google-error-authorization = Google-autorisatie mislukt: { $error }
+google-error-token-exchange = Tokenuitwisseling mislukt: { $error }
+google-error-account-email = Kan het e-mailadres van het Google-account niet ophalen: { $error }
+
+# Admin panel notices (src/web/admin.rs)
+admin-resource-feed-invalid = Ongeldige feed-URL: { $error }
+admin-resource-feed-check-failed = Feedcontrole mislukt: { $error }
+admin-resource-caldav-invalid = Ongeldige CalDAV-URL: { $error }
+admin-resource-credentials-failed = Kan de inloggegevens niet opslaan: { $error }
+admin-resource-added = Resource "{ $name }" toegevoegd. Afspraken in cache: { $count }.
+admin-resource-updated = Resource bijgewerkt. Afspraken in cache: { $count }.
+admin-resource-deleted = Resource verwijderd.
+admin-resource-not-found = Resource niet gevonden.
+admin-resource-synced = Feed gesynchroniseerd. Afspraken in cache: { $count }.
+admin-resource-sync-error = Synchronisatie mislukt: { $error }
+admin-resource-no-caldav-url = Er is geen CalDAV-URL ingesteld en er kon er ook geen worden afgeleid uit de feed-URL.
+admin-resource-no-write-credentials = Geen schrijfgegevens beschikbaar (geen serviceaccount, en geen lid dat toestemming gaf heeft een passende agendabron).
+admin-resource-write-passed = Schrijftest geslaagd met { $user } (aangemaakt: { $created }, opgeruimd: { $cleaned }).
+admin-resource-write-verified = geverifieerd
+admin-resource-write-unverified = niet geverifieerd
+admin-resource-write-check-calendar = controleer de resource-agenda
+admin-resource-write-failed = Schrijftest mislukt. Laatste fout: { $error }
+admin-base-url-invalid = De basis-URL moet een absolute http(s)-URL zijn, bijv. https://cal.example.com
+admin-company-link-invalid = De bedrijfslink moet beginnen met http:// of https://
+admin-smtp-host-required = De SMTP-host is verplicht.
+admin-smtp-from-invalid = Voer een geldig afzenderadres in.
+admin-smtp-port-invalid = De SMTP-poort moet een getal tussen 1 en 65535 zijn.
+admin-smtp-tls-invalid = De TLS-modus moet "starttls", "tls" of "none" zijn.
+admin-smtp-password-required = Bij de eerste SMTP-configuratie is een wachtwoord verplicht.
+admin-sms-switch-needs-secret = Om van sms-gateway te wisselen moet je de inloggegevens van die gateway invoeren.
+admin-sms-settings-invalid = Sms-instellingen: { $error }.
+admin-sms-sender-format = Een numerieke sms-afzender moet in internationaal formaat zijn, bijv. +31612345678.
+admin-sms-not-configured = Sms is niet ingesteld.
+admin-sms-load-failed = Kan de sms-configuratie niet laden.
+admin-sms-check-accepted = Inloggegevens geaccepteerd door de gateway.
+admin-sms-bad-number = Dat is geen bruikbaar telefoonnummer.
+admin-sms-test-body = Testbericht van calrs. Je sms-gateway werkt.
+admin-sms-test-accepted = Testbericht geaccepteerd door de gateway.
+admin-sms-test-over-cap = De dagelijkse SMS-limiet is bereikt, dus het testbericht is niet verzonden. Testberichten tellen mee voor de daglimiet zoals alle andere.
+admin-sms-test-ledger-failed = Het SMS-gebruik kon niet worden vastgelegd, dus het testbericht is niet verzonden.
+
+## Local multi-factor authentication
+
+mfa-title = Tweestapsverificatie
+mfa-invalid = Verificatie mislukt. Controleer je wachtwoord of code. Elke code werkt maar één keer; wacht zo nodig op een nieuwe code. Wacht na te veel pogingen 15 minuten. Is het instellen verlopen, begin dan opnieuw.
+mfa-restart = Terug naar inloggen
+mfa-manage = Tweestapsverificatie beheren
+mfa-recovery-help = Bewaar deze herstelcodes op een veilige plek. Ze worden maar één keer getoond. Elke code vervangt één keer een code uit je authenticator-app. Nieuwe herstelcodes vervangen alle eerdere codes.
+mfa-continue = Verder naar het dashboard
+mfa-continue-consent = Doorgaan naar de goedkeuringspagina
+mfa-enabled = Tweestapsverificatie is ingeschakeld.
+mfa-disabled = Tweestapsverificatie is uitgeschakeld.
+mfa-required-help = Je beheerder vereist tweestapsverificatie voor lokale accounts. Je kunt het niet uitschakelen.
+mfa-code = Authenticator-code of herstelcode
+mfa-regenerate = Nieuwe herstelcodes maken
+mfa-disable = Tweestapsverificatie uitschakelen
+mfa-enable = Tweestapsverificatie instellen
+mfa-changes-help = Voor wijzigingen is je wachtwoord nodig. Voor uitschakelen of het vervangen van herstelcodes is ook een code nodig, en je andere sessies worden dan afgemeld.
+mfa-back = Terug naar instellingen
+mfa-setup-help = Scan deze QR-code met je authenticator-app, of voer de sleutel hieronder handmatig in. Voer een code van zes cijfers in om het instellen af te ronden. Het instellen verloopt na 10 minuten.
+mfa-qr-alt = QR-code voor het instellen van de authenticator-app
+mfa-login-help = Voer een code uit je authenticator-app in, of gebruik een van je bewaarde herstelcodes. Deze aanmelding verloopt na 10 minuten.
+mfa-totp-code = Authenticator-code van zes cijfers
+mfa-verify = Verifiëren
+mfa-policy-help = Dit beleid geldt voor lokale accounts. SSO gebruikt de MFA van de identiteitsprovider. Lokale beheerders moeten MFA instellen voordat ze dit beleid wijzigen. MFA verplicht maken meldt lokale sessies zonder MFA-controle af en vereist het instellen bij de volgende aanmelding.
+mfa-policy = MFA-beleid voor lokale accounts
+mfa-optional = Optioneel
+mfa-required = Verplicht
+mfa-save-policy = MFA-beleid opslaan
+
+# First day of the week (#330)
+week-start-label = Eerste dag van de week
+week-start-inherit-site = Standaard van de site gebruiken
+week-start-inherit-owner = Standaard van de eigenaar gebruiken
+
+## Booking directory and personal favorites
+
+directory-title = Afsprakengids
+directory-help = Vind de afspraaklink van een collega of team. Voeg afspraken die je vaak deelt toe aan je favorieten om ze op je dashboard te zien.
+directory-search = Zoek op persoon, team of afspraaktitel
+directory-find = Zoeken
+directory-favorites-only = Alleen favorieten
+directory-favorites = Favoriete afspraken
+directory-browse = Gids bekijken
+directory-generate = Uitnodigingslink maken
+directory-invite-help = Eenmalige uitnodiging, 7 dagen geldig.
+directory-add = { $title } toevoegen aan favorieten
+directory-remove = { $title } verwijderen uit favorieten
+directory-added = Toegevoegd aan favorieten.
+directory-removed = Verwijderd uit favorieten.
+directory-error = Deze actie kon niet worden voltooid. Vernieuw de pagina en probeer het opnieuw.
+directory-manual-copy = Kopieer deze link handmatig:
+directory-empty = Geen afspraken gevonden. Probeer een andere zoekopdracht.
+directory-favorites-empty = Geen favorieten gevonden. Voeg afspraken uit de gids toe aan je favorieten om ze hier te zien.
+directory-with-hosts = Met { $names }
+
+microsoft-calendar-title = Microsoft 365 / Outlook.com-agenda
+microsoft-calendar-help = Verbind je Microsoft-agenda met gedelegeerde toestemming. Je Microsoft-account mag verschillen van je calrs-aanmeldaccount. Gebruik hieronder EWS voor lokale Exchange.
+microsoft-calendar-connect = Microsoft-agenda verbinden
+microsoft-calendar-unconfigured = Een beheerder moet eerst de Microsoft-toepassing configureren.
+microsoft-admin-help = Registreer een webtoepassing met precies deze omleidings-URI. Vraag gedelegeerde machtigingen Calendars.ReadWrite, User.Read en offline_access, geen toepassingsmachtigingen. Elke gebruiker verbindt zijn eigen account. Impliciete verlening en openbare-clientstromen zijn niet nodig.
+microsoft-tenant-label = Microsoft-tenant
+microsoft-tenant-help = common staat bewust werk-, school- en persoonlijke accounts toe als de app-registratie beide categorieën ondersteunt. Gebruik organizations voor werk-/schoolaccounts, consumers voor persoonlijke accounts, of een tenant-UUID / geverifieerd domein om toegang te beperken.
+microsoft-admin-save = Microsoft-instellingen opslaan
+microsoft-error-impersonation = Je kunt de Microsoft-agenda niet verbinden terwijl je als een andere gebruiker werkt.
+microsoft-error-start = De Microsoft-autorisatie kon niet worden gestart. Controleer de app-instellingen, de openbare HTTPS-basis-URL en of deze bron bij je account hoort.
+microsoft-error-state = De Microsoft-autorisatiestatus is ongeldig, verlopen of al gebruikt, of je sessie is veranderd. Start de verbinding opnieuw.
+microsoft-error-consent = De Microsoft-autorisatie is niet voltooid. Begin opnieuw en geef toestemming voor het lezen en schrijven van de agenda, profieltoegang en offlinetoegang.
+microsoft-error-connect = De Microsoft-agenda kon niet worden verbonden. Controleer de instellingen en machtigingen. Kies bij opnieuw verbinden het oorspronkelijke Microsoft-account; voeg voor een ander account een nieuwe bron toe.
+microsoft-error-sync = Microsoft is verbonden, maar de synchronisatie is mislukt. Controleer of het account een Exchange Online- of Outlook.com-agenda heeft. Ga terug naar de agendabronnen om opnieuw te synchroniseren of te verbinden.
+microsoft-error-selection = Microsoft is verbonden, maar de agendaselectie kon niet worden geladen. Ga terug naar de agendabronnen.
+microsoft-error-settings = De Microsoft-instellingen zijn niet opgeslagen. Controleer de client-UUID, tenant en databasetoegang. Een leeg geheim behoudt het bestaande geheim.
+microsoft-error-heading = Microsoft-agenda niet gekoppeld
+microsoft-error-settings-heading = Microsoft-instellingen niet opgeslagen
+microsoft-error-back-admin = Terug naar het beheerpaneel
+source-test-microsoft-ok = Verbinding met de Microsoft-agenda is in orde.
+source-test-microsoft-failed = Verbinding met de Microsoft-agenda mislukt. Controleer de toegang tot de agenda of maak opnieuw verbinding.
+source-test-microsoft-credentials = De inloggegevens voor de Microsoft-agenda konden niet worden geladen. Verbind je account opnieuw.
+microsoft-callback-needs-https = Stel de openbare basis-URL in op een HTTPS-origin zonder pad om de te registreren callback-URL te zien.
+source-form-backend-ews = Microsoft Exchange on-premises (EWS)
+
+# Global Exchange (EWS) impersonation: admin card and managed sources
+sources-admin-managed = Beheerd door admin
+sources-admin-managed-title = Door de beheerder ingericht
+sources-locked-notice = Je beheerder beheert Exchange centraal. Extra agendabronnen toevoegen is uitgeschakeld.
+sources-locked-by-admin = De beheerder heeft het toevoegen van persoonlijke agendabronnen uitgeschakeld. Je Exchange-agenda wordt centraal beheerd.
+sources-managed-no-edit = Deze agendabron is door de beheerder ingericht en kan niet worden bewerkt.
+sources-managed-no-remove = Deze agendabron is door de beheerder ingericht en kan niet worden verwijderd.
+sources-managed-global-disabled = Deze bron wordt door de beheerder beheerd, maar globale Exchange is uitgeschakeld.
+admin-ews-title = Exchange (EWS): globale impersonatie
+admin-ews-help = Stel één Exchange Web Services-eindpunt in en een serviceaccount met de RBAC-rol <code>ApplicationImpersonation</code>. De agenda van elke gebruiker wordt dan via impersonatie gelezen, zonder dat er inloggegevens nodig zijn. PowerShell op Exchange: <code>New-ManagementRoleAssignment -Name CalrsImpersonation -Role ApplicationImpersonation -User svc-calrs@jouwdomein</code>.
+admin-ews-endpoint = Eindpunt
+admin-ews-managed-count = Beheerde bronnen:
+admin-ews-enable = Globale Exchange via impersonatie inschakelen
+admin-ews-url = URL van het EWS-eindpunt
+admin-ews-username = Gebruikersnaam van het serviceaccount
+admin-ews-password = Wachtwoord van het serviceaccount
+admin-ews-password-keep = (leeg laten om het huidige te behouden)
+admin-ews-password-unchanged = (ongewijzigd)
+admin-ews-password-placeholder = wachtwoord van het serviceaccount
+admin-ews-domain = Mailboxdomein
+admin-ews-optional = (optioneel)
+admin-ews-domain-help = Vul beide in wanneer de adressen die calrs kent (AD-UPN, OIDC-e-mail) op een ander domein staan dan de Exchange-mailboxen. Alleen een adres in precies het domein van de gebruikers wordt herschreven, met behoud van het lokale deel: <code>alice@example.local</code> → <code>alice@example.com</code>. Adressen in elk ander domein worden ongewijzigd gebruikt. Laat beide leeg om het calrs-adres van elke gebruiker ongewijzigd te gebruiken.
+admin-ews-auto = Automatisch inrichten voor alle gebruikers (bestaande + toekomstige)
+admin-ews-auto-help = Indien aangevinkt krijgt elke actieve gebruiker met een vertrouwd adres een beheerde Exchange-bron: accounts aangemaakt met calrs user create, SSO-accounts waarvan de identiteitsprovider het e-mailadres heeft geverifieerd, en hieronder bevestigde adressen. Opslaan voert de bewerking direct uit.
+admin-ews-lock = Voorkom dat gewone gebruikers eigen agendabronnen toevoegen
+admin-ews-lock-help = Beheerders zijn uitgezonderd. Door gebruikers al toegevoegde bronnen blijven bestaan tot je ze verwijdert.
+admin-ews-disable-note = Zolang de functie uit staat, blijven beheerde bronnen bestaan maar worden ze niet gesynchroniseerd, en wordt er geen boeking naar geschreven. Weer inschakelen hervat ze.
+admin-ews-remove = Beheerde bronnen verwijderen en het wachtwoord van het serviceaccount wissen
+admin-ews-remove-confirm = Alle beheerde Exchange-bronnen verwijderen, met de agenda's en bezette tijden die calrs ervan bewaarde, en het opgeslagen wachtwoord van het serviceaccount? Globale Exchange wordt uitgeschakeld. Boekingen die al in de postvakken zijn geschreven, blijven daar staan.
+admin-ews-notice-removed = Verwijderde beheerde bronnen: { $count }. Het wachtwoord van het serviceaccount is gewist en globale Exchange staat uit. Boekingen die al in de postvakken zijn geschreven, blijven daar staan.
+admin-ews-notice-https-required = Het EWS-eindpunt moet https:// gebruiken: het wachtwoord van het serviceaccount wordt met elk verzoek meegestuurd. Er is niets opgeslagen.
+admin-ews-notice-password-cleared = Instellingen opgeslagen. Het eindpunt of het serviceaccount is gewijzigd, dus het opgeslagen wachtwoord is gewist: het moet opnieuw worden ingevoerd voordat globale Exchange werkt.
+admin-ews-notice-source-removed = Beheerde bron verwijderd, met de bewaarde agenda's en bezette tijden.
+admin-ews-row-remove = Verwijderen
+admin-ews-row-remove-confirm = De beheerde Exchange-bron van { $email } verwijderen, met de bewaarde agenda's en bezette tijden? Automatisch inrichten maakt hem opnieuw aan bij de volgende opslag, bevestiging of SSO-aanmelding; het account opschorten voorkomt dat.
+admin-ews-trust-no-mailbox = geen (het adres wijst geen postvak aan)
+admin-ews-notice-selections-reset = Het postvak dat sommige beheerde bronnen lezen is gewijzigd, dus hun agenda's worden opnieuw gevonden. Afspraaktypen waarvan de agendaselectie is gereset: { $count } (vermeld in het serverlogboek).
+admin-ews-notice-reconfirm = De domeinvervanging koppelt sommige bevestigde adressen nu aan een ander postvak. Opnieuw te bevestigen adressen: { $count } (zie de lijst hieronder).
+admin-ews-row-taken-over = Overgenomen van { $user } op { $when }
+admin-ews-notice-trust-changed = Niets bevestigd: het adres van dit account, of het postvak dat het opent, is gewijzigd sinds de pagina werd getoond. Bekijk de lijst opnieuw.
+sources-managed-user-untrusted = Deze bron wordt door de beheerder beheerd, maar het adres van het account is nog niet bevestigd, dus hij wordt niet gesynchroniseerd.
+sources-managed-user-suspended = Deze bron wordt door de beheerder beheerd, maar het account is uitgeschakeld, dus hij wordt niet gesynchroniseerd.
+admin-ews-save = EWS-instellingen opslaan
+admin-ews-save-provision = Opslaan &amp; nu voor alle gebruikers inrichten
+admin-ews-status-title = Synchronisatiestatus per gebruiker
+admin-ews-status-summary = { $ok } van { $total } beheerde mailboxen worden gesynchroniseerd. Een gebruiker zonder Exchange-mailbox (bijv. een lokaal beheerdersaccount) toont altijd een fout. Dat is normaal.
+admin-ews-col-user = Gebruiker
+admin-ews-col-mailbox = Mailbox
+admin-ews-col-last-sync = Laatste synchronisatie
+admin-ews-col-status = Status
+admin-ews-row-disabled = uitgeschakeld
+admin-ews-row-synced = Gesynchroniseerd
+admin-ews-row-never = Nooit gesynchroniseerd
+admin-ews-row-no-mailbox = Geen Exchange-mailbox
+admin-ews-notice-saved = Exchange-instellingen opgeslagen.
+admin-ews-notice-provisioned = Exchange-instellingen opgeslagen. Aangemaakte beheerde bronnen: { $count }.
+admin-ews-notice-invalid-url = De URL van het EWS-eindpunt is ongeldig (alleen http(s), geen privéadres tenzij toegestaan). Er is niets opgeslagen.
+admin-ews-notice-incomplete = Vul de eindpunt-URL, het serviceaccount en het wachtwoord in om globale Exchange in te schakelen. Er is niets opgeslagen.
+admin-ews-notice-provision-failed = Instellingen opgeslagen, maar het inrichten van de beheerde bronnen is mislukt. Zie het serverlog.
+admin-ews-registration-warning = Vrije registratie staat open. Zo aangemaakte accounts krijgen nooit een beheerde Exchange-bron, ook niet via "nu voor alle gebruikers inrichten": niets bewijst dat het adres van hen is. Om een van hen een mailbox te geven, bevestig je het adres hieronder, of voer je calrs user trust-email uit, zodra je weet dat het van die persoon is.
+admin-ews-from-domain = Domein van de gebruikers
+admin-ews-notice-override-domains = Het overschrijven van het domein heeft beide domeinen nodig, elk een gewoon domein zoals example.com: het domein waarmee je gebruikers inloggen en dat van hun mailboxen. Er is niets opgeslagen.
+admin-ews-notice-trusted = Adres bevestigd. Zolang globale Exchange aan staat, wordt de beheerde bron van de gebruiker nu aangemaakt: zie de statustabel.
+admin-ews-row-suspended = Account uitgeschakeld: niet gesynchroniseerd
+admin-ews-row-untrusted = Adres niet bevestigd: niet gesynchroniseerd
+admin-ews-row-conflict = Niet ingericht: de bron van een andere gebruiker leest deze mailbox al
+admin-ews-trust-title = Te bevestigen adressen
+admin-ews-trust-help = Deze actieve accounts in de toegestane domeinen hebben een adres waar niemand voor instaat (vrije registratie, of aangemaakt vóór deze controle), dus krijgen ze geen beheerde Exchange-bron. Bevestig een adres alleen als je weet dat het van die persoon is: na bevestiging leest calrs voor hen de agenda van die mailbox.
+admin-ews-trust-confirm = Bevestigen
+admin-ews-search = Zoeken op gebruiker of postvak
+admin-ews-no-match = Geen beheerd postvak of te bevestigen adres komt overeen met deze zoekopdracht.
+admin-ews-conflicts-more = Postvak al in gebruik door een andere gebruiker: { $shown } van { $total } getoond.
+admin-ews-http-warning = Het endpoint gebruikt http://: het wachtwoord van het serviceaccount wordt onversleuteld verzonden. Gebruik bij voorkeur https://.
+# Time off (templates/time_off.html, src/web/time_off.rs, troubleshoot view)
+
+nav-time-off = Afwezigheid
+time-off-page-title = Afwezigheid
+time-off-heading = Afwezigheid
+time-off-subtitle = Periodes waarin je geen boekingen aanneemt. Alle afspraaktypes die je aanbiedt volgen ze, persoonlijk en van je teams. Gasten zien alleen dat die tijden niet beschikbaar zijn.
+time-off-upcoming = Gepland
+time-off-empty = Geen afwezigheid gepland.
+time-off-kept-notice = Boekingen die al in een periode vallen blijven staan: afwezigheid toevoegen annuleert niets. Annuleer of verzet ze zo nodig via Boekingen.
+time-off-pending-notice = Aanvragen die binnen een periode op je goedkeuring wachten, kun je niet meer goedkeuren: wijs ze af of verwijder eerst de afwezigheid.
+time-off-in-progress = Bezig
+time-off-entered-in = Ingevoerd in { $timezone }
+time-off-delete = Verwijderen
+time-off-delete-confirm = Deze afwezigheid verwijderen? De tijden worden weer boekbaar.
+time-off-add-heading = Afwezigheid toevoegen
+time-off-from = Van
+time-off-to = Tot en met
+time-off-time-optional = Tijd (optioneel)
+time-off-times-help = Laat de tijden leeg om hele dagen te blokkeren, beide datums inbegrepen. De tijden zijn in je tijdzone, { $timezone }.
+time-off-label = Notitie (optioneel)
+time-off-label-help = Alleen jij ziet die, hier en bij Probleemoplossing. Gasten en teamgenoten zien die nooit.
+time-off-team-admins-notice = De beheerders van je teams en die van de instantie zien de datums en tijden van je afwezigheid, nooit de notitie.
+time-off-add-submit = Afwezigheid toevoegen
+time-off-added = Afwezigheid toegevoegd.
+time-off-deleted = Afwezigheid verwijderd.
+time-off-range = { $start } tot { $end }
+time-off-at = { $date } om { $time }
+time-off-same-day = { $date }, { $start } tot { $end }
+time-off-from-time = { $date }, vanaf { $time }
+time-off-until-time = { $date }, tot { $time }
+time-off-impersonating = Je bekijkt deze pagina als { $name }. Afwezigheid is hier alleen-lezen voor jou en de notities zijn verborgen.
+time-off-error-date = Voer de datums in als JJJJ-MM-DD en de tijden als UU:MM.
+time-off-error-order = Het einde moet na het begin liggen.
+time-off-error-too-long = Een periode mag hoogstens een jaar duren.
+time-off-error-past = Deze periode is al voorbij.
+time-off-error-label = De notitie mag hoogstens 200 tekens lang zijn.
+time-off-error-too-many = Je hebt al 100 periodes gepland. Verwijder er een paar voordat je nieuwe toevoegt.
+time-off-hint = Gebruik { $link } om datums voor alle afspraaktypes tegelijk te blokkeren.
+troubleshoot-label-time-off = Afwezigheid
+troubleshoot-legend-time-off = Afwezigheid
+
+directory-all-favorites = Alle favorieten
+pager-label = Pagina’s
+pager-range = { $from } tot { $to } van { $total }
+pager-previous = Vorige
+pager-next = Volgende
+admin-users-search = Zoeken
+admin-figures-cached = Boekingscijfers { $seconds } s geleden berekend.
+
+# OAuth connection consent (templates/auth/consent.html)
+oauth-title = Een toepassing verbinden
+oauth-intro = Deze toepassing toegang geven tot calrs als { $email }? De naam wordt opgegeven door de ontwikkelaar. Controleer het terugkeeradres voordat je toestemming geeft.
+oauth-events = Afspraaktypes lezen waartoe je toegang hebt
+oauth-blocks = Je bezette agendatijden lezen
+oauth-invites = Uitnodigingslinks maken met jouw rechten
+oauth-allow = Toegang toestaan
+oauth-deny = Weigeren
+
+# Connected apps (templates/dashboard_apps.html, admin user menu)
+
+apps-page-title = Gekoppelde apps
+apps-heading = Gekoppelde apps
+apps-subtitle = Apps die je toestemming hebt gegeven om namens jou te handelen, zoals AI-assistenten die via MCP zijn verbonden. Intrekken stopt hun toegang meteen.
+apps-approved = Goedgekeurd op { $date }
+apps-last-used = Laatst gebruikt op { $date }
+apps-never-used = Nog niet gebruikt
+apps-revoke = Intrekken
+apps-revoke-confirm = Toegang van { $name } intrekken? De app moet opnieuw worden goedgekeurd om weer verbinding te maken.
+apps-revoked = Toegang ingetrokken.
+apps-empty = Er is geen app gekoppeld. Een MCP-client vraagt je om toestemming wanneer hij voor het eerst verbinding maakt.
+oauth-slots = De boekbare tijden lezen van afspraaktypes die je beheert
+oauth-bookings-read = De boekingen lezen waarvan je gastheer bent, met de gegevens van de gasten
+oauth-bookings-write = Boeken, annuleren en verzetten op afspraaktypes die je beheert, met e-mails aan de gasten
+oauth-api-closed = Deze app vraagt de REST API te gebruiken, die op deze instantie alleen beheerders mogen gebruiken. Hij kan niet worden goedgekeurd.
+api-tokens-page-title = API-tokens
+api-tokens-heading = API-tokens
+api-tokens-subtitle = Tokens waarmee je eigen scripts de REST API van calrs namens jou aanroepen. Een token werkt tot het verloopt of je het intrekt.
+api-tokens-not-allowed = Op deze instantie kunnen alleen beheerders API-tokens maken.
+api-tokens-new = Nieuw token
+api-tokens-name = Naam
+api-tokens-name-hint = Waarvoor het dient, bijvoorbeeld CRM-synchronisatie
+api-tokens-scopes = Rechten
+api-tokens-expiry = Verloopt
+api-tokens-expiry-7 = Over 7 dagen
+api-tokens-expiry-30 = Over 30 dagen
+api-tokens-expiry-90 = Over 90 dagen
+api-tokens-expiry-365 = Over een jaar
+api-tokens-expiry-never = Nooit
+api-tokens-create = Token maken
+api-tokens-created = Kopieer dit token nu: het wordt maar één keer getoond.
+api-tokens-created-on = Gemaakt op { $date }
+api-tokens-expires-on = Verloopt op { $date }
+api-tokens-never-expires = Verloopt nooit
+api-tokens-revoke-confirm = { $name } intrekken? Scripts die het gebruiken werken meteen niet meer.
+api-tokens-revoked = Token ingetrokken.
+api-tokens-empty = Nog geen API-token.
+api-tokens-error-name = Geef het token een naam van hoogstens 100 tekens.
+api-tokens-error-scope = Kies minstens één recht.
+api-tokens-error-limit = Je hebt al 20 tokens. Trek er eerst een in.
+api-tokens-docs = Hoe je een token gebruikt, staat in het hoofdstuk REST API van de calrs-documentatie.
+api-docs-title = API-referentie
+api-docs-subtitle = Alle endpoints van de REST API van calrs, beschreven door deze instantie zelf.
+api-docs-closed = Op deze instantie kunnen alleen beheerders de REST API gebruiken.
+api-docs-try = Kies Authorize en plak een persoonlijk toegangstoken om een verzoek uit te proberen. Deze pagina stuurt je sessie nooit naar de API.
+api-docs-tokens = API-tokens
+api-docs-spec = OpenAPI-document (JSON)
+api-docs-guide = Handleiding REST API
+api-docs-noscript = De interactieve referentie heeft JavaScript nodig. Het OpenAPI-document beschrijft dezelfde API.
+admin-api-tokens = API-tokens
+admin-api-tokens-allow-all = Alle gebruikers de REST API laten gebruiken
+admin-api-tokens-allow-all-help = Standaard uit: alleen beheerders kunnen persoonlijke toegangstokens maken of apps via OAuth aan de REST API koppelen, omdat beide gastgegevens lezen. Uitzetten schort de tokens en API-apps van andere gebruikers op tot het weer aan wordt gezet. MCP-clients merken er niets van.
+admin-revoke-apps = Gekoppelde apps intrekken ({ $count })
+
+# Write destination per event type (#47)
+etf-write-destination = Bevestigde boekingen schrijven naar
+etf-write-destination-default = Standaard (instelling van de bron)
+etf-write-destination-help = Alleen voor dit afspraaktype. Standaard komen ze in de schrijfagenda van elk van je bronnen. Bij een teamafspraaktype geldt dit alleen voor de boekingen die je zelf begeleidt.
+etf-write-destination-team = Elk lid kiest zelf onder { $link } waar de boekingen die het begeleidt worden geschreven.
+sources-destinations-heading = Boekingen per afspraaktype
+sources-destinations-help = Kies per afspraaktype de agenda waarin de bevestigde boekingen worden geschreven. Bij een teamafspraaktype geldt dit voor de boekingen die je zelf begeleidt; de andere leden kiezen hun eigen agenda. Boekingen die al geschreven zijn, verhuizen bij de volgende schrijfactie: verzetten, goedkeuren, opnieuw proberen of claimen.
+sources-destinations-saved = Opgeslagen. Nieuwe boekingen gaan naar de hier gekozen agenda's.
+write-destination-not-yours = Er is niets opgeslagen: kies een van je eigen agenda's, voor een afspraaktype dat je begeleidt.
+write-destination-unavailable = { $name } (niet beschikbaar)
+write-destination-refused = Deze agenda weigerde de laatste boeking ({ $error }), die volgens de instelling van de bron is geschreven. De volgende boeking probeert het opnieuw.
+# Booking webhooks (templates/webhooks.html, admin card, #168)
+webhooks-title = Webhooks
+webhooks-back = Terug naar afspraaktypes
+webhooks-subtitle = calrs stuurt een ondertekend JSON-bericht naar deze adressen wanneer een boeking wordt gemaakt, aangevraagd, goedgekeurd, afgewezen, verloopt, wordt geannuleerd of verzet.
+webhooks-not-allowed = Op deze instantie zijn webhooks voorbehouden aan beheerders.
+webhooks-endpoints = Bestemmingen
+webhooks-empty = Nog geen webhooks. Voeg er hieronder een toe zodat calrs een ander systeem op de hoogte houdt van je boekingen.
+webhooks-scope = Gebeurtenissen sturen voor
+webhooks-scope-personal = Al mijn persoonlijke afspraaktypes
+webhooks-scope-event-type = Afspraaktype: { $title }
+webhooks-scope-team-event-type = Afspraaktype: { $title } ({ $team })
+webhooks-added-by = Toegevoegd door { $name }
+webhooks-state-off = Uitgeschakeld
+webhooks-never-sent = Nog niets verstuurd
+webhooks-state-ok = Laatste aflevering gelukt
+webhooks-state-failing = Laatste aflevering mislukt
+webhooks-queued =
+    { $count ->
+        [one] 1 aflevering wacht op een nieuwe poging
+       *[other] { $count } afleveringen wachten op een nieuwe poging
+    }
+webhooks-gave-up =
+    { $count ->
+        [one] 1 aflevering opgegeven na alle pogingen
+       *[other] { $count } afleveringen opgegeven na alle pogingen
+    }
+webhooks-send-test = Test versturen
+webhooks-enable = Inschakelen
+webhooks-disable = Uitschakelen
+webhooks-delete = Verwijderen
+webhooks-delete-confirm = Deze webhook verwijderen? Afleveringen die nog wachten vervallen.
+webhooks-edit = Bewerken
+webhooks-url = URL
+webhooks-url-hint = (https)
+webhooks-secret = Ondertekeningsgeheim
+webhooks-secret-hint = (minstens { $min } tekens, ondertekent elk verzoek, wordt nooit meer getoond)
+webhooks-save = Opslaan
+webhooks-add = Een webhook toevoegen
+webhooks-add-submit = Webhook toevoegen
+webhooks-privacy-note = Elk bericht bevat de naam, het e-mailadres, het telefoonnummer en de notities van de gast. Stuur het alleen naar een systeem dat je die gegevens toevertrouwt.
+webhooks-notice-created = Webhook toegevoegd. Gebruik "Test versturen" om te controleren of hij aankomt.
+webhooks-notice-updated = Webhook opgeslagen.
+webhooks-notice-deleted = Webhook verwijderd.
+webhooks-notice-enabled = Webhook ingeschakeld.
+webhooks-notice-disabled = Webhook uitgeschakeld. Afleveringen die nog wachtten zijn vervallen.
+webhooks-notice-test-ok = Test afgeleverd: de bestemming antwoordde met een 2xx-status.
+webhooks-error-url = Vul een volledige URL in, bijvoorbeeld https://hooks.example.com/calrs.
+webhooks-error-https = De URL moet beginnen met https://. Gewoon http werkt alleen voor een host op de lijst met toegestane privéhosts.
+webhooks-error-credentials = Haal de gebruikersnaam en het wachtwoord uit de URL: het ondertekeningsgeheim authenticeert calrs.
+webhooks-error-secret = Het ondertekeningsgeheim moet 16 tot 256 tekens lang zijn.
+webhooks-error-scope = Je kunt geen webhook aan dat afspraaktype toevoegen.
+webhooks-error-limit = Dit bereik heeft al het maximum van 10 webhooks.
+webhooks-error-test = De test is niet afgeleverd. De reden staat bij de webhook.
+admin-webhooks = Boekingswebhooks
+admin-webhooks-help =
+    { $count ->
+        [one] Op deze instantie is 1 webhook ingesteld.
+       *[other] Op deze instantie zijn { $count } webhooks ingesteld.
+    }
+admin-webhooks-allow-all = Alle gebruikers webhooks laten toevoegen
+admin-webhooks-allow-all-help = Standaard uit: een webhook stuurt namen, e-mailadressen en telefoonnummers van gasten naar een adres dat de gebruiker kiest, dus alleen beheerders mogen er een toevoegen. Uitschakelen stopt de webhooks die andere gebruikers hebben toegevoegd.
+admin-webhooks-manage = Je webhooks beheren
+webhooks-events = Gebeurtenissen
+webhooks-events-all = Alle gebeurtenissen
+webhooks-event-created = Geboekt (bevestigd)
+webhooks-event-requested = Aangevraagd (wacht op goedkeuring)
+webhooks-event-confirmed = Goedgekeurd
+webhooks-event-declined = Afgewezen
+webhooks-event-expired = Onbeantwoord verlopen
+webhooks-event-cancelled = Geannuleerd
+webhooks-event-rescheduled = Verzet
+webhooks-error-events = Kies minstens één gebeurtenis.
+webhooks-error-test-limit = Te veel tests in korte tijd. Wacht een paar minuten en probeer het opnieuw.
+webhooks-added-by-former = Toegevoegd door een voormalig lid
+webhooks-signature-help = Elk verzoek is ondertekend: <code>X-Calrs-Signature: sha256=&lt;hex&gt;</code> is een HMAC-SHA256 van de ruwe inhoud met het ondertekeningsgeheim als sleutel. De inhoud en de controles aan ontvangende kant staan op de pagina Webhooks van de calrs-documentatie.
+webhooks-state-suspended = Opgeschort: wie hem heeft toegevoegd, kan dit afspraaktype niet meer beheren. Neem hem over om hem te hervatten.
+webhooks-adopt = Overnemen
+webhooks-notice-adopted = Webhook overgenomen en hervat.
+webhooks-event-claimed = Geclaimd door een volger
+webhooks-error-address = Dit adres kan niet worden gebruikt: calrs stuurt alleen naar openbare internetadressen, tenzij de host op de lijst met toegestane privéhosts staat.
+webhooks-adopt-help = Door hem over te nemen wordt hij van jou en hervat hij. Bevestig het adres waar hij naartoe stuurt en stel een nieuw ondertekeningsgeheim in: wie hem heeft toegevoegd, kent het oude misschien. Afleveringen die nog wachten vervallen.
+webhooks-error-not-suspended = Alleen een opgeschorte webhook kan worden overgenomen.
+webhooks-error-new-secret = De URL verwijst nu naar een andere host: vul ook een nieuw ondertekeningsgeheim in.
+webhooks-url-masked-hint = (alleen wie hem heeft toegevoegd ziet de volledige URL: vul hem opnieuw in om op te slaan)
+
+# Booking questions (#210): booking form, answers, event type editor
+
+book-question-choose = Kies er een
+book-question-pick-one = Vink minstens één vakje aan.
+book-question-read-policy = Lees het beleid
+book-question-new-tab = (opent in een nieuw tabblad)
+answer-yes = Ja
+answer-no = Nee
+answer-agreed = Akkoord
+answer-not-agreed = Niet akkoord
+answer-you-agreed = Je ging akkoord
+answer-you-did-not-agree = Je ging niet akkoord
+answer-agreed-recorded-by = Akkoord, vastgelegd door { $name }
+answer-recorded-for-you-by = Namens jou vastgelegd door { $name }
+bookings-answers = Antwoorden
+validate-notes-required = Voeg een opmerking voor de organisator toe.
+validate-question-required = Beantwoord "{ $question }".
+validate-question-too-long = Het antwoord op "{ $question }" is te lang.
+validate-question-unknown-option = Het antwoord op "{ $question }" is geen van de aangeboden keuzes.
+validate-questions-invalid = De boekingsvragen konden niet worden gelezen. Laad de pagina opnieuw en probeer het nog eens.
+validate-questions-too-many = Een afspraaktype kan hoogstens { $max } boekingsvragen stellen.
+validate-question-kind = Vraag { $position }: dit soort vraag is niet beschikbaar.
+validate-question-kind-change = Vraag { $position }: een opgeslagen vraag houdt haar soort. Verwijder haar en voeg een nieuwe toe.
+validate-question-label-empty = Vraag { $position }: de vraag is leeg.
+validate-question-label-too-long = Vraag { $position }: de vraag is te lang (200 tekens, 1000 voor een selectievakje).
+validate-question-help-too-long = Vraag { $position }: de helptekst is te lang (hoogstens 500 tekens).
+validate-question-options-few = Vraag { $position }: geef minstens twee keuzes.
+validate-question-options-many = Vraag { $position }: hoogstens 30 keuzes.
+validate-question-option-empty = Vraag { $position }: een keuze is leeg.
+validate-question-option-too-long = Vraag { $position }: een keuze is te lang (hoogstens 200 tekens).
+validate-question-option-duplicate = Vraag { $position }: twee keuzes hebben dezelfde tekst.
+validate-question-link = Vraag { $position }: de link naar het beleid moet een volledig adres zijn dat begint met https:// of http://.
+etf-section-booking-form = Boekingsformulier
+etf-booking-form-help = Gasten geven altijd hun naam en e-mailadres op. Voeg de vragen toe die dit afspraaktype nodig heeft: gasten beantwoorden ze bij het boeken, en de antwoorden komen met de boeking bij je binnen.
+etf-notes-mode = Opmerkingenveld
+etf-notes-mode-off = Verborgen
+etf-notes-mode-optional = Optioneel
+etf-notes-mode-required = Verplicht
+etf-q-empty = Nog geen vragen.
+etf-q-add = Vraag toevoegen
+etf-q-kind = Soort
+etf-q-kind-short-text = Korte tekst
+etf-q-kind-long-text = Lange tekst
+etf-q-kind-single-choice = Eén keuze
+etf-q-kind-multiple-choice = Meerdere keuzes
+etf-q-kind-checkbox = Selectievakje
+etf-q-label = Vraag
+etf-q-help = Helptekst
+etf-q-required = Verplicht
+etf-q-options = Keuzes
+etf-q-option = Keuze %1
+etf-q-add-option = Keuze toevoegen
+etf-q-remove-option = Deze keuze verwijderen
+etf-q-consent = Dit vakje legt een toestemming vast (privacybeleid, opname)
+etf-q-link = Link naar het beleid
+etf-q-link-help = Optioneel. Staat onder het vakje en opent in een nieuw tabblad.
+etf-q-in-calendar = Het antwoord in de agenda-afspraak zetten
+etf-q-in-calendar-help = Zet dit uit voor gevoelige antwoorden: wie je agenda kan lezen, zou ze zien.
+etf-q-not-in-calendar = Niet in de agenda-afspraak
+etf-q-consent-word = Toestemming
+etf-q-edit = Bewerken
+etf-q-done = Klaar
+etf-q-move-up = Omhoog
+etf-q-move-down = Omlaag
+etf-q-remove = Verwijderen
+etf-q-untitled = Vraag zonder titel
+etf-q-kind-locked = Een opgeslagen vraag houdt haar soort.
+etf-q-limit = Hoogstens %1 vragen.
+etf-q-preview = Boekingspagina bekijken
+etf-q-key = Sleutel voor webhooks: %1
+etf-hint-questions-one = 1 vraag
+etf-hint-questions-other = %1 vragen
+etf-hint-no-questions = Geen vragen
+
+# Language names, for the languages a host speaks (landing.rs).
+language-name-en = Engels
+language-name-fr = Frans
+language-name-de = Duits
+language-name-es = Spaans
+language-name-it = Italiaans
+language-name-pt = Portugees
+language-name-nl = Nederlands
+language-name-pl = Pools
+language-name-et = Estisch
+language-name-ar = Arabisch
+language-name-zh = Chinees
+language-name-ja = Japans
+language-name-ko = Koreaans
+language-name-ru = Russisch
+language-name-uk = Oekraïens
+language-name-sv = Zweeds
+language-name-da = Deens
+language-name-nb = Noors
+language-name-fi = Fins
+language-name-cs = Tsjechisch
+language-name-ro = Roemeens
+language-name-el = Grieks
+language-name-tr = Turks
+language-name-hi = Hindi
+language-name-he = Hebreeuws
+language-name-hu = Hongaars
+
+# Sections and order of the landing pages (landing.rs, event type form, settings).
+etf-section = Sectie
+etf-section-placeholder = Om te beginnen
+etf-section-help = Afspraken met dezelfde sectie staan op de openbare pagina eronder gegroepeerd, zoals de naam is geschreven.
+etf-section-order-link = Volgorde wijzigen
+settings-based-in = Locatie
+settings-based-in-placeholder = Parijs, Frankrijk
+settings-based-in-help = Een stad of regio, getoond onder je naam op je openbare pagina.
+settings-speaks = Talen die je spreekt
+settings-speaks-help = Getoond onder je naam op je openbare pagina, in de taal van elke bezoeker.
+page-order-heading = Volgorde van je pagina
+page-order-team-heading = Volgorde van de pagina van { $team }
+page-order-subtitle = Secties en afspraken staan in deze volgorde op de openbare pagina. De sectie van een afspraak staat in de instellingen ervan.
+page-order-back = Terug
+page-order-empty = Nog geen afspraken.
+page-order-up = Omhoog
+page-order-down = Omlaag
+page-order-section-up = { $section } omhoog
+page-order-section-down = { $section } omlaag
+page-order-type-up = { $title } omhoog
+page-order-type-down = { $title } omlaag
+page-order-not-listed = Niet op de openbare pagina (uitgeschakeld, intern of privé)

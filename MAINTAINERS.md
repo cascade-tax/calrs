@@ -45,9 +45,11 @@ Run `cargo fmt --check`, `cargo check`, `cargo test`, and
 `cargo fmt` on modified Rust before committing; no hook enforces it in this
 checkout.
 
-When adding a migration, create `migrations/NNN_description.sql` and register it
-in the migration array inside `src/db.rs::migrate()`. Verify both paths together;
-an unregistered migration does not run on existing deployments.
+To add a migration, run `scripts/new-migration.sh short_description` and write
+the SQL in the file it creates, `migrations/YYYYMMDDHHMMSS_short_description.sql`
+(UTC). `build.rs` embeds every file in `migrations/`, so there is no list to
+register it in. Never rename a shipped file: databases record its name.
+`scripts/check-migrations.sh` checks the names and the order.
 
 ### Localization
 

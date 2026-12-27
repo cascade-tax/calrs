@@ -31,6 +31,20 @@ pub(crate) async fn booking_host_identity(
     pool: &SqlitePool,
     booking_uid: &str,
 ) -> Option<(String, String, Option<String>)> {
+    booking_host_identity_with_id(pool, booking_uid)
+        .await
+        .map(|(name, email, language, _)| (name, email, language))
+}
+
+/// `booking_host_identity` plus the user id behind the address, `None` when
+/// the stored organizer's user is gone. A host email addressed to that
+/// identity decides with it whether its recipient may read the booking's
+/// host notes (#173): the organizer snapshot is kept for the calendar, but a
+/// member who has left the team since must not be sent the notes.
+pub(crate) async fn booking_host_identity_with_id(
+    pool: &SqlitePool,
+    booking_uid: &str,
+) -> Option<(String, String, Option<String>, Option<String>)> {
     // accounts.user_id is nullable (ON DELETE SET NULL, and team event types
     // hang off a placeholder account), hence Option.
     #[allow(clippy::type_complexity)]
@@ -74,7 +88,7 @@ pub(crate) async fn booking_host_identity(
             Some(id) => crate::email::user_language(pool, id).await,
             None => None,
         };
-        return Some((name, email, language));
+        return Some((name, email, language, organizer_user_id));
     }
 
     // Collective bookings stay unassigned and carry the whole roster. Same
@@ -83,8 +97,8 @@ pub(crate) async fn booking_host_identity(
     // as the roster has not changed since.
     if assigned.is_none() && mode == "collective" {
         if let Some(team_id) = &team_id {
-            let members: Vec<(String, String, Option<String>)> = sqlx::query_as(
-                "SELECT u.name, COALESCE(u.booking_email, u.email), u.language FROM users u
+            let members: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+                "SELECT u.name, COALESCE(u.booking_email, u.email), u.language, u.id FROM users u
                  JOIN team_members tm ON tm.user_id = u.id
                  LEFT JOIN event_type_member_weights etw
                    ON etw.user_id = u.id AND etw.event_type_id = ?
@@ -96,22 +110,26 @@ pub(crate) async fn booking_host_identity(
             .fetch_all(pool)
             .await
             .unwrap_or_default();
-            if let Some((_, first_email, first_language)) = members.first() {
+            if let Some((_, first_email, first_language, first_id)) = members.first() {
                 let joined = members
                     .iter()
-                    .map(|(name, _, _)| name.as_str())
+                    .map(|(name, _, _, _)| name.as_str())
                     .collect::<Vec<_>>()
                     .join(" & ");
                 return Some((
                     joined,
                     first_email.clone(),
                     crate::email::supported_language(first_language.clone()),
+                    Some(first_id.clone()),
                 ));
             }
         }
     }
 
-    host_contact(pool, &assigned.or(owner_id)?).await
+    let host = assigned.or(owner_id)?;
+    host_contact(pool, &host)
+        .await
+        .map(|(name, email, language)| (name, email, language, Some(host)))
 }
 
 /// Name, booking address and normalised saved language of one user: the
@@ -136,6 +154,18 @@ pub(super) async fn host_contact(
 /// Unlike [`booking_write_targets`], this deliberately preserves an empty
 /// roster so availability callers can reject a slot when nobody can host it.
 async fn eligible_collective_booking_members(
+    pool: &SqlitePool,
+    booking_uid: &str,
+    team_id: &str,
+) -> Vec<String> {
+    try_eligible_collective_booking_members(pool, booking_uid, team_id)
+        .await
+        .unwrap_or_default()
+}
+
+/// [`eligible_collective_booking_members`], with an unreadable roster as an
+/// error rather than an empty one.
+async fn try_eligible_collective_booking_members(
     pool: &SqlitePool,
     booking_uid: &str,
     team_id: &str,
@@ -167,6 +197,22 @@ pub(super) async fn booking_write_targets(
     booking_uid: &str,
     fallback_user_id: &str,
 ) -> Vec<String> {
+    try_booking_write_targets(pool, booking_uid, fallback_user_id)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, uid = %booking_uid, "cannot resolve the booking's hosts; using the fallback user");
+            vec![fallback_user_id.to_string()]
+        })
+}
+
+/// [`booking_write_targets`], with a failed read as an error rather than
+/// the fallback user: the reschedule and approval checks must not check
+/// the wrong person.
+async fn try_booking_write_targets(
+    pool: &SqlitePool,
+    booking_uid: &str,
+    fallback_user_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
     let row: Option<(Option<String>, Option<String>, String, Option<String>)> = sqlx::query_as(
         "SELECT b.assigned_user_id, et.team_id, et.scheduling_mode, a.user_id
          FROM bookings b
@@ -176,16 +222,14 @@ pub(super) async fn booking_write_targets(
     )
     .bind(booking_uid)
     .fetch_optional(pool)
-    .await
-    .unwrap_or(None);
-    match row {
+    .await?;
+    Ok(match row {
         Some((Some(assigned), _, _, _)) => vec![assigned],
         Some((None, Some(team_id), mode, owner)) if mode == "collective" => {
             // Same eligibility as the slot grid: enabled members with a
             // non-zero per-event-type weight.
-            let members = eligible_collective_booking_members(pool, booking_uid, &team_id)
-                .await
-                .unwrap_or_default();
+            let members =
+                try_eligible_collective_booking_members(pool, booking_uid, &team_id).await?;
             if members.is_empty() {
                 vec![owner.unwrap_or_else(|| fallback_user_id.to_string())]
             } else {
@@ -197,7 +241,7 @@ pub(super) async fn booking_write_targets(
         // must not mint Meet on the owner then write ICS elsewhere.
         Some((None, _, _, Some(owner))) => vec![owner],
         _ => vec![fallback_user_id.to_string()],
-    }
+    })
 }
 
 /// Who a reschedule has to be free for (#166). The guest reschedule flow used
@@ -219,63 +263,56 @@ pub(super) struct RescheduleHosts {
     /// Unassigned collective booking: it belongs to the whole roster, so every
     /// member must be free and the page shows the team instead of one person.
     pub(super) collective: bool,
+    /// The other hosts of a dynamic group booking (`/u/alice+bob/slug`),
+    /// enabled ones only, besides the owner in `user_ids`. They must be free
+    /// too, but only their busy times are read: the booking stays the owner's
+    /// for organizer, write-back and emails.
+    pub(super) participants: Vec<String>,
+    /// The watcher who claimed the booking (#374), when they are not one of
+    /// the hosts above. A claim survives a reschedule, so the new time must
+    /// be free for them too: their busy times (all their calendars, as for a
+    /// co-host, but not their working hours, since they chose to join) are
+    /// read with the booking's own row and calendar copy excluded. The
+    /// booking stays the hosts' for organizer, write-back and emails.
+    pub(super) claimant: Option<String>,
 }
 
+/// The enabled co-hosts stored for a dynamic group booking.
+pub(super) async fn booking_participants(pool: &SqlitePool, booking_uid: &str) -> Vec<String> {
+    try_booking_participants(pool, booking_uid)
+        .await
+        .unwrap_or_default()
+}
+
+/// [`booking_participants`], with an unreadable list as an error rather than
+/// "no co-hosts".
+async fn try_booking_participants(
+    pool: &SqlitePool,
+    booking_uid: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT bp.user_id FROM booking_participants bp
+         JOIN bookings b ON b.id = bp.booking_id
+         JOIN users u ON u.id = bp.user_id
+         WHERE b.uid = ? AND u.enabled = 1
+         ORDER BY u.id",
+    )
+    .bind(booking_uid)
+    .fetch_all(pool)
+    .await
+}
+
+/// The [`RescheduleHosts`] of a booking. Any read that fails is an error:
+/// falling back would check the owner instead of the assigned member, or
+/// skip a dynamic group booking's co-hosts.
 pub(super) async fn reschedule_hosts(
     pool: &SqlitePool,
     booking_uid: &str,
     owner_user_id: &str,
-) -> RescheduleHosts {
-    let row: Option<(Option<String>, Option<String>, String)> = sqlx::query_as(
-        "SELECT b.assigned_user_id, et.team_id, et.scheduling_mode
-         FROM bookings b JOIN event_types et ON et.id = b.event_type_id
-         WHERE b.uid = ?",
-    )
-    .bind(booking_uid)
-    .fetch_optional(pool)
-    .await
-    .unwrap_or(None);
-    // No row means the caller's own lookup raced a delete; treat it as a
-    // personal booking on the owner, which is what happened before #166.
-    let (assigned, team_id, mode) = row.unwrap_or_default();
-    // An assigned booking stays that member's even if the event type has since
-    // been switched to collective.
-    let collective = assigned.is_none() && team_id.is_some() && mode == "collective";
-    let user_ids = if collective {
-        // Do not inherit booking_write_targets' CalDAV fallback here. An empty
-        // collective roster must produce BusySource::Team(empty), which makes
-        // every slot unavailable rather than treating the owner as the host.
-        eligible_collective_booking_members(
-            pool,
-            booking_uid,
-            team_id.as_deref().unwrap_or_default(),
-        )
-        .await
-        .unwrap_or_default()
-    } else {
-        booking_write_targets(pool, booking_uid, owner_user_id).await
-    };
-    RescheduleHosts {
-        user_ids,
-        collective,
-        team_id,
-    }
-}
-
-/// [`reschedule_hosts`] for booking-time checks: a failed read is an error,
-/// never a fallback to the owner (who may not be the host the booking needs
-/// free).
-pub(super) async fn try_reschedule_hosts(
-    pool: &SqlitePool,
-    booking_uid: &str,
-    owner_user_id: &str,
 ) -> Result<RescheduleHosts, sqlx::Error> {
-    // Same row as `booking_write_targets`, read once and strictly.
     let row: Option<(Option<String>, Option<String>, String, Option<String>)> = sqlx::query_as(
-        "SELECT b.assigned_user_id, et.team_id, et.scheduling_mode, a.user_id
-         FROM bookings b
-         JOIN event_types et ON et.id = b.event_type_id
-         JOIN accounts a ON a.id = et.account_id
+        "SELECT b.assigned_user_id, et.team_id, et.scheduling_mode, b.claimed_by_user_id
+         FROM bookings b JOIN event_types et ON et.id = b.event_type_id
          WHERE b.uid = ?",
     )
     .bind(booking_uid)
@@ -283,7 +320,7 @@ pub(super) async fn try_reschedule_hosts(
     .await?;
     // No row means the caller's own lookup raced a delete; treat it as a
     // personal booking on the owner, which is what happened before #166.
-    let (assigned, team_id, mode, owner) = row.unwrap_or_default();
+    let (assigned, team_id, mode, claimed_by) = row.unwrap_or_default();
     // An assigned booking stays that member's even if the event type has since
     // been switched to collective.
     let collective = assigned.is_none() && team_id.is_some() && mode == "collective";
@@ -291,37 +328,58 @@ pub(super) async fn try_reschedule_hosts(
         // Do not inherit booking_write_targets' CalDAV fallback here. An empty
         // collective roster must produce BusySource::Team(empty), which makes
         // every slot unavailable rather than treating the owner as the host.
-        eligible_collective_booking_members(
+        try_eligible_collective_booking_members(
             pool,
             booking_uid,
             team_id.as_deref().unwrap_or_default(),
         )
         .await?
     } else {
-        // The resolution of `booking_write_targets`: the assigned member, else
-        // the event type owner, else the caller's owner.
-        vec![assigned
-            .or(owner)
-            .unwrap_or_else(|| owner_user_id.to_string())]
+        try_booking_write_targets(pool, booking_uid, owner_user_id).await?
     };
+    let participants = if team_id.is_none() {
+        try_booking_participants(pool, booking_uid).await?
+    } else {
+        Vec::new()
+    };
+    let claimant = claimed_by.filter(|c| !user_ids.contains(c) && !participants.contains(c));
     Ok(RescheduleHosts {
         user_ids,
         collective,
         team_id,
+        participants,
+        claimant,
     })
 }
 
 /// Refresh the calendars of every user a reschedule depends on. `sync_if_stale`
-/// holds a per-source mutex and re-checks staleness inside it, so even with
-/// this fan-out at most one CalDAV fetch per source is in flight.
+/// takes a per-source mutex (skipping a source another task is syncing, whose
+/// cache is about to be refreshed) and re-checks staleness inside it, so even
+/// with this fan-out at most one CalDAV fetch per source is in flight.
 pub(super) async fn sync_reschedule_hosts(state: &Arc<AppState>, hosts: &RescheduleHosts) {
+    sync_hosts(state, hosts, false).await;
+}
+
+/// The calendar refresh of every user `hosts` names. With `wait`, a source
+/// another task is syncing is waited for rather than skipped, so the caller
+/// reads what that sync fetched; the caller bounds the wait.
+pub(super) async fn sync_hosts(state: &Arc<AppState>, hosts: &RescheduleHosts, wait: bool) {
     let mut sync_tasks = tokio::task::JoinSet::new();
-    for user_id in &hosts.user_ids {
+    for user_id in hosts
+        .user_ids
+        .iter()
+        .chain(&hosts.participants)
+        .chain(&hosts.claimant)
+    {
         let pool = state.pool.clone();
-        let key = state.secret_key;
+        let key = state.secret_key.clone();
         let user_id = user_id.clone();
         sync_tasks.spawn(async move {
-            crate::commands::sync::sync_if_stale(&pool, &key, &user_id).await;
+            if wait {
+                crate::commands::sync::sync_if_stale_waiting(&pool, &key, &user_id).await;
+            } else {
+                crate::commands::sync::sync_if_stale(&pool, &key, &user_id).await;
+            }
         });
     }
     while sync_tasks.join_next().await.is_some() {}
@@ -332,61 +390,12 @@ pub(super) async fn sync_reschedule_hosts(state: &Arc<AppState>, hosts: &Resched
 /// collective booking needs the whole roster free and a round-robin booking —
 /// which resolves to exactly one member — needs that member free. Personal
 /// event types keep the plain single-user path.
+///
+/// `strict` is for the submit-time check: a read that fails is then an
+/// error rather than skipped rows, so it can never make a host look free.
+/// The reschedule slot page passes `false` and never gets an error.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn reschedule_busy_source(
-    pool: &SqlitePool,
-    hosts: &RescheduleHosts,
-    et_id: &str,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-    host_tz: Tz,
-    exclude_booking_id: &str,
-    exclude_booking_uid: &str,
-) -> BusySource {
-    // Lenient reads never fail; were one to, an empty roster is never free.
-    reschedule_busy(
-        pool,
-        hosts,
-        et_id,
-        window_start,
-        window_end,
-        host_tz,
-        exclude_booking_id,
-        exclude_booking_uid,
-        false,
-    )
-    .await
-    .unwrap_or_else(|_| BusySource::Team(HashMap::new()))
-}
-
-/// [`reschedule_busy_source`] for the reschedule submit: a failed read is an
-/// error, never a host who looks free.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn try_reschedule_busy_source(
-    pool: &SqlitePool,
-    hosts: &RescheduleHosts,
-    et_id: &str,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-    host_tz: Tz,
-    exclude_booking_id: &str,
-    exclude_booking_uid: &str,
-) -> Result<BusySource, sqlx::Error> {
-    reschedule_busy(
-        pool,
-        hosts,
-        et_id,
-        window_start,
-        window_end,
-        host_tz,
-        exclude_booking_id,
-        exclude_booking_uid,
-        true,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn reschedule_busy(
     pool: &SqlitePool,
     hosts: &RescheduleHosts,
     et_id: &str,
@@ -397,48 +406,116 @@ async fn reschedule_busy(
     exclude_booking_uid: &str,
     strict: bool,
 ) -> Result<BusySource, sqlx::Error> {
+    let calendars = |user_id: String, et_filter: Option<String>| async move {
+        reschedule_user_busy(
+            pool,
+            &user_id,
+            window_start,
+            window_end,
+            host_tz,
+            et_filter.as_deref(),
+            exclude_booking_id,
+            exclude_booking_uid,
+            strict,
+        )
+        .await
+    };
+    let hours = |user_id: String| async move {
+        if strict {
+            try_user_avail_as_busy(pool, &user_id, window_start, window_end, host_tz).await
+        } else {
+            Ok(user_avail_as_busy(pool, &user_id, window_start, window_end, host_tz).await)
+        }
+    };
+    let et = Some(et_id.to_string());
+    // The claimant's calendars, all of them (the event type's calendar
+    // selection is the hosts'), with this booking and its copy excluded.
+    let claimant_busy = match &hosts.claimant {
+        Some(claimant) => Some((claimant.clone(), calendars(claimant.clone(), None).await?)),
+        None => None,
+    };
     if hosts.team_id.is_none() {
-        let owner = hosts.user_ids.first().map(String::as_str).unwrap_or("");
-        return Ok(BusySource::Individual(
-            busy_times_for_user(
-                pool,
-                owner,
-                window_start,
-                window_end,
-                host_tz,
-                Some(et_id),
-                Some(exclude_booking_id),
-                Some(exclude_booking_uid),
-                true,
-                strict,
-            )
-            .await?,
-        ));
+        let owner = hosts.user_ids.first().cloned().unwrap_or_default();
+        let mut owner_busy = calendars(owner.clone(), et.clone()).await?;
+        if hosts.participants.is_empty() {
+            // One person must be free: the claimant's busy times simply
+            // join the host's.
+            if let Some((_, busy)) = claimant_busy {
+                owner_busy.extend(busy);
+            }
+            return Ok(BusySource::Individual(owner_busy));
+        }
+        // A dynamic group booking: everyone must be free, each co-host
+        // within their own working hours and with all of their calendars,
+        // as on the dynamic group slot page.
+        let mut member_busy = HashMap::new();
+        member_busy.insert(owner, owner_busy);
+        for user_id in &hosts.participants {
+            let mut busy = calendars(user_id.clone(), None).await?;
+            ensure_user_avail_seeded(pool, user_id).await;
+            busy.extend(hours(user_id.clone()).await?);
+            member_busy.insert(user_id.clone(), busy);
+        }
+        member_busy.extend(claimant_busy);
+        return Ok(BusySource::Team(member_busy));
     }
     let mut member_busy = HashMap::new();
     for user_id in &hosts.user_ids {
-        let mut busy = busy_times_for_user(
+        let mut busy = calendars(user_id.clone(), et.clone()).await?;
+        // Same personal-working-hours constraint the team slot grid applies.
+        // Members without explicit hours come back unconstrained, so this never
+        // plants a surprise 9-17 default.
+        busy.extend(hours(user_id.clone()).await?);
+        member_busy.insert(user_id.clone(), busy);
+    }
+    // An empty collective roster stays `Team(empty)`, never bookable: the
+    // claimant alone does not make a slot free.
+    if !member_busy.is_empty() {
+        member_busy.extend(claimant_busy);
+    }
+    Ok(BusySource::Team(member_busy))
+}
+
+/// One user's busy times for [`reschedule_busy_source`], excluding the
+/// booking being moved and its own calendar copy.
+#[allow(clippy::too_many_arguments)]
+async fn reschedule_user_busy(
+    pool: &SqlitePool,
+    user_id: &str,
+    window_start: NaiveDateTime,
+    window_end: NaiveDateTime,
+    host_tz: Tz,
+    et_filter: Option<&str>,
+    exclude_booking_id: &str,
+    exclude_booking_uid: &str,
+    strict: bool,
+) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, sqlx::Error> {
+    if strict {
+        try_fetch_busy_times_for_user_opts(
             pool,
             user_id,
             window_start,
             window_end,
             host_tz,
-            Some(et_id),
+            et_filter,
             Some(exclude_booking_id),
             Some(exclude_booking_uid),
             true,
-            strict,
         )
-        .await?;
-        // Same personal-working-hours constraint the team slot grid applies.
-        // Members without explicit hours come back unconstrained, so this never
-        // plants a surprise 9-17 default.
-        busy.extend(
-            user_avail_busy(pool, user_id, window_start, window_end, host_tz, strict).await?,
-        );
-        member_busy.insert(user_id.clone(), busy);
+        .await
+    } else {
+        Ok(fetch_busy_times_for_user_ex(
+            pool,
+            user_id,
+            window_start,
+            window_end,
+            host_tz,
+            et_filter,
+            Some(exclude_booking_id),
+            Some(exclude_booking_uid),
+        )
+        .await)
     }
-    Ok(BusySource::Team(member_busy))
 }
 
 /// Upper bound on the calendar refresh an approval does before re-checking
@@ -451,14 +528,15 @@ const APPROVAL_SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// owner otherwise), with their calendars refreshed when stale. The refresh
 /// is bounded by [`APPROVAL_SYNC_TIMEOUT`] overall; past it the check uses
 /// the cached events, which is what it would have done before the refresh.
-/// A failed read of who the hosts are is an error: the approval is refused.
 pub(super) async fn prepare_approval_hosts(
     state: &Arc<AppState>,
     booking_uid: &str,
     owner_user_id: &str,
 ) -> Result<RescheduleHosts, sqlx::Error> {
-    let hosts = try_reschedule_hosts(&state.pool, booking_uid, owner_user_id).await?;
-    if tokio::time::timeout(APPROVAL_SYNC_TIMEOUT, sync_reschedule_hosts(state, &hosts))
+    let hosts = reschedule_hosts(&state.pool, booking_uid, owner_user_id).await?;
+    // Waits for a sync of a host's source already running (the background
+    // sync, a booking page), within the timeout, so the re-check reads it.
+    if tokio::time::timeout(APPROVAL_SYNC_TIMEOUT, sync_hosts(state, &hosts, true))
         .await
         .is_err()
     {
@@ -470,17 +548,41 @@ pub(super) async fn prepare_approval_hosts(
     Ok(hosts)
 }
 
+/// Whether a host an approval needs has a Microsoft calendar that has not
+/// finished its first sync: [`approval_hosts_free`] then refuses, and the
+/// refusal should say why rather than call the host busy.
+pub(super) async fn approval_hosts_awaiting_first_sync(
+    pool: &SqlitePool,
+    hosts: &RescheduleHosts,
+) -> bool {
+    for user_id in hosts
+        .user_ids
+        .iter()
+        .chain(hosts.participants.iter())
+        .chain(hosts.claimant.iter())
+    {
+        if crate::commands::sync::microsoft_coverage_gap(pool, user_id, chrono::Utc::now()).await
+            == Some(crate::commands::sync::CoverageGap::NotYetSynced)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether everyone a pending booking needs is still free for it, checked
 /// under the booking lock right before an approval flips it to confirmed.
 ///
-/// Busy means a calendar event or a confirmed booking, excluding the booking
-/// itself and its own calendar copy. Other pending requests are not counted:
+/// Busy means a calendar event, a confirmed booking or time off (#46),
+/// excluding the booking itself and its own calendar copy, for every host and
+/// for the watcher who claimed the booking. Other pending requests are not counted:
 /// they hold slots against new guests, but between two waiting requests the
 /// host decides, and counting them would let two overlapping requests block
 /// each other's approval forever. Once one is approved it is confirmed, and
 /// the other is then refused. Working hours are not re-applied: the host is
 /// explicitly accepting this time. An empty collective roster is never free,
-/// as in [`reschedule_hosts`]. A failed busy read is an error, never free.
+/// as in [`reschedule_hosts`]. A busy time that cannot be read is an error,
+/// which the callers turn into an internal error page: never an approval.
 pub(super) async fn approval_hosts_free(
     pool: &SqlitePool,
     hosts: &RescheduleHosts,
@@ -494,23 +596,49 @@ pub(super) async fn approval_hosts_free(
         return Ok(false);
     }
     let host_tz = crate::booking_time::event_timezone(pool, et_id).await?;
-    let Some((start, end)) = crate::booking_time::busy_range(start_at, end_at, host_tz) else {
-        return Ok(true);
+    let (before, after): (i64, i64) =
+        sqlx::query_as("SELECT MAX(COALESCE(buffer_before, 0), 0), MAX(COALESCE(buffer_after, 0), 0) FROM event_types WHERE id = ?")
+            .bind(et_id)
+            .fetch_one(pool)
+            .await?;
+    // The pending booking was excluded from busy time below, so its own
+    // buffers must widen the approval check too. Another booking or a new
+    // calendar event may have occupied them since the request was made.
+    let Some((start, end)) =
+        crate::booking_time::buffered_busy_range(start_at, end_at, host_tz, before, after)
+    else {
+        return Ok(false);
     };
-    for user_id in &hosts.user_ids {
+    // The co-hosts of a dynamic group booking read all their calendars, as
+    // on the dynamic group slot page (the calendar selection is the owner's),
+    // and so does the watcher who claimed the booking (#374): a claim is kept
+    // through a reschedule, so its approval needs them free as well.
+    let everyone = hosts
+        .user_ids
+        .iter()
+        .map(|u| (u, Some(et_id)))
+        .chain(hosts.participants.iter().map(|u| (u, None)))
+        .chain(hosts.claimant.iter().map(|u| (u, None)));
+    for (user_id, et_filter) in everyone {
         let busy = try_fetch_busy_times_for_user_opts(
             pool,
             user_id,
             start,
             end,
             host_tz,
-            Some(et_id),
+            et_filter,
             Some(booking_id),
             Some(booking_uid),
             false,
         )
         .await?;
         if has_conflict(&busy, start, end) {
+            tracing::info!(
+                uid = %booking_uid,
+                %user_id,
+                co_host = et_filter.is_none(),
+                "approval refused: a host is busy at the requested time"
+            );
             return Ok(false);
         }
     }
@@ -532,8 +660,11 @@ pub(super) struct RescheduleHostProfile {
 
 pub(super) struct RescheduleTeamProfile {
     pub(super) id: String,
-    /// (user id, name, avatar path) for the eligible roster.
+    /// (user id, name, avatar path) for the first faces of the eligible
+    /// roster (`SLOT_PAGE_FACES`), as the team slot page shows them.
     pub(super) members: Vec<(String, String, Option<String>)>,
+    /// How many members the eligible roster has in all.
+    pub(super) total: i64,
 }
 
 pub(super) async fn reschedule_host_profile(
@@ -552,19 +683,25 @@ pub(super) async fn reschedule_host_profile(
             if let Some((team_name, team_avatar)) = team {
                 // Same eligibility as the availability check above, so the
                 // roster shown is the one the slot grid was computed from.
-                let members: Vec<(String, String, Option<String>)> = sqlx::query_as(
-                    "SELECT u.id, u.name, u.avatar_path FROM users u
+                let rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
+                    "SELECT u.id, u.name, u.avatar_path, COUNT(*) OVER () FROM users u
                      JOIN team_members tm ON tm.user_id = u.id
                      LEFT JOIN event_type_member_weights etw
                        ON etw.user_id = u.id AND etw.event_type_id = ?
                      WHERE tm.team_id = ? AND u.enabled = 1 AND COALESCE(etw.weight, 1) > 0
-                     ORDER BY u.name",
+                     ORDER BY u.name, u.id LIMIT ?",
                 )
                 .bind(et_id)
                 .bind(team_id)
+                .bind(SLOT_PAGE_FACES)
                 .fetch_all(pool)
                 .await
                 .unwrap_or_default();
+                let total = rows.first().map_or(0, |r| r.3);
+                let members = rows
+                    .into_iter()
+                    .map(|(id, name, ap, _)| (id, name, ap))
+                    .collect();
                 return RescheduleHostProfile {
                     name: team_name,
                     title: None,
@@ -573,6 +710,7 @@ pub(super) async fn reschedule_host_profile(
                     team: Some(RescheduleTeamProfile {
                         id: team_id.clone(),
                         members,
+                        total,
                     }),
                 };
             }

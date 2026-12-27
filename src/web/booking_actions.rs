@@ -151,7 +151,7 @@ pub(super) async fn approve_booking_form(
     };
 
     // Approving refreshes the hosts' stale calendars before re-checking them
-    // (`prepare_approval_hosts`), and a slow feed made the Approve click wait
+    // (`prepare_approval_hosts`), and a slow feed makes the Approve click wait
     // for it. Start that refresh now, while the host reads this page, so the
     // click usually finds the calendars fresh and skips it.
     let hosts_of: Option<(String, String)> = sqlx::query_as(
@@ -196,6 +196,7 @@ pub(super) async fn approve_booking_form(
 
 pub(super) async fn approve_booking_by_token(
     State(state): State<Arc<AppState>>,
+    axum::Extension(commit): axum::Extension<BookingCommit>,
     headers: HeaderMap,
     Path(token): Path<String>,
 ) -> impl IntoResponse {
@@ -266,7 +267,7 @@ pub(super) async fn approve_booking_by_token(
     // see `prepare_approval_hosts`).
     let approval_hosts = match prepare_approval_hosts(&state, &uid, &user_id).await {
         Ok(hosts) => hosts,
-        Err(e) => return internal_error_response("booking availability check", &e),
+        Err(e) => return internal_error_response("approval hosts", &e),
     };
 
     // Pending bookings do not block shared resources, so re-verify them at
@@ -278,13 +279,11 @@ pub(super) async fn approve_booking_by_token(
             Ok(resources) => resources,
             Err(e) => return internal_error_response("resource availability check", &e),
         };
-    let has_resources = if resources.is_empty() {
-        false
-    } else {
+    let has_resources = !resources.is_empty();
+    if has_resources {
         let ids: Vec<String> = resources.into_iter().map(|r| r.id).collect();
         crate::resources::sync_if_stale(&state.pool, &ids).await;
-        true
-    };
+    }
 
     // Same lock and host re-check as the dashboard approval (#234).
     let booking_guard = crate::resources::booking_lock().await;
@@ -300,10 +299,18 @@ pub(super) async fn approve_booking_by_token(
     .await
     {
         Ok(free) => free,
-        Err(e) => return internal_error_response("booking availability check", &e),
+        Err(e) => return internal_error_response("availability check", &e),
     };
     if !hosts_free {
         tracing::warn!(booking_id = %bid, "approval refused: host no longer free");
+        if approval_hosts_awaiting_first_sync(&state.pool, &approval_hosts).await {
+            return render_booking_action_error_keys_in(
+                &state,
+                lang,
+                "bae-title-cannot-approve",
+                "bae-body-host-not-synced",
+            );
+        }
         return render_booking_action_error_keys_in(
             &state,
             lang,
@@ -331,6 +338,7 @@ pub(super) async fn approve_booking_by_token(
             )
             .await
             {
+                Err(e) => return internal_error_response("availability check", &e),
                 Ok(crate::resources::ResourceCheck::Busy) => {
                     tracing::warn!(booking_id = %bid, "approval refused: required resource no longer available");
                     return render_booking_action_error_keys_in(
@@ -349,13 +357,13 @@ pub(super) async fn approve_booking_by_token(
                             .await;
                 }
                 Ok(crate::resources::ResourceCheck::NoResources) => {}
-                Err(err) => return internal_error_response("resource availability check", &err),
             }
         }
     }
 
     // Confirm the booking, guarded like the dashboard path: a concurrent
     // approval that already flipped it lands on the "already handled" page.
+    commit.arm();
     let flipped =
         sqlx::query("UPDATE bookings SET status = 'confirmed', pending_expires_at = NULL, pending_since = NULL, pending_reminder_sent_at = NULL WHERE id = ? AND status = 'pending'")
             .bind(&bid)
@@ -374,22 +382,25 @@ pub(super) async fn approve_booking_by_token(
     }
 
     tracing::info!(booking_id = %bid, "booking approved via token");
+    // Take the webhook queue's place before the meeting link is minted (#168).
+    let webhook = webhooks::reserve(&state.pool, &bid, webhooks::Event::Confirmed).await;
+    // The invite's SEQUENCE as approved: a later change to the booking bumps it.
+    let sequence = booking_ics_sequence(&state.pool, &uid).await;
 
     // The booking is confirmed now. Everything that follows (the meeting link
     // from a webhook or Google, the calendar write-back with its read-back
     // verification, watcher offers, SMS and emails) talks to outside services
-    // and used to run before this page was returned: a slow Teams webhook
-    // kept the host waiting, a second click aborted the first request, and
-    // the dropped handler never wrote the calendar event or told the guest.
-    // It runs detached instead, and the page is answered straight away.
+    // and can take minutes. It runs after the response, tracked so a graceful
+    // shutdown waits for it, and the page is answered straight away.
     let page_event_title = event_title.clone();
     let page_guest_name = guest_name.clone();
     let page_guest_email = guest_email.clone();
-    let page_times = (
-        start_at.clone(),
-        end_at.clone(),
-        guest_timezone.clone(),
-        event_type_id.clone(),
+    let page_stored_tz = get_host_tz(&state.pool, &event_type_id).await;
+    let (page_date, page_start_time, page_end_time) = booking_strings_in_guest_tz(
+        &start_at,
+        &end_at,
+        page_stored_tz,
+        guest_timezone.parse::<Tz>().unwrap_or(Tz::UTC),
     );
     let follow_up_state = Arc::clone(&state);
     spawn_after_response(async move {
@@ -407,23 +418,23 @@ pub(super) async fn approve_booking_by_token(
         // token used to stamp the event type owner even for a booking assigned to
         // another member, which later made Google CalDAV 403 the reschedule PUT.
         // See `booking_host_identity`.
-        let (host_name, host_email, host_language) = match booking_host_identity(&state.pool, &uid)
-            .await
-        {
-            Some(identity) => identity,
-            None => {
-                tracing::warn!(
-                    uid = %uid,
-                    user_id = %user_id,
-                    "could not resolve the booking's host identity; falling back to the event type owner"
-                );
-                host_contact(&state.pool, &user_id).await.unwrap_or((
-                    host_name,
-                    String::new(),
-                    None,
-                ))
-            }
-        };
+        let (host_name, host_email, host_language, host_reader) =
+            match booking_host_identity_with_id(&state.pool, &uid).await {
+                Some(identity) => identity,
+                None => {
+                    tracing::warn!(
+                        uid = %uid,
+                        user_id = %user_id,
+                        "could not resolve the booking's host identity; falling back to the event type owner"
+                    );
+                    match host_contact(&state.pool, &user_id).await {
+                        Some((name, email, language)) => {
+                            (name, email, language, Some(user_id.clone()))
+                        }
+                        None => (host_name, String::new(), None, None),
+                    }
+                }
+            };
 
         // Status is now 'confirmed' (we just transitioned it). Generate the
         // auto meeting URL if the event type uses one; otherwise fall back to
@@ -442,11 +453,18 @@ pub(super) async fn approve_booking_by_token(
             true,
         )
         .await;
+        webhook.fill(webhooks::Context::default()).await;
 
         let guest_language = crate::email::stored_booking_language(&state.pool, &bid).await;
 
-        let (guest_notes, guest_phone_shown) = booking_guest_input(&state.pool, &uid).await;
+        let GuestInput {
+            notes: guest_notes,
+            phone: guest_phone_shown,
+            answers: guest_answers,
+        } = booking_guest_input(&state.pool, &uid).await;
         let additional_attendees = booking_additional_attendees(&state.pool, &uid).await;
+        let attendee_languages =
+            booking_attendee_languages(&state.pool, &uid, &additional_attendees).await;
         let host_attendees = booking_collective_host_attendees(
             &state.pool,
             &uid,
@@ -456,9 +474,11 @@ pub(super) async fn approve_booking_by_token(
         )
         .await;
         let details = crate::email::BookingDetails {
+            calendar_links: None,
+            firm: crate::email::stored_booking_firm(&state.pool, &uid).await,
+            host_attendees,
             utc_times: crate::booking_time::ics_times(&start_at, &end_at),
             event_title: event_title.clone(),
-            firm: crate::email::stored_booking_firm(&state.pool, &uid).await,
             date: date.clone(),
             start_time: start_time.clone(),
             end_time: end_time.clone(),
@@ -470,10 +490,10 @@ pub(super) async fn approve_booking_by_token(
             uid: uid.clone(),
             notes: guest_notes,
             guest_phone: guest_phone_shown,
+            answers: guest_answers,
             location: location_display,
             reminder_minutes: None,
             additional_attendees,
-            host_attendees,
             // The guest booked in their own language; the host approving here may
             // well be browsing in another one, so this comes from the booking row
             // rather than from the approver's Accept-Language.
@@ -481,15 +501,21 @@ pub(super) async fn approve_booking_by_token(
             host_language,
             host_timezone: stored_tz.name().to_string(),
             resource_name: booking_resource_label(&state.pool, &uid).await,
-            sequence: booking_ics_sequence(&state.pool, &uid).await,
-            attendee_languages: booking_attendee_languages(&state.pool, &uid).await,
-            calendar_links: None,
+            sequence,
+            attendee_languages,
+            guest_footer: crate::email::guest_footer(&state.pool, &event_type_id).await,
         };
 
         // Push to CalDAV calendar
         let google_notified =
             caldav_push_booking(&state.pool, &state.secret_key, &user_id, &uid, &details).await;
         resource_push_booking(&state.pool, &state.secret_key, &uid, &details).await;
+
+        // Cascade: cancelled or moved while the calendar was being written.
+        // The newer action owns the notifications, as for a new booking.
+        if !still_confirmed(&state.pool, &details).await {
+            return;
+        }
 
         // Notify watcher teams. An approved reschedule was offered to them when
         // it was first confirmed: no second offer.
@@ -523,6 +549,10 @@ pub(super) async fn approve_booking_by_token(
             let (cancel_notice_min, reschedule_notice_min) =
                 fetch_event_type_notice_minutes(&state.pool, &event_type_id).await;
             let details = details.clone();
+            // The host email goes to the identity the calendar names; the notes
+            // only if that user may still read them (#173).
+            let host_notes =
+                host_notes_for_reader(&state.pool, &details.uid, host_reader.as_deref()).await;
             spawn_emails(async move {
                 send_approval_guest_emails(
                     &smtp_config,
@@ -537,7 +567,12 @@ pub(super) async fn approve_booking_by_token(
 
                 // Also send host a confirmation email (no ICS, event pushed via CalDAV)
                 log_email_result(
-                    crate::email::send_host_booking_confirmed(&smtp_config, &details).await,
+                    crate::email::send_host_booking_confirmed(
+                        &smtp_config,
+                        &details,
+                        host_notes.as_deref(),
+                    )
+                    .await,
                     "host_booking_confirmed",
                     &details.uid,
                 );
@@ -566,30 +601,19 @@ pub(super) async fn approve_booking_by_token(
         }
     });
 
-    let (start_at, end_at, guest_timezone, event_type_id) = page_times;
-    let (event_title, guest_name, guest_email) =
-        (page_event_title, page_guest_name, page_guest_email);
-    let stored_tz = get_host_tz(&state.pool, &event_type_id).await;
-    let guest_tz_parsed = guest_timezone.parse::<Tz>().unwrap_or(Tz::UTC);
-    let (date, start_time, end_time) =
-        booking_strings_in_guest_tz(&start_at, &end_at, stored_tz, guest_tz_parsed);
-    let date_label = format_date_label(&date, lang);
-
     let tmpl = match state.templates.get_template("booking_approved.html") {
         Ok(t) => t,
         Err(e) => return internal_error_response("internal", &e),
     };
-    let start_time = format_time_12h(&start_time);
-    let end_time = format_time_12h(&end_time);
     let rendered = tmpl
         .render(context! {
-            event_title,
-            date_label,
-            date,
-            start_time,
-            end_time,
-            guest_name,
-            guest_email,
+            event_title => page_event_title,
+            date_label => format_date_label(&page_date, lang),
+            date => page_date,
+            start_time => format_time_12h(&page_start_time),
+            end_time => format_time_12h(&page_end_time),
+            guest_name => page_guest_name,
+            guest_email => page_guest_email,
             lang => lang,
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e));
@@ -649,6 +673,7 @@ pub(super) async fn decline_booking_form(
 
 pub(super) async fn decline_booking_by_token(
     State(state): State<Arc<AppState>>,
+    axum::Extension(commit): axum::Extension<BookingCommit>,
     headers: HeaderMap,
     Path(token): Path<String>,
     Form(form): Form<DeclineForm>,
@@ -700,6 +725,7 @@ pub(super) async fn decline_booking_by_token(
 
     // Decline the booking, guarded like approval: if a concurrent approve or
     // decline got there first, say so instead of emailing the guest again.
+    commit.arm();
     let changed =
         sqlx::query("UPDATE bookings SET status = 'declined', pending_expires_at = NULL, pending_since = NULL, pending_reminder_sent_at = NULL WHERE id = ? AND status = 'pending'")
             .bind(&bid)
@@ -725,7 +751,14 @@ pub(super) async fn decline_booking_by_token(
         booking_strings_in_guest_tz(&start_at, &end_at, stored_tz, guest_tz_parsed);
     let date_label = format_date_label(&date, lang);
 
-    let reason = form.reason.filter(|r| !r.trim().is_empty());
+    let reason = given_reason(form.reason);
+    webhooks::enqueue(
+        &state.pool,
+        &bid,
+        webhooks::Event::Declined,
+        webhooks::Context::declined(reason.clone()),
+    )
+    .await;
 
     // Send decline notification to guest
     if let Ok(Some(smtp_config)) =
@@ -752,7 +785,7 @@ pub(super) async fn decline_booking_by_token(
             utc_times: crate::booking_time::ics_times(&start_at, &end_at),
             event_title: event_title.clone(),
             firm: match &booking_uid {
-                Some(u) => crate::email::stored_booking_firm(&state.pool, u).await,
+                Some(uid) => crate::email::stored_booking_firm(&state.pool, uid).await,
                 None => None,
             },
             date: date.clone(),
@@ -776,6 +809,7 @@ pub(super) async fn decline_booking_by_token(
                 Some(uid) => booking_ics_sequence(&state.pool, uid).await,
                 None => 0,
             },
+            guest_footer: crate::email::guest_footer_for_booking(&state.pool, &bid).await,
             ..Default::default()
         };
         let details = with_invite_holders(&state.pool, details, true).await;
@@ -1003,6 +1037,11 @@ pub(super) async fn booking_ics(
         location: location.filter(|l| !l.is_empty()),
         host_timezone: stored_tz.name().to_string(),
         sequence: booking_ics_sequence(&state.pool, &uid).await,
+        // A calendar download, not an email.
+        guest_footer: None,
+        // It reaches the guest's own calendar, and whoever they forward it
+        // to: the answers stay in the emails (#210).
+        answers: Vec::new(),
         ..Default::default()
     };
 
@@ -1171,6 +1210,7 @@ pub(super) async fn cancel_from_status(
 
 pub(super) async fn guest_cancel_booking(
     State(state): State<Arc<AppState>>,
+    axum::Extension(commit): axum::Extension<BookingCommit>,
     headers: HeaderMap,
     Path(token): Path<String>,
     Form(form): Form<CancelForm>,
@@ -1249,6 +1289,7 @@ pub(super) async fn guest_cancel_booking(
 
     // Cancel the booking. Guarded so a double submit, or a host decline or
     // cancel in between, does not notify everyone twice.
+    commit.arm();
     let prev_status = match cancel_from_status(&state.pool, &bid, &observed_status).await {
         Some(status) => status,
         None => {
@@ -1270,6 +1311,15 @@ pub(super) async fn guest_cancel_booking(
     };
 
     tracing::info!(booking_id = %bid, "booking cancelled by guest");
+    // Queued before the calendar deletes below.
+    let reason = given_reason(form.reason);
+    webhooks::enqueue(
+        &state.pool,
+        &bid,
+        webhooks::Event::Cancelled,
+        webhooks::Context::cancelled(webhooks::Actor::Guest, reason.clone()),
+    )
+    .await;
 
     // Find the host user_id for CalDAV delete
     let host_user_id: Option<String> = sqlx::query_scalar(
@@ -1286,8 +1336,6 @@ pub(super) async fn guest_cancel_booking(
     let (date, start_time, end_time) =
         booking_strings_in_guest_tz(&start_at, &end_at, stored_tz, guest_tz_parsed);
     let date_label = format_date_label(&date, lang);
-
-    let reason = form.reason.filter(|r| !r.trim().is_empty());
 
     // The language the guest booked in, as every other guest email uses,
     // not the browser this cancel happens to come from (#209): the page's.
@@ -1314,23 +1362,24 @@ pub(super) async fn guest_cancel_booking(
         host_language: crate::email::supported_language(host_language),
         host_timezone: stored_tz.name().to_string(),
         sequence,
+        guest_footer: crate::email::guest_footer(&state.pool, &et_id).await,
         ..Default::default()
     };
     // Its attendees hold the invite if it was ever confirmed, even when this
     // cancels a reschedule still awaiting approval (#267).
     let details = with_invite_holders(&state.pool, details, prev_status == "pending").await;
 
-    // Delete from the calendar, then send the cancellation emails, all after
+    // Delete from the calendars, then send the cancellation emails, all after
     // the response: these call outside services (`spawn_after_response`).
     // Cascade: in that order, because a delete from the organizer's Google
     // calendar has Google email the guest and the attendees its own
     // cancellation, and they then get no Cascade copy of it.
-    let smtp = crate::email::load_smtp_config(&state.pool, &state.secret_key)
-        .await
-        .ok()
-        .flatten();
     {
         let state = Arc::clone(&state);
+        let smtp = crate::email::load_smtp_config(&state.pool, &state.secret_key)
+            .await
+            .ok()
+            .flatten();
         let host_user_id = host_user_id.clone();
         let details = details.clone();
         // The host notice goes to whoever hosts the booking, each in their
@@ -1341,21 +1390,27 @@ pub(super) async fn guest_cancel_booking(
         // the host they booked with (assigned member, or the stored roster
         // and ICS organizer for a collective booking, #161), which is also
         // its sender and Reply-To (#221).
+        // Each notice carries the host notes its recipient may read (#173);
+        // the fallback notice has no known recipient, so none.
         let mut host_notices = Vec::new();
         if let Some(owner) = &host_user_id {
-            for (name, email, language) in
+            for (host_id, name, email, language) in
                 pending_host_recipients(&state.pool, &details.uid, owner).await
             {
-                host_notices.push(crate::email::CancellationDetails {
-                    host_name: name,
-                    host_email: email,
-                    host_language: language,
-                    ..details.clone()
-                });
+                let notes = host_notes_for_reader(&state.pool, &details.uid, Some(&host_id)).await;
+                host_notices.push((
+                    crate::email::CancellationDetails {
+                        host_name: name,
+                        host_email: email,
+                        host_language: language,
+                        ..details.clone()
+                    },
+                    notes,
+                ));
             }
         }
         if host_notices.is_empty() {
-            host_notices.push(details.clone());
+            host_notices.push((details.clone(), None));
         }
         let guest_details = match booking_host_identity(&state.pool, &details.uid).await {
             Some((host_name, host_email, _)) => crate::email::CancellationDetails {
@@ -1368,9 +1423,14 @@ pub(super) async fn guest_cancel_booking(
         spawn_after_response(async move {
             let mut google_notified = false;
             if let Some(user_id) = host_user_id.as_deref() {
-                google_notified =
-                    caldav_delete_booking(&state.pool, &state.secret_key, user_id, &details.uid)
-                        .await;
+                google_notified = caldav_delete_booking_with(
+                    &state.pool,
+                    &state.secret_key,
+                    user_id,
+                    &details.uid,
+                    GoogleRemoval::Notify,
+                )
+                .await;
                 resource_delete_booking(&state.pool, &state.secret_key, &details.uid).await;
             }
             let Some(smtp_config) = smtp else {
@@ -1391,9 +1451,14 @@ pub(super) async fn guest_cancel_booking(
                     &details.uid,
                 );
             }
-            for host_details in &host_notices {
+            for (host_details, host_notes) in &host_notices {
                 log_email_result(
-                    crate::email::send_host_cancellation(&smtp_config, host_details).await,
+                    crate::email::send_host_cancellation(
+                        &smtp_config,
+                        host_details,
+                        host_notes.as_deref(),
+                    )
+                    .await,
                     "host_cancellation",
                     &details.uid,
                 );
@@ -1564,16 +1629,7 @@ pub(super) async fn guest_reschedule_slots(
         default_calendar_view,
     ) = match et_info {
         Some(e) => e,
-        None => {
-            return render_error_page_keys_in(
-                &state,
-                lang,
-                axum::http::StatusCode::NOT_FOUND,
-                "error-title-not-found",
-                "error-event-type-not-found",
-            )
-            .into_response()
-        }
+        None => return refusal_page(&state, lang, "error-event-type-not-found"),
     };
 
     let et_title: String = sqlx::query_scalar("SELECT title FROM event_types WHERE id = ?")
@@ -1586,7 +1642,10 @@ pub(super) async fn guest_reschedule_slots(
     // booking belongs to its assigned member, or to the whole eligible roster
     // on a collective event type. Availability and the profile shown to the
     // guest both have to follow the booking.
-    let hosts = reschedule_hosts(&state.pool, &uid, &owner_user_id).await;
+    let hosts = match reschedule_hosts(&state.pool, &uid, &owner_user_id).await {
+        Ok(hosts) => hosts,
+        Err(e) => return internal_error_response("reschedule hosts", &e),
+    };
     let host = reschedule_host_profile(&state.pool, &hosts, &et_id).await;
 
     let old_guest_tz: String =
@@ -1608,29 +1667,11 @@ pub(super) async fn guest_reschedule_slots(
         let guest_tz = parse_guest_tz(query.tz.as_deref());
         let new_date = match NaiveDate::parse_from_str(date, "%Y-%m-%d") {
             Ok(d) => d,
-            Err(_) => {
-                return render_error_page_keys_in(
-                    &state,
-                    lang,
-                    axum::http::StatusCode::BAD_REQUEST,
-                    "bae-title-invalid-booking",
-                    "error-invalid-date",
-                )
-                .into_response()
-            }
+            Err(_) => return refusal_page(&state, lang, "error-invalid-date"),
         };
         let new_time = match NaiveTime::parse_from_str(time, "%H:%M") {
             Ok(t) => t,
-            Err(_) => {
-                return render_error_page_keys_in(
-                    &state,
-                    lang,
-                    axum::http::StatusCode::BAD_REQUEST,
-                    "bae-title-invalid-booking",
-                    "error-invalid-time",
-                )
-                .into_response()
-            }
+            Err(_) => return refusal_page(&state, lang, "error-invalid-time"),
         };
         let new_end = new_date.and_time(new_time) + Duration::minutes(duration as i64);
         let new_date_label = crate::i18n::format_long_date(new_date, lang);
@@ -1672,10 +1713,16 @@ pub(super) async fn guest_reschedule_slots(
 
     let guest_tz = parse_guest_tz(query.tz.as_deref());
     let host_tz = get_host_tz(&state.pool, &et_id).await;
-    let booking_horizon = get_booking_horizon(&state.pool, &et_id).await;
+    let booking_window = get_booking_window(&state.pool, &et_id).await;
+    let week_start = week_start::event(&state.pool, &et_id).await.effective();
     let guest_tz_name = guest_tz.name().to_string();
 
-    let (year, month) = parse_month_param(query.month.as_deref(), guest_tz);
+    let (year, month) = parse_month_param(
+        query.month.as_deref(),
+        guest_tz,
+        host_tz,
+        booking_window.bookable_from,
+    );
     let (
         start_offset,
         days_ahead,
@@ -1686,22 +1733,41 @@ pub(super) async fn guest_reschedule_slots(
         days_in_month,
         today_date,
         month_year,
-    ) = build_month_params(year, month, host_tz, guest_tz, lang, booking_horizon);
+    ) = build_month_params(
+        year,
+        month,
+        host_tz,
+        guest_tz,
+        lang,
+        booking_window,
+        week_start,
+    );
 
-    let now_host = Utc::now().with_timezone(&host_tz).naive_local();
-    let end_date = now_host.date() + Duration::days((start_offset + days_ahead) as i64);
-    let window_end = end_date.and_hms_opt(23, 59, 59).unwrap_or(now_host);
-    let busy = reschedule_busy_source(
+    let (window_start, window_end) = slot_busy_window(
+        Utc::now().with_timezone(&host_tz).date_naive(),
+        start_offset,
+        days_ahead,
+        buf_before,
+        buf_after,
+    );
+    // Lenient, as on every slot page: unreadable rows are logged and
+    // skipped, so with `strict: false` this never returns an error.
+    let busy = match reschedule_busy_source(
         &state.pool,
         &hosts,
         &et_id,
-        now_host,
+        window_start,
         window_end,
         host_tz,
         &booking_id,
         &uid,
+        false,
     )
-    .await;
+    .await
+    {
+        Ok(busy) => busy,
+        Err(e) => return internal_error_response("reschedule slots", &e),
+    };
     let slot_days = compute_slots(
         &state.pool,
         &et_id,
@@ -1711,7 +1777,7 @@ pub(super) async fn guest_reschedule_slots(
         min_notice,
         start_offset,
         days_ahead,
-        booking_horizon,
+        booking_window,
         host_tz,
         guest_tz,
         busy,
@@ -1732,7 +1798,9 @@ pub(super) async fn guest_reschedule_slots(
     let reschedule_base = format!("/booking/reschedule/{}", token);
 
     // Empty unless the booking belongs to a whole roster, in which case the
-    // sidebar renders the team card instead of a single host.
+    // sidebar renders the team card instead of a single host: its first
+    // faces and how many there are.
+    let team_members_total = host.team.as_ref().map_or(0, |team| team.total);
     let team_members_ctx: Vec<minijinja::Value> = host
         .team
         .as_ref()
@@ -1777,13 +1845,16 @@ pub(super) async fn guest_reschedule_slots(
             team_has_avatar => host.has_avatar,
             team_initials => compute_initials(&host.name),
             team_members => team_members_ctx,
+            team_members_total => team_members_total,
             days => days_ctx,
             available_dates => available_dates,
             month_label => month_label,
             month_year => month_year,
             prev_month => prev_month,
             next_month => next_month,
+            booking_window => booking_window_ctx(&booking_window, host_tz, guest_tz, lang),
             first_weekday => first_weekday,
+            week_start => week_start.index(),
             days_in_month => days_in_month,
             today_date => today_date,
             guest_tz => guest_tz_name,
@@ -1791,7 +1862,7 @@ pub(super) async fn guest_reschedule_slots(
             reschedule_base => reschedule_base,
             reschedule_info => context! {
                 event_title => et_title,
-                old_date => old_date,
+                old_date => format_date_label(&old_date, lang),
                 old_time => old_start_time,
             },
             default_calendar_view => default_calendar_view,
@@ -1806,6 +1877,7 @@ pub(super) async fn guest_reschedule_slots(
 /// Guest reschedule: process the reschedule
 pub(super) async fn guest_reschedule_booking(
     State(state): State<Arc<AppState>>,
+    axum::Extension(commit): axum::Extension<BookingCommit>,
     headers: HeaderMap,
     Path(token): Path<String>,
     Form(form): Form<RescheduleForm>,
@@ -1816,11 +1888,9 @@ pub(super) async fn guest_reschedule_booking(
     // Rate limit
     let client_ip = client_ip_for_rate_limit(&headers);
     if state.booking_limiter.check_limited(&client_ip).await {
-        return render_error_page_keys_in(
+        return refusal_page(
             &state,
             crate::i18n::detect_from_headers(&headers),
-            axum::http::StatusCode::TOO_MANY_REQUESTS,
-            "error-title-too-many-attempts",
             "error-too-many-requests",
         );
     }
@@ -1925,30 +1995,14 @@ pub(super) async fn guest_reschedule_booking(
 
     let date = match NaiveDate::parse_from_str(&form.date, "%Y-%m-%d") {
         Ok(d) => d,
-        Err(_) => {
-            return render_error_page_keys_in(
-                &state,
-                lang,
-                axum::http::StatusCode::BAD_REQUEST,
-                "bae-title-invalid-booking",
-                "error-invalid-date",
-            )
-        }
+        Err(_) => return refusal_page(&state, lang, "error-invalid-date"),
     };
     if let Err(e) = validate_date_not_too_far(date) {
         return render_booking_action_error_keys_in(&state, lang, "bae-title-invalid-booking", e);
     }
     let start_time = match NaiveTime::parse_from_str(&form.time, "%H:%M") {
         Ok(t) => t,
-        Err(_) => {
-            return render_error_page_keys_in(
-                &state,
-                lang,
-                axum::http::StatusCode::BAD_REQUEST,
-                "bae-title-invalid-booking",
-                "error-invalid-time",
-            )
-        }
+        Err(_) => return refusal_page(&state, lang, "error-invalid-time"),
     };
 
     let guest_tz = parse_guest_tz(form.tz.as_deref());
@@ -1964,13 +2018,7 @@ pub(super) async fn guest_reschedule_booking(
     let Some((encoded_start, encoded_end)) =
         crate::booking_time::encode(guest_local_start, guest_tz, duration)
     else {
-        return render_error_page_keys_in(
-            &state,
-            lang,
-            axum::http::StatusCode::BAD_REQUEST,
-            "bae-title-invalid-booking",
-            "error-invalid-time",
-        );
+        return refusal_page(&state, lang, "error-invalid-time");
     };
     let guest_local_end = crate::booking_time::local(&encoded_end, guest_tz, guest_tz).unwrap();
     let slot_start = crate::booking_time::local(&encoded_start, host_tz, host_tz).unwrap();
@@ -1983,29 +2031,16 @@ pub(super) async fn guest_reschedule_booking(
         .with_timezone(&Utc)
         < Utc::now() + Duration::minutes(min_notice as i64)
     {
-        return render_error_page_keys_in(
-            &state,
-            lang,
-            axum::http::StatusCode::CONFLICT,
-            "bae-title-unavailable",
-            "error-slot-too-soon",
-        );
+        return refusal_page(&state, lang, "error-slot-too-soon");
     }
 
-    // Rolling booking horizon. The slot list already hides anything past it,
-    // but that is advisory: a crafted POST has to be rejected here too.
-    let horizon_end = horizon_last_date(
-        Utc::now().with_timezone(&host_tz).naive_local(),
-        get_booking_horizon(&state.pool, &et_id).await,
-    );
-    if horizon_end.is_some_and(|last| slot_start.date() > last) {
-        return render_error_page_keys_in(
-            &state,
-            lang,
-            axum::http::StatusCode::CONFLICT,
-            "bae-title-unavailable",
-            "error-slot-beyond-horizon",
-        );
+    // Booking window (rolling horizon and bookable date range). The slot
+    // list already hides anything outside it, but that is advisory: a crafted
+    // POST has to be rejected here too.
+    if let Some(refusal) =
+        booking_window_refusal(&state.pool, &et_id, slot_start.date(), host_tz, lang).await
+    {
+        return window_refusal_page(&state, lang, &refusal);
     }
 
     // Check conflicts excluding this booking, against the calendars the
@@ -2013,11 +2048,67 @@ pub(super) async fn guest_reschedule_booking(
     // every eligible member for collective, the owner for personal event types.
     // Resolving through the event type owner let a guest move a team booking
     // onto a slot the assigned member was already busy for (#166).
-    let hosts = match try_reschedule_hosts(&state.pool, &uid, &host_user_id).await {
+    let hosts = match reschedule_hosts(&state.pool, &uid, &host_user_id).await {
         Ok(hosts) => hosts,
-        Err(e) => return internal_error_response("booking availability check", &e),
+        Err(e) => return internal_error_response("reschedule hosts", &e),
     };
-    let busy = match try_reschedule_busy_source(
+
+    // Required shared resources' feeds are refreshed first, outside the
+    // lock (network). Every check below, through the update of the booking
+    // row, then runs under the process-wide booking lock, as a new booking's
+    // do, so a reschedule and a booking cannot both take the same time.
+    let resched_resource_ids: Vec<String> =
+        crate::resources::resources_for_event_type(&state.pool, &et_id)
+            .await
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+    if !resched_resource_ids.is_empty() {
+        crate::resources::sync_if_stale(&state.pool, &resched_resource_ids).await;
+    }
+    // Concurrency tests commit a competing change exactly here: after the
+    // first read, before the lock.
+    #[cfg(test)]
+    crate::test_support::checkpoint(&format!("reschedule:{token}"));
+    let booking_guard = crate::resources::booking_lock().await;
+
+    // The row was read before the lock was free. A cancellation, decline,
+    // expiry or another reschedule may have committed since: refuse then,
+    // before any check or write (#421). Raw stored values are kept for the
+    // conditional UPDATE below.
+    let current: Option<(String, String, String, String, String)> = match sqlx::query_as(
+        "SELECT status, reschedule_token, start_at, end_at,
+                CASE time_version WHEN 1 THEN start_at ELSE rtrim(start_at, 'Z') END || '|' ||
+                CASE time_version WHEN 1 THEN end_at ELSE rtrim(end_at, 'Z') END
+         FROM bookings WHERE id = ?",
+    )
+    .bind(&booking_id)
+    .fetch_optional(&state.pool)
+    .await
+    {
+        Ok(row) => row,
+        Err(e) => return internal_error_response("database query", &e),
+    };
+    let (raw_start_at, raw_end_at) = match current {
+        Some((status, tok, raw_start, raw_end, shown))
+            if matches!(status.as_str(), "confirmed" | "pending")
+                && tok == token
+                && shown == format!("{old_start_at}|{old_end_at}") =>
+        {
+            (raw_start, raw_end)
+        }
+        _ => {
+            drop(booking_guard);
+            return render_booking_action_error_keys_in(
+                &state,
+                lang,
+                "bae-title-invalid-link",
+                "bae-body-reschedule-link-invalid",
+            );
+        }
+    };
+
+    let busy = match reschedule_busy_source(
         &state.pool,
         &hosts,
         &et_id,
@@ -2026,28 +2117,21 @@ pub(super) async fn guest_reschedule_booking(
         host_tz,
         &booking_id,
         &uid,
+        true,
     )
     .await
     {
         Ok(busy) => busy,
-        Err(e) => return internal_error_response("booking availability check", &e),
+        Err(e) => return internal_error_response("availability check", &e),
     };
     if !busy_source_is_free(&busy, check_start, check_end) {
-        return render_error_page_keys_in(
-            &state,
-            lang,
-            axum::http::StatusCode::CONFLICT,
-            "bae-title-unavailable",
-            "error-slot-unavailable",
-        )
-        .into_response();
+        return refusal_page(&state, lang, "error-slot-unavailable");
     }
 
     // The time must be one the slot page offers. Weekly rules, date
     // overrides, interval alignment and first_slot_only are only enforced
     // by recomputing the page's own slots; the checks above just give the
     // common refusals their own message.
-    let window = offered_slot_window(host_tz, slot_start);
     let (buffer_before, buffer_after): (i32, i32) =
         match sqlx::query_as("SELECT buffer_before, buffer_after FROM event_types WHERE id = ?")
             .bind(&et_id)
@@ -2055,9 +2139,10 @@ pub(super) async fn guest_reschedule_booking(
             .await
         {
             Ok(buffers) => buffers.unwrap_or((0, 0)),
-            Err(e) => return internal_error_response("booking availability check", &e),
+            Err(e) => return internal_error_response("availability check", &e),
         };
-    let offered_busy = match try_reschedule_busy_source(
+    let window = offered_slot_window(host_tz, slot_start, buffer_before, buffer_after);
+    let offered_busy = match reschedule_busy_source(
         &state.pool,
         &hosts,
         &et_id,
@@ -2066,11 +2151,12 @@ pub(super) async fn guest_reschedule_booking(
         host_tz,
         &booking_id,
         &uid,
+        true,
     )
     .await
     {
         Ok(busy) => busy,
-        Err(e) => return internal_error_response("booking availability check", &e),
+        Err(e) => return internal_error_response("availability check", &e),
     };
     let offered = match is_offered_slot(
         &state.pool,
@@ -2089,34 +2175,15 @@ pub(super) async fn guest_reschedule_booking(
     .await
     {
         Ok(offered) => offered,
-        Err(e) => return internal_error_response("booking availability check", &e),
+        Err(e) => return internal_error_response("availability check", &e),
     };
     if !offered {
-        return render_error_page_keys_in(
-            &state,
-            lang,
-            axum::http::StatusCode::CONFLICT,
-            "bae-title-unavailable",
-            "error-slot-unavailable",
-        );
+        return refusal_page(&state, lang, "error-slot-unavailable");
     }
 
     // Re-check required resources for the new slot (excluding this booking's
-    // own reservation) and re-pick in round-robin mode, serialized with
-    // concurrent bookings by the process-wide resource lock (held until the
-    // booking row is updated below).
-    let resched_resource_ids: Vec<String> =
-        crate::resources::resources_for_event_type(&state.pool, &et_id)
-            .await
-            .into_iter()
-            .map(|r| r.id)
-            .collect();
-    let resource_guard = if resched_resource_ids.is_empty() {
-        None
-    } else {
-        crate::resources::sync_if_stale(&state.pool, &resched_resource_ids).await;
-        Some(crate::resources::booking_lock().await)
-    };
+    // own reservation) and re-pick in round-robin mode, under the booking
+    // lock taken above (held until the booking row is updated below).
     let new_resource_assignment = match crate::resources::check_and_pick(
         &state.pool,
         &et_id,
@@ -2128,18 +2195,11 @@ pub(super) async fn guest_reschedule_booking(
     .await
     {
         Ok(crate::resources::ResourceCheck::Busy) => {
-            return render_error_page_keys_in(
-                &state,
-                lang,
-                axum::http::StatusCode::CONFLICT,
-                "bae-title-unavailable",
-                "error-slot-unavailable",
-            )
-            .into_response();
+            return refusal_page(&state, lang, "error-slot-unavailable");
         }
         Ok(crate::resources::ResourceCheck::Free { assigned }) => assigned,
         Ok(crate::resources::ResourceCheck::NoResources) => None,
-        Err(e) => return internal_error_response("resource availability check", &e),
+        Err(e) => return internal_error_response("availability check", &e),
     };
     // If the assigned resource changes, the old reservation must be
     // released, but that is network I/O and must NOT run under the
@@ -2202,15 +2262,7 @@ pub(super) async fn guest_reschedule_booking(
     .await
     {
         Ok(false) => {}
-        Ok(true) => {
-            return render_error_page_keys_in(
-                &state,
-                lang,
-                axum::http::StatusCode::CONFLICT,
-                "bae-title-unavailable",
-                "error-slot-unavailable",
-            )
-        }
+        Ok(true) => return refusal_page(&state, lang, "error-slot-unavailable"),
         Err(e) => return internal_error_response("booking conflict check", &e),
     }
     // The pending window is written by the same UPDATE as the status: a
@@ -2236,6 +2288,7 @@ pub(super) async fn guest_reschedule_booking(
     // The booking moves, so its invite's SEQUENCE grows (#267): the update
     // sent to the guest and the attendees, now or at approval, replaces their
     // copy rather than being ignored as no newer.
+    commit.arm();
     let update_result = sqlx::query(
         "UPDATE bookings SET time_version = 1, start_at = ?, end_at = ?, status = ?,
                 reschedule_token = ?, cancel_token = ?, confirm_token = ?,
@@ -2243,7 +2296,8 @@ pub(super) async fn guest_reschedule_booking(
                 assigned_resource_id = ?,
                 pending_expires_at = ?, pending_since = ?, pending_reminder_sent_at = NULL,
                 ics_sequence = ics_sequence + 1
-         WHERE id = ?",
+         WHERE id = ? AND reschedule_token = ? AND status IN ('confirmed', 'pending')
+           AND start_at = ? AND end_at = ?",
     )
     .bind(&new_start_at)
     .bind(&new_end_at)
@@ -2256,24 +2310,41 @@ pub(super) async fn guest_reschedule_booking(
     .bind(&pending_expires_at)
     .bind(&pending_since)
     .bind(&booking_id)
+    .bind(&token)
+    .bind(&raw_start_at)
+    .bind(&raw_end_at)
     .execute(&state.pool)
     .await;
-    drop(resource_guard);
+    drop(booking_guard);
+    // Nothing changed: the booking moved on after the check under the lock.
+    // No webhook, release, email or push may advertise a move that did not
+    // happen.
+    if matches!(&update_result, Ok(r) if r.rows_affected() == 0) {
+        return render_booking_action_error_keys_in(
+            &state,
+            lang,
+            "bae-title-invalid-link",
+            "bae-body-reschedule-link-invalid",
+        );
+    }
     if let Err(e) = update_result {
         // idx_bookings_no_overlap can reject the new time; do not proceed to
         // emails and pushes advertising a time the DB refused.
         if e.to_string().contains("UNIQUE constraint failed") {
-            return render_error_page_keys_in(
-                &state,
-                lang,
-                axum::http::StatusCode::CONFLICT,
-                "bae-title-unavailable",
-                "error-slot-unavailable",
-            )
-            .into_response();
+            return refusal_page(&state, lang, "error-slot-unavailable");
         }
         return internal_error_response("database query", &e);
     }
+    // The new status (confirmed, or pending when it needs approval) rides
+    // in the payload, the old times in `previous`. Queued before the
+    // resource release below, which is a network call.
+    webhooks::enqueue(
+        &state.pool,
+        &booking_id,
+        webhooks::Event::Rescheduled,
+        webhooks::Context::rescheduled(&old_start_at, &old_end_at, new_status),
+    )
+    .await;
     if let Some(old_rid) = release_old {
         resource_release_one(&state.pool, &state.secret_key, &uid, &old_rid).await;
     }
@@ -2292,8 +2363,11 @@ pub(super) async fn guest_reschedule_booking(
     // reschedule never reaches the calendar. See `booking_host_identity`.
     // Each side reads the emails below in their own language: the host in
     // their saved one, the guest in the one stored with the booking (#209).
-    let (host_name, host_email, host_language) = match booking_host_identity(&state.pool, &uid)
-        .await
+    let (host_name, host_email, host_language, host_reader) = match booking_host_identity_with_id(
+        &state.pool,
+        &uid,
+    )
+    .await
     {
         Some(identity) => identity,
         None => {
@@ -2302,11 +2376,12 @@ pub(super) async fn guest_reschedule_booking(
                 user_id = %host_user_id,
                 "could not resolve the booking's host identity; falling back to the event type owner"
             );
-            host_contact(&state.pool, &host_user_id).await.unwrap_or((
-                host_name,
-                String::new(),
-                None,
-            ))
+            match host_contact(&state.pool, &host_user_id).await {
+                Some((name, email, language)) => {
+                    (name, email, language, Some(host_user_id.clone()))
+                }
+                None => (host_name, String::new(), None, None),
+            }
         }
     };
     let booking_language = Some(lang.to_string());
@@ -2324,7 +2399,11 @@ pub(super) async fn guest_reschedule_booking(
 
     // Both branches carry what the guest typed: the host approving the new
     // time sees it as they did the first time (#266).
-    let (guest_notes, guest_phone_shown) = booking_guest_input(&state.pool, &uid).await;
+    let GuestInput {
+        notes: guest_notes,
+        phone: guest_phone_shown,
+        answers: guest_answers,
+    } = booking_guest_input(&state.pool, &uid).await;
 
     if needs_approval {
         // Guest-initiated reschedule on requires_confirmation event → pending.
@@ -2349,10 +2428,14 @@ pub(super) async fn guest_reschedule_booking(
                 GoogleRemoval::Silent,
             )
             .await;
-            let _ = sqlx::query("UPDATE bookings SET caldav_calendar_href = NULL WHERE id = ?")
+            let _ = sqlx::query("UPDATE bookings SET caldav_calendar_href = NULL, caldav_source_id = NULL WHERE id = ?")
                 .bind(&booking_id)
                 .execute(&state.pool)
                 .await;
+        } else {
+            // The host's copy was never written, but a claimant's may have
+            // been (#269): nothing after a decline or expiry would find it.
+            claimant_delete_booking(&state.pool, &state.secret_key, &uid).await;
         }
         // Cascade: a Google Meet conference went with that event. Forget its
         // link so the approval mints a new event and Meet instead of reusing
@@ -2374,10 +2457,11 @@ pub(super) async fn guest_reschedule_booking(
 
             // Send host reschedule approval request
             let reschedule_details = crate::email::RescheduleDetails {
+                firm: crate::email::stored_booking_firm(&state.pool, &uid).await,
+                host_attendees: Vec::new(),
                 old_utc_times: crate::booking_time::ics_times(&old_start_at, &old_end_at),
                 utc_times: crate::booking_time::ics_times(&new_start_at, &new_end_at),
                 event_title: et_title.clone(),
-                firm: crate::email::stored_booking_firm(&state.pool, &uid).await,
                 old_date,
                 old_start_time,
                 old_end_time,
@@ -2393,12 +2477,14 @@ pub(super) async fn guest_reschedule_booking(
                 location: loc_value.clone(),
                 notes: guest_notes.clone(),
                 guest_phone: guest_phone_shown,
+                answers: guest_answers,
                 host_timezone: host_tz.name().to_string(),
                 guest_language: booking_language.clone(),
                 host_language: host_language.clone(),
                 sequence: booking_ics_sequence(&state.pool, &uid).await,
                 additional_attendees: Vec::new(),
-                host_attendees: Vec::new(),
+                // Host-only email: the guest footer is for guests.
+                guest_footer: None,
             };
 
             // Send guest pending notice with new tokens
@@ -2419,7 +2505,7 @@ pub(super) async fn guest_reschedule_booking(
             let pending_details = crate::email::BookingDetails {
                 utc_times: crate::booking_time::ics_times(&new_start_at, &new_end_at),
                 event_title: et_title.clone(),
-                firm: crate::email::stored_booking_firm(&state.pool, &uid).await,
+                firm: reschedule_details.firm.clone(),
                 date: form.date.clone(),
                 start_time: form.time.clone(),
                 end_time: guest_end_time.clone(),
@@ -2436,9 +2522,15 @@ pub(super) async fn guest_reschedule_booking(
                 guest_language: booking_language,
                 host_timezone: host_tz.name().to_string(),
                 resource_name: booking_resource_label(&state.pool, &uid).await,
+                guest_footer: crate::email::guest_footer_for_booking(&state.pool, &booking_id)
+                    .await,
+                // A reschedule request: the guest's answers were in the
+                // first one (#210).
+                answers: Vec::new(),
                 ..Default::default()
             };
             let new_confirm_token = new_confirm_token.clone();
+            let host_notes = host_notes_for_reader(&state.pool, &uid, host_reader.as_deref()).await;
             spawn_emails(async move {
                 let uid = reschedule_details.uid.as_str();
                 log_email_result(
@@ -2447,6 +2539,7 @@ pub(super) async fn guest_reschedule_booking(
                         &reschedule_details,
                         Some(&new_confirm_token),
                         base_url.as_deref(),
+                        host_notes.as_deref(),
                     )
                     .await,
                     "host_reschedule_request",
@@ -2469,6 +2562,8 @@ pub(super) async fn guest_reschedule_booking(
         // Confirmed reschedule (host-initiated or guest on non-confirmation event)
         // Push updated event to CalDAV
         let additional_attendees = booking_additional_attendees(&state.pool, &uid).await;
+        let attendee_languages =
+            booking_attendee_languages(&state.pool, &uid, &additional_attendees).await;
         let host_attendees = booking_collective_host_attendees(
             &state.pool,
             &uid,
@@ -2481,6 +2576,7 @@ pub(super) async fn guest_reschedule_booking(
             utc_times: crate::booking_time::ics_times(&new_start_at, &new_end_at),
             event_title: et_title.clone(),
             firm: crate::email::stored_booking_firm(&state.pool, &uid).await,
+            host_attendees,
             date: form.date.clone(),
             start_time: form.time.clone(),
             end_time: guest_end_time.clone(),
@@ -2492,15 +2588,16 @@ pub(super) async fn guest_reschedule_booking(
             uid: uid.clone(),
             notes: guest_notes,
             guest_phone: guest_phone_shown,
+            answers: guest_answers,
             location: loc_value.clone(),
             reminder_minutes: None,
             additional_attendees,
-            host_attendees,
             guest_language: booking_language.clone(),
             host_language: host_language.clone(),
             host_timezone: host_tz.name().to_string(),
             sequence: booking_ics_sequence(&state.pool, &uid).await,
-            attendee_languages: booking_attendee_languages(&state.pool, &uid).await,
+            attendee_languages,
+            guest_footer: crate::email::guest_footer_for_booking(&state.pool, &booking_id).await,
             ..Default::default()
         };
         // Cascade: Google emails the guest and the attendees the update
@@ -2538,7 +2635,8 @@ pub(super) async fn guest_reschedule_booking(
                 old_utc_times: crate::booking_time::ics_times(&old_start_at, &old_end_at),
                 utc_times: crate::booking_time::ics_times(&new_start_at, &new_end_at),
                 event_title: et_title.clone(),
-                firm: crate::email::stored_booking_firm(&state.pool, &uid).await,
+                firm: push_details.firm.clone(),
+                host_attendees: push_details.host_attendees.clone(),
                 old_date,
                 old_start_time,
                 old_end_time,
@@ -2556,13 +2654,19 @@ pub(super) async fn guest_reschedule_booking(
                 guest_language: booking_language,
                 host_language,
                 sequence: push_details.sequence,
+                guest_footer: push_details.guest_footer.clone(),
                 // The guest's moved invite replaces their confirmation one
                 // whole, so it keeps its attendees and notes (#267).
                 notes: push_details.notes.clone(),
                 additional_attendees: push_details.additional_attendees.clone(),
-                host_attendees: push_details.host_attendees.clone(),
+                // The moved invite carries no answers, as the first one did
+                // not (#210).
+                answers: Vec::new(),
                 ..Default::default()
             };
+            let host_notes =
+                host_notes_for_reader(&state.pool, &reschedule_details.uid, host_reader.as_deref())
+                    .await;
             spawn_emails(async move {
                 let uid = reschedule_details.uid.as_str();
                 if google_notified {
@@ -2616,7 +2720,12 @@ pub(super) async fn guest_reschedule_booking(
 
                 // Notify host
                 log_email_result(
-                    crate::email::send_host_booking_confirmed(&smtp_config, &push_details).await,
+                    crate::email::send_host_booking_confirmed(
+                        &smtp_config,
+                        &push_details,
+                        host_notes.as_deref(),
+                    )
+                    .await,
                     "host_booking_confirmed",
                     uid,
                 );
@@ -2695,8 +2804,11 @@ pub(super) async fn host_reschedule_slots(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
     Path(booking_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let user = &auth_user.user;
+    // The bookings page (page, search) the host came from.
+    let return_to = bookings_return(query.get("return_to").map(String::as_str), None);
     // Dashboard handler: no Accept-Language available, so honour the user's
     // saved preference and fall back to English. Once the dashboard is
     // translated this should switch to crate::i18n::resolve(...).
@@ -2717,7 +2829,7 @@ pub(super) async fn host_reschedule_slots(
 
     let (bid, guest_name, guest_email, start_at, end_at, event_title) = match booking {
         Some(b) => b,
-        None => return Redirect::to("/dashboard/bookings").into_response(),
+        None => return Redirect::to(&return_to).into_response(),
     };
 
     let (start_at, end_at) = crate::booking_time::wall_strings(
@@ -2744,6 +2856,7 @@ pub(super) async fn host_reschedule_slots(
             date_label => date_label,
             start_time => start_time,
             end_time => end_time,
+            return_to => return_to,
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e));
 
@@ -2753,6 +2866,7 @@ pub(super) async fn host_reschedule_slots(
 /// Host reschedule: set reschedule_by_host flag, regenerate token, email guest
 pub(super) async fn host_reschedule_booking(
     State(state): State<Arc<AppState>>,
+    axum::Extension(commit): axum::Extension<BookingCommit>,
     auth_user: crate::auth::AuthUser,
     headers: HeaderMap,
     Path(booking_id): Path<String>,
@@ -2761,8 +2875,71 @@ pub(super) async fn host_reschedule_booking(
     if let Err(resp) = verify_csrf_token(&headers, &form._csrf) {
         return resp;
     }
-    let user = &auth_user.user;
+    commit.arm();
+    let outcome = host_request_reschedule(&state, &auth_user.user, &booking_id, false).await;
+    reschedule_redirect(outcome, form.return_to.as_deref())
+}
 
+/// The dashboard page a reschedule request (or resend) returns to: the
+/// page of the bookings list it was asked from (`bookings_return`).
+fn reschedule_redirect(outcome: HostReschedule, return_to: Option<&str>) -> Response {
+    let error = match outcome {
+        HostReschedule::NoBookableDates => Some("no-bookable-dates"),
+        HostReschedule::AlreadyRequested => Some("reschedule-pending"),
+        HostReschedule::ResendTooSoon => Some("reschedule-resend-too-soon"),
+        HostReschedule::Requested | HostReschedule::NotFound | HostReschedule::NotRequested => None,
+    };
+    Redirect::to(&bookings_return(return_to, error)).into_response()
+}
+
+/// Host: email the guest the pending reschedule request again, with the same
+/// link (`host_request_reschedule` with `resend`).
+pub(super) async fn host_resend_reschedule(
+    State(state): State<Arc<AppState>>,
+    axum::Extension(commit): axum::Extension<BookingCommit>,
+    auth_user: crate::auth::AuthUser,
+    headers: HeaderMap,
+    Path(booking_id): Path<String>,
+    Form(form): Form<BookingActionForm>,
+) -> Response {
+    if let Err(resp) = verify_csrf_token(&headers, &form._csrf) {
+        return resp;
+    }
+    commit.arm();
+    let outcome = host_request_reschedule(&state, &auth_user.user, &booking_id, true).await;
+    reschedule_redirect(outcome, form.return_to.as_deref())
+}
+
+/// A pending reschedule request is emailed again at most this often.
+pub(super) const RESCHEDULE_RESEND_INTERVAL: i64 = 3600;
+
+/// What `host_request_reschedule` did.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum HostReschedule {
+    /// No confirmed or pending booking of `user`'s event types has this id.
+    NotFound,
+    /// The event type has no bookable day left to offer the guest.
+    NoBookableDates,
+    /// The guest was already asked and has not picked a new time yet.
+    AlreadyRequested,
+    /// The guest was given a new reschedule link (and emailed it), or the
+    /// pending one again (`resend`).
+    Requested,
+    /// `resend`, but no request is waiting for the guest.
+    NotRequested,
+    /// `resend` within `RESCHEDULE_RESEND_INTERVAL` of the last email.
+    ResendTooSoon,
+}
+
+/// The host asks the guest to pick a new time, as the dashboard's reschedule
+/// button does: a fresh reschedule token, the host-initiated flag, and the
+/// "pick a new time" email. Shared with the REST API (#169).
+pub(super) async fn host_request_reschedule(
+    state: &AppState,
+    user: &crate::models::User,
+    booking_id: &str,
+    resend: bool,
+) -> HostReschedule {
     let booking: Option<(
         String,
         String,
@@ -2781,7 +2958,7 @@ pub(super) async fn host_reschedule_booking(
              JOIN accounts a ON a.id = et.account_id
              WHERE b.id = ? AND a.user_id = ? AND b.status IN ('confirmed', 'pending')",
     )
-    .bind(&booking_id)
+    .bind(booking_id)
     .bind(&user.id)
     .fetch_optional(&state.pool)
     .await
@@ -2790,20 +2967,73 @@ pub(super) async fn host_reschedule_booking(
     let (bid, uid, guest_name, guest_email, start_at, end_at, event_title, guest_timezone, et_id) =
         match booking {
             Some(b) => b,
-            None => return Redirect::to("/dashboard/bookings").into_response(),
+            None => return HostReschedule::NotFound,
         };
 
-    // Generate new reschedule token and set the host-initiated flag
-    let new_reschedule_token = uuid::Uuid::new_v4().to_string();
-    let _ = sqlx::query(
-        "UPDATE bookings SET reschedule_token = ?, reschedule_by_host = 1 WHERE id = ?",
-    )
-    .bind(&new_reschedule_token)
-    .bind(&bid)
-    .execute(&state.pool)
-    .await;
+    // The guest picks the new time on the event type's slot page. With no
+    // bookable day left (the date range ended, or opens past the horizon),
+    // that page has nothing to offer: say so to the host instead of sending
+    // the guest a link to it.
+    let window = get_booking_window(&state.pool, &et_id).await;
+    let (first, last) =
+        window.effective_date_bounds(today_in(get_host_tz(&state.pool, &et_id).await));
+    if first > last {
+        return HostReschedule::NoBookableDates;
+    }
 
-    tracing::info!(booking_id = %bid, guest = %guest_email, "host requested reschedule — guest will pick new time");
+    // Generate new reschedule token and set the host-initiated flag. A
+    // request the guest has not answered yet is not made again: each one
+    // emails the guest (the guest's reschedule clears the flag). It can be
+    // resent instead, with the same link, at most once an hour.
+    let now = Utc::now().timestamp();
+    let new_reschedule_token = if resend {
+        let token: Option<String> = sqlx::query_scalar(
+            "UPDATE bookings SET reschedule_requested_at = ? WHERE id = ? AND reschedule_by_host = 1
+               AND (reschedule_requested_at IS NULL OR reschedule_requested_at <= ?)
+             RETURNING reschedule_token",
+        )
+        .bind(now)
+        .bind(&bid)
+        .bind(now - RESCHEDULE_RESEND_INTERVAL)
+        .fetch_optional(&state.pool)
+        .await
+        .unwrap_or(None);
+        match token {
+            Some(token) => token,
+            None => {
+                let pending: bool =
+                    sqlx::query_scalar("SELECT reschedule_by_host = 1 FROM bookings WHERE id = ?")
+                        .bind(&bid)
+                        .fetch_optional(&state.pool)
+                        .await
+                        .unwrap_or(None)
+                        .unwrap_or(false);
+                return if pending {
+                    HostReschedule::ResendTooSoon
+                } else {
+                    HostReschedule::NotRequested
+                };
+            }
+        }
+    } else {
+        let token = uuid::Uuid::new_v4().to_string();
+        let changed = sqlx::query(
+            "UPDATE bookings SET reschedule_token = ?, reschedule_by_host = 1, reschedule_requested_at = ? WHERE id = ? AND reschedule_by_host = 0",
+        )
+        .bind(&token)
+        .bind(now)
+        .bind(&bid)
+        .execute(&state.pool)
+        .await
+        .map(|r| r.rows_affected())
+        .unwrap_or(0);
+        if changed == 0 {
+            return HostReschedule::AlreadyRequested;
+        }
+        token
+    };
+
+    tracing::info!(booking_id = %bid, guest = %guest_email, resend, "host requested reschedule — guest will pick new time");
 
     // Send email to guest asking them to pick a new time
     if let Ok(Some(smtp_config)) =
@@ -2871,6 +3101,9 @@ pub(super) async fn host_reschedule_booking(
             // in the language they booked in (#209).
             guest_language: crate::email::stored_booking_language(&state.pool, &bid).await,
             host_timezone: host_tz.name().to_string(),
+            guest_footer: crate::email::guest_footer(&state.pool, &et_id).await,
+            // "Pick a new time": a guest email that is not a confirmation.
+            answers: Vec::new(),
             ..Default::default()
         };
 
@@ -2892,7 +3125,7 @@ pub(super) async fn host_reschedule_booking(
         }
     }
 
-    Redirect::to("/dashboard/bookings").into_response()
+    HostReschedule::Requested
 }
 
 // --- Claim endpoints ---
@@ -3030,6 +3263,7 @@ pub(super) struct ClaimForm {
 
 pub(super) async fn claim_booking(
     State(state): State<Arc<AppState>>,
+    axum::Extension(commit): axum::Extension<BookingCommit>,
     headers: HeaderMap,
     Path(booking_id): Path<String>,
     Form(form): Form<ClaimForm>,
@@ -3091,7 +3325,8 @@ pub(super) async fn claim_booking(
         }
     };
 
-    // Use BEGIN IMMEDIATE to prevent race conditions
+    // The guarded UPDATE below is what settles races; the transaction keeps
+    // the claim and the token's use together.
     let mut tx = match sqlx::pool::Pool::begin(&state.pool).await {
         Ok(tx) => tx,
         Err(e) => return internal_error_response("database query", &e),
@@ -3130,14 +3365,57 @@ pub(super) async fn claim_booking(
         .into_response();
     }
 
-    // Claim the booking
-    let _ = sqlx::query(
-        "UPDATE bookings SET claimed_by_user_id = ?, claimed_at = datetime('now') WHERE id = ?",
+    // Claim the booking. Only a confirmed one: a claim link stays valid for
+    // days, so the booking may have been cancelled since, or be awaiting the
+    // approval of a reschedule (the link works again once it is approved).
+    // The guarded UPDATE decides, so a cancellation or another claim that
+    // commits after the reads above still wins.
+    let claimed = sqlx::query(
+        "UPDATE bookings SET claimed_by_user_id = ?, claimed_at = datetime('now') \
+         WHERE id = ? AND status = 'confirmed' AND claimed_by_user_id IS NULL",
     )
     .bind(&claimant_user_id)
     .bind(&booking_id)
     .execute(&mut *tx)
+    .await
+    .map(|r| r.rows_affected() == 1)
+    .unwrap_or(false);
+    if !claimed {
+        let _ = tx.rollback().await;
+        return render_booking_action_error_keys_in(
+            &state,
+            lang,
+            "bae-title-invalid-or-expired",
+            "bae-body-claim-invalid",
+        )
+        .into_response();
+    }
+
+    // List the claimant as an attendee, marked as added by the claim and as
+    // theirs, in the claim's own transaction: a claim whose row is missing
+    // would let a later attendee email take the claimant for a guest (#223).
+    // The row keeps this address after they change their booking email, and
+    // stays staff after their account is deleted.
+    let listed = sqlx::query(
+        "INSERT INTO booking_attendees (id, booking_id, email, added_by_claim, claimant_user_id) \
+         SELECT ?, ?, COALESCE(booking_email, email), 1, id FROM users WHERE id = ?",
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&booking_id)
+    .bind(&claimant_user_id)
+    .execute(&mut *tx)
     .await;
+    match listed {
+        Ok(r) if r.rows_affected() == 1 => {}
+        Ok(_) => {
+            let _ = tx.rollback().await;
+            return internal_error_response("list the claimant", "claimant not found");
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return internal_error_response("list the claimant", &e);
+        }
+    }
 
     // Mark this token as used
     let _ =
@@ -3146,11 +3424,18 @@ pub(super) async fn claim_booking(
             .execute(&mut *tx)
             .await;
 
-    if let Err(e) = tx.commit().await {
+    if let Err(e) = commit.run(tx).await {
         return internal_error_response("database query", &e);
     }
 
     tracing::info!(booking_id = %booking_id, claimant_user_id = %claimant_user_id, "booking claimed");
+    webhooks::enqueue(
+        &state.pool,
+        &booking_id,
+        webhooks::Event::Claimed,
+        webhooks::Context::default(),
+    )
+    .await;
 
     // Fetch booking + claimant details for CalDAV push and email
     let booking: Option<(
@@ -3201,15 +3486,16 @@ pub(super) async fn claim_booking(
         }
     };
 
-    let claimant: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT name, COALESCE(booking_email, email), language FROM users WHERE id = ?",
+    let claimant: Option<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT name, COALESCE(booking_email, email), language, timezone FROM users WHERE id = ?",
     )
     .bind(&claimant_user_id)
     .fetch_optional(&state.pool)
     .await
     .unwrap_or(None);
 
-    let (claimant_name, claimant_email, claimant_language) = claimant.unwrap_or_default();
+    let (claimant_name, claimant_email, claimant_language, claimant_timezone) =
+        claimant.unwrap_or_default();
 
     // Re-pushed over the existing event, so it must carry the organizer the
     // event was created with: the assigned member, or a collective booking's
@@ -3229,19 +3515,14 @@ pub(super) async fn claim_booking(
     let start_time = extract_time_24h(&start_at);
     let end_time = extract_time_24h(&end_at);
 
-    // Add claimant as a booking attendee
-    let attendee_id = uuid::Uuid::new_v4().to_string();
-    let _ = sqlx::query("INSERT INTO booking_attendees (id, booking_id, email) VALUES (?, ?, ?)")
-        .bind(&attendee_id)
-        .bind(&booking_id)
-        .bind(&claimant_email)
-        .execute(&state.pool)
-        .await;
-
     let claim_host_tz = get_host_tz(&state.pool, &event_type_id).await;
 
     // Build details with claimant as additional attendee for CalDAV push
-    let (guest_notes, guest_phone_shown) = booking_guest_input(&state.pool, &uid).await;
+    let GuestInput {
+        notes: guest_notes,
+        phone: guest_phone_shown,
+        answers: guest_answers,
+    } = booking_guest_input(&state.pool, &uid).await;
     let mut details = crate::email::BookingDetails {
         utc_times: claim_utc_times.clone(),
         event_title: event_title.clone(),
@@ -3257,6 +3538,7 @@ pub(super) async fn claim_booking(
         uid: uid.clone(),
         notes: guest_notes,
         guest_phone: guest_phone_shown,
+        answers: guest_answers,
         location,
         reminder_minutes: None,
         // Read like every other push, so the ATTENDEE lines keep the order
@@ -3265,36 +3547,26 @@ pub(super) async fn claim_booking(
         additional_attendees: booking_additional_attendees(&state.pool, &uid).await,
         host_timezone: claim_host_tz.name().to_string(),
         sequence: booking_ics_sequence(&state.pool, &uid).await,
+        // The claim confirmation goes to the claimant, not to a guest.
+        guest_footer: None,
         ..Default::default()
     };
     if !details.additional_attendees.contains(&claimant_email) {
         details.additional_attendees.push(claimant_email.clone());
     }
 
-    // Re-push updated ICS to host's CalDAV (with claimant as ATTENDEE)
-    caldav_push_booking(
+    // Re-push updated ICS to host's CalDAV (with claimant as ATTENDEE). The
+    // booking is claimed by now, so this writes the claimant's own copy too.
+    // Cascade: quietly, since nothing changed for the guest.
+    writeback::push_booking(
         &state.pool,
         &state.secret_key,
         &host_user_id,
         &uid,
         &details,
-    )
-    .await;
-
-    // Push to claimant's CalDAV calendar too. Deliberately bypasses the
-    // assigned-user resolution: this copy belongs to the claimant even
-    // though the booking stays assigned elsewhere. The claimant is a
-    // watcher, not a host: they see the notes on their dashboard but never
-    // the guest phone, so their copy leaves it out.
-    caldav_push_booking_for_user(
-        &state.pool,
-        &state.secret_key,
-        &claimant_user_id,
-        &uid,
-        &crate::email::BookingDetails {
-            guest_phone: None,
-            ..details.clone()
-        },
+        writeback::PushKind::Fresh,
+        false,
+        writeback::INLINE_PUSH_BUDGET,
     )
     .await;
 
@@ -3313,6 +3585,7 @@ pub(super) async fn claim_booking(
                     &claimant_name,
                     &claimant_email,
                     claimant_language.as_deref(),
+                    Some(claimant_timezone.as_str()),
                 )
                 .await,
                 "claim_confirmation",
@@ -3323,8 +3596,6 @@ pub(super) async fn claim_booking(
 
     // Render success page
     let date_label = format_date_label(&start_at, lang);
-    let start_time = format_time_12h(&start_time);
-    let end_time = format_time_12h(&end_time);
     let tmpl = match state.templates.get_template("booking_claimed.html") {
         Ok(t) => t,
         Err(e) => return internal_error_response("internal", &e),
@@ -3334,8 +3605,8 @@ pub(super) async fn claim_booking(
         tmpl.render(context! {
             event_title => event_title,
             date_label => date_label,
-            start_time => start_time,
-            end_time => end_time,
+            start_time => format_time_12h(&start_time),
+            end_time => format_time_12h(&end_time),
             guest_name => guest_name,
             guest_email => guest_email,
             lang => lang,

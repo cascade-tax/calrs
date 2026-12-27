@@ -32,11 +32,22 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ env.IMAGE_NAME }}
+          # `latest` follows stable release tags only (vX.Y.Z), never a push
+          # to main nor a pre-release tag, so 2.0 betas on main do not reach
+          # people running calrs:latest. Pre-release tags (v2.0.0-beta.1)
+          # also move `next`. {{major}}.{{minor}} is skipped for pre-releases
+          # by metadata-action itself. A tag runs the workflow of its own
+          # commit, so a 1.23.x patch is published by the 1.23.x branch's
+          # copy of this file: that copy must never set `latest`, which
+          # would hand a 1.x image to a database 2.0 has migrated.
+          flavor: |
+            latest=false
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=raw,value=next,enable=${{ startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-') }}
 
       - uses: docker/build-push-action@v6
         with:

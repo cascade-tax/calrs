@@ -96,8 +96,9 @@ pub struct JitsiConfig {
 pub struct WebhookConfig {
     pub url: String,
     pub auth_mode: WebhookAuthMode,
-    /// Shared secret for HMAC; empty when `auth_mode` is `None`.
-    pub secret: String,
+    /// Shared secret for HMAC; empty when `auth_mode` is `None`. Kept in
+    /// `AppState` for the life of the process, so wiped when dropped.
+    pub secret: zeroize::Zeroizing<String>,
     /// Human-readable label shown to guests; same semantics as
     /// [`JitsiConfig::display_name`].
     pub display_name: Option<String>,
@@ -194,7 +195,7 @@ pub async fn load_config(pool: &SqlitePool, key: &[u8; 32]) -> MeetingConfig {
                 (WebhookAuthMode::Hmac, Some(enc)) if !enc.is_empty() => {
                     crate::crypto::decrypt_value(key, enc).unwrap_or_default()
                 }
-                _ => String::new(),
+                _ => zeroize::Zeroizing::default(),
             };
             WebhookConfig {
                 url: url.to_string(),
@@ -322,7 +323,7 @@ pub async fn call_webhook(cfg: &WebhookConfig, payload: &WebhookPayload<'_>) -> 
 
     // No redirects: a 307 or 308 would re-send the signed body to whatever
     // host it names.
-    let client = match reqwest::Client::builder()
+    let client = match crate::net_guard::plain_builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
     {
@@ -414,11 +415,9 @@ pub async fn generate_and_persist(
     // approve) can't rotate the `{random}` room between the email body and
     // the ICS attachment. It also makes the column the actual source of truth
     // every other consumer reads back via COALESCE.
-    //
-    // Cascade: except a Google Meet link whose calendar event is gone (a
-    // guest reschedule sent for approval deletes it). That conference is not
-    // coming back, so it is cleared here and a new event and Meet are minted
-    // below instead of reusing a link the write-back has no event for.
+    // Cascade: a Google Meet link whose event is gone (deleted when a
+    // reschedule went back to pending) is forgotten first, so the approval
+    // mints a new event and Meet.
     crate::google_meet::forget_detached_meet(pool, booking_id).await;
     let existing: Option<Option<String>> =
         sqlx::query_scalar("SELECT meeting_url FROM bookings WHERE id = ?")
@@ -629,7 +628,7 @@ mod tests {
         let cfg = WebhookConfig {
             url,
             auth_mode: WebhookAuthMode::Hmac,
-            secret: "s3cret".to_string(),
+            secret: "s3cret".to_string().into(),
             display_name: None,
         };
         let payload = WebhookPayload {
@@ -982,6 +981,64 @@ mod tests {
     /// that already has `meeting_url` set must return the stored URL rather
     /// than rotating the `{random}` segment. Locks in the race-avoidance
     /// guarantee called out in the PR review.
+    /// Cascade: what the Teams bridge is sent, for a booking stored in the
+    /// event type's own time zone and for one stored in UTC.
+    #[tokio::test]
+    async fn the_meeting_webhook_is_sent_utc_instants() {
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = sent.clone();
+        let bridge = axum::Router::new().route(
+            "/meeting",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                sink.lock().unwrap().push(body);
+                async { axum::Json(serde_json::json!({ "url": "https://meet.example.com/1" })) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/meeting", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, bridge).await.unwrap() });
+
+        for (version, start, end) in [
+            (0, "2026-10-05T14:00:00", "2026-10-05T14:30:00"),
+            (1, "2026-10-05T21:00:00Z", "2026-10-05T21:30:00Z"),
+        ] {
+            let pool = memory_pool_migrated().await;
+            let (booking, event_type) = seed_auto_provider_booking(&pool, None, "").await;
+            sqlx::query("UPDATE auth_config SET meeting_webhook_url = ?")
+                .bind(&url)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE event_types SET location_type = 'webhook_auto', timezone = 'America/Los_Angeles'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE bookings SET time_version = ?, start_at = ?, end_at = ?")
+                .bind(version)
+                .bind(start)
+                .bind(end)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let link = generate_and_persist(
+                &pool,
+                &[0u8; 32],
+                &booking,
+                &event_type,
+                None,
+                "Bob",
+                "bob@example.com",
+            )
+            .await;
+            assert_eq!(link.as_deref(), Some("https://meet.example.com/1"));
+            let body = sent.lock().unwrap().pop().unwrap();
+            assert_eq!(body["start_at"], "2026-10-05T21:00:00Z", "{body}");
+            assert_eq!(body["end_at"], "2026-10-05T21:30:00Z", "{body}");
+        }
+    }
+
     #[tokio::test]
     async fn generate_and_persist_is_idempotent() {
         let pool = memory_pool_migrated().await;

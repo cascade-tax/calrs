@@ -35,10 +35,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-09d8251a.js";
+            window.path_to_searchindex_js = "searchindex-8c2fd627.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b51674f3.js"></script>
+        <script src="toc-b0106a5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -182,17 +182,52 @@
                     <main>
                         <h1 id="booking-flow"><a class="header" href="#booking-flow">Booking Flow</a></h1>
 <h2 id="guest-experience"><a class="header" href="#guest-experience">Guest experience</a></h2>
+<p>A host’s page (<code>/u/{username}</code>) and a team’s page (<code>/team/{slug}</code>) list their public meetings in cards. Beside the host’s name (under it on narrow screens), only what is set: the usual hours as a small timetable under a heading naming the timezone once (“Usually available, Paris time”, then rows such as “Mon to Thu 9:00 AM to 5:30 PM”; for each day, the earliest start to the latest end among the weekly hours of the meetings listed, an approximation that hides breaks; more than four schedules say the hours vary by day; on a team page, from the team’s meetings only, not the members’ own hours), with a “My time” button that shows the rows in the visitor’s timezone when it differs, then where the host is based and the languages they speak on one line (Profile &amp; Settings). Without sections, one “Meetings” card lists every meeting; when meetings have a section (set in the event type form), each section is a card of its own, in the order the host sets at <strong>Event types &gt; Change the order</strong> (<code>/dashboard/event-types/order</code>; a team’s at <code>/dashboard/teams/{id}/order</code>, for team admins), and meetings without one come last under “Other meetings”. Each meeting shows its length (as small clock faces and in words), how the guest meets (video, phone or in person) and “Host confirms” when the host confirms each request. A line above the cards explains how booking works when there is more than one meeting.</p>
 <ol>
 <li><strong>Visit the booking page</strong> — <code>/u/host/meeting-slug</code> (or via an invite link for private event types, or <code>/u/host+other/slug</code> for <a href="./event-types.html#dynamic-group-links">dynamic group links</a>)</li>
 <li><strong>Pick a timezone</strong> — auto-detected from the browser, changeable via dropdown</li>
-<li><strong>Browse available slots</strong> — displayed as a week view, navigate with Previous/Next buttons</li>
+<li><strong>Browse available slots</strong> — use the month, week or column view and navigate within the bookable date range</li>
 <li><strong>Click a slot</strong> — opens the booking form</li>
-<li><strong>Fill in details</strong> — name, email, optional notes (pre-filled from invite if applicable)</li>
+<li><strong>Fill in details</strong> — name, email, an optional firm, any configured phone field, booking questions and notes (guest identity may be pre-filled from an invitation)</li>
 <li><strong>Add guests</strong> — optionally invite additional attendees (if the event type allows it)</li>
 <li><strong>Submit</strong> — booking is created</li>
-<li><strong>Confirmation page</strong> — shows booking summary (including any additional attendees)</li>
-<li><strong>Email</strong> — guest and any additional attendees receive a confirmation email with an <code>.ics</code> calendar invite attached</li>
+<li><strong>Confirmation page</strong> — shows the confirmed or pending state, booking summary and, for a confirmed booking, an <strong>Add to calendar</strong> download</li>
+<li><strong>Email</strong> — with SMTP configured, the guest receives the relevant confirmation or pending message; additional attendees receive their invitation when the booking is first confirmed. Google sends the invitation instead when the booking is written to the host’s own Google calendar (see <a href="./google-calendar.html#invitations-and-booking-email-aliases">Invitations</a>)</li>
 </ol>
+<p>Once calrs starts committing a new booking, it finishes processing the
+request even if the browser disconnects during a calendar write. This
+includes recording failed writes for retry and sending notifications.
+If you lose the connection after submitting, check for a confirmation
+before booking again. This protection depends on the server staying
+running and does not repair earlier bookings.</p>
+<h2 id="timezones-and-existing-installations"><a class="header" href="#timezones-and-existing-installations">Timezones and existing installations</a></h2>
+<p>New bookings store UTC timestamps. Availability rules remain in the event type’s
+IANA timezone, and guests see times in their selected timezone. The dashboard
+uses the host’s profile timezone. Changing those settings does not move a new
+booking’s actual start or end time; the server’s timezone does not determine it.
+The CLI interprets <code>booking create --date ... --time ...</code> in <code>--timezone</code> (UTC by
+default), then checks availability in the event timezone.</p>
+<p>Upgrading adds a storage-version field automatically. Existing bookings retain
+their original timestamps and legacy interpretation: there is no bulk conversion,
+manual migration, notification, or calendar rewrite. Historical timezone mistakes
+are not repaired automatically. Rescheduling an existing booking stores the
+newly selected time in UTC; cancelling it leaves its timestamps unchanged.</p>
+<p>Back up the database before upgrading as usual. Older binaries do not understand
+the new storage format; reverting to one after creating UTC bookings requires
+restoring the pre-upgrade backup, which loses bookings created since that backup.</p>
+<p>Ambiguous or nonexistent local start times during daylight-saving transitions
+are rejected instead of silently choosing an instant. Calendar attachments for
+new bookings carry both exact UTC endpoints, including across midnight and clock
+changes. Meeting-provider webhooks receive explicit UTC timestamps for every
+booking; legacy wall-clock values are converted from the event timezone.</p>
+<h3 id="clock-changes"><a class="header" href="#clock-changes">Clock changes</a></h3>
+<p>Durations and minimum notice use elapsed time. The slot picker omits nonexistent
+or ambiguous local starts, since booking forms do not carry a DST-fold marker.
+Conflict checks retain the existing wall-clock availability engine: a booking
+inside a repeated hour blocks both occurrences of that local time. A booking that
+merely spans the clock change does not also block the hour before and after its
+actual range.
+Host email text and calendar attachments use the exact UTC endpoints for new rows.</p>
 <h2 id="booking-statuses"><a class="header" href="#booking-statuses">Booking statuses</a></h2>
 <div class="table-wrapper">
 <table>
@@ -201,9 +236,9 @@
 </thead>
 <tbody>
 <tr><td><code>confirmed</code></td><td>Booking is active. Slot is blocked. Emails sent.</td></tr>
-<tr><td><code>pending</code></td><td>Awaiting host approval (when <code>requires_confirmation</code> is on).</td></tr>
+<tr><td><code>pending</code></td><td>Awaiting host approval (when <code>requires_confirmation</code> is on). Blocks the slot unless the event type turns that off.</td></tr>
 <tr><td><code>cancelled</code></td><td>Cancelled by host or guest. Slot is freed.</td></tr>
-<tr><td><code>declined</code></td><td>Declined by host (pending booking rejected).</td></tr>
+<tr><td><code>declined</code></td><td>Declined by host, or expired before the host answered.</td></tr>
 </tbody>
 </table>
 </div>
@@ -211,17 +246,27 @@
 <p>When an event type has <strong>requires confirmation</strong> enabled:</p>
 <ol>
 <li>Guest submits booking → status is <code>pending</code></li>
-<li>Guest receives a “pending” email (no <code>.ics</code> yet)</li>
+<li>The guest receives a pending email with the meeting time. It omits the submitted name, notes and answers, including when a reschedule needs approval again. An automatic expiry notice also uses a neutral greeting and a bare recipient address. The host still receives the full request. The invitation (<code>.ics</code>) follows approval.</li>
 <li>Host receives an “approval request” email with <strong>Approve</strong> and <strong>Decline</strong> buttons</li>
 <li>Host can approve/decline in two ways:
 <ul>
 <li><strong>From the email</strong> — click the Approve or Decline button (no login required, token-based)</li>
-<li><strong>From the dashboard</strong> — go to <strong>Pending approval</strong> section and click Confirm or Decline</li>
+<li><strong>From the dashboard</strong>: in the <strong>Waiting for your decision</strong> section of the bookings page, click Confirm or Decline</li>
 </ul>
 </li>
-<li>On confirm: status becomes <code>confirmed</code>, guest receives confirmation email with <code>.ics</code>, booking is pushed to CalDAV</li>
+<li>On confirm: status becomes <code>confirmed</code>, guest receives confirmation email with <code>.ics</code>, booking is pushed to CalDAV. Auto meeting links (Jitsi, webhook, Google Meet) are generated at this moment, not while the booking is pending.</li>
 <li>On decline: status becomes <code>declined</code>, guest receives a decline notification with optional reason</li>
 </ol>
+<p>Before confirming, both approval paths check that the host is still free at that time (the assigned member for round-robin, every member for collective): a calendar event or a confirmed booking that appeared in the meantime makes the approval fail with an explanation instead of double-booking the host. Other pending requests do not count here, so when two requests overlap the host can approve either one; the other is then refused.</p>
+<h3 id="pending-requests-hold-the-slot"><a class="header" href="#pending-requests-hold-the-slot">Pending requests hold the slot</a></h3>
+<p>By default a pending request blocks its host’s time exactly like a confirmed booking: the slot disappears from the booking page, and overlapping slots on the host’s other event types disappear too, so a second guest is never offered a time that is already requested. Uncheck <strong>Pending requests block the time slot</strong> in the event type form to let other guests request the same time (the first approved wins; the database still refuses two bookings on the exact same slot).</p>
+<h3 id="request-expiry"><a class="header" href="#request-expiry">Request expiry</a></h3>
+<p><strong>Request expiry</strong> (never, 4, 24, 48 or 72 hours; 24 for new event types, never for event types that existed before the setting) bounds how long a request may wait. The deadline is set when the request is made. It never runs later than the latest moment another guest could still book the slot (start minus the minimum notice), since expiring after that point frees nothing. A request made inside that window (the guest booked right at the minimum notice) keeps the expiry, capped by the meeting start, rather than lapsing minutes later. A guest reschedule that puts the booking back to pending restarts it.</p>
+<ul>
+<li>Halfway to the deadline, the host gets one reminder with the Approve and Decline buttons.</li>
+<li>At the deadline the request is <strong>declined, never accepted</strong>. The guest receives an email in the language they booked in (and an SMS when the event type collects phone numbers) asking them to pick another time, with a link to the booking page when the event type is public and <code>CALRS_BASE_URL</code> is set. The host gets a short notice.</li>
+</ul>
+<p>The check runs in the same background task as reminders, once a minute.</p>
 <blockquote>
 <p><strong>Note:</strong> The email action buttons require <code>CALRS_BASE_URL</code> to be set. Without it, the host must use the dashboard.</p>
 </blockquote>
@@ -245,24 +290,23 @@
 <h2 id="reschedule"><a class="header" href="#reschedule">Reschedule</a></h2>
 <p>Bookings can be rescheduled without cancelling and rebooking. Both guests and hosts can initiate a reschedule.</p>
 <h3 id="guest-reschedule"><a class="header" href="#guest-reschedule">Guest reschedule</a></h3>
-<p>Guests can reschedule their booking via the reschedule link in the confirmation or pending email:</p>
+<p>Guests use the reschedule link in their confirmation or pending email:</p>
 <ol>
-<li>Click the “Reschedule” button in the email</li>
-<li>Pick a new time slot from the slot picker (the current booking’s slot is freed so it remains available)</li>
-<li>Confirm the new time</li>
-<li>The booking moves to <code>pending</code> status — the host must approve via email or dashboard</li>
-<li>If the booking was previously pushed to CalDAV, the event is removed (re-pushed on approval)</li>
+<li>Choose an available new slot; the booking being moved is excluded from its own conflict check.</li>
+<li>Confirm the new time. Guest notice rules, date bounds and availability are checked again.</li>
+<li>If the event type requires confirmation, the booking becomes <code>pending</code> and the host must approve the new time. The request-expiry window starts again. Its old calendar reservation is removed while approval is pending.</li>
+<li>Otherwise the new time is confirmed immediately and calendar copies and notifications are updated.</li>
 </ol>
+<p>The old time is not retained as a second booking. Declining or expiring a reschedule that needs approval does not restore the original meeting.</p>
 <h3 id="host-reschedule"><a class="header" href="#host-reschedule">Host reschedule</a></h3>
-<p>Hosts can reschedule from the dashboard:</p>
+<p>The dashboard’s <strong>Reschedule</strong> action asks the <strong>guest to pick a new time</strong>:</p>
 <ol>
-<li>Go to <strong>Dashboard &gt; Bookings</strong> and click <strong>Reschedule</strong> on a booking</li>
-<li>Pick a new time slot</li>
-<li>Confirm the new time</li>
-<li>The booking stays <code>confirmed</code> — no approval needed</li>
-<li>The CalDAV event is updated in place (same UID)</li>
-<li>The guest receives a reschedule notification with the updated <code>.ics</code> invite</li>
+<li>Open the action from <strong>Bookings</strong> and confirm that the guest should receive a rescheduling request.</li>
+<li>calrs sends the guest a new link. The booking stays at its current time until the guest chooses another.</li>
+<li>The guest picks and confirms an available slot. Because the host requested the change, it is confirmed without another host-approval step, even on an event type that normally requires confirmation.</li>
+<li>Calendar copies are updated and the guest receives the changed invitation. Google Meet keeps its existing conference link.</li>
 </ol>
+<p>A second request while one is already waiting is refused. The existing request can be resent, at most once an hour. A request is refused when the event type has no bookable dates left; extend its range first.</p>
 <h3 id="token-regeneration"><a class="header" href="#token-regeneration">Token regeneration</a></h3>
 <p>After each reschedule, the <code>reschedule_token</code>, <code>cancel_token</code>, and <code>confirm_token</code> are regenerated. This invalidates any previous email links, ensuring only the latest links work.</p>
 <h3 id="edge-cases"><a class="header" href="#edge-cases">Edge cases</a></h3>
@@ -282,17 +326,44 @@
 <p>Each is set from the event type form with a numeric value plus a unit selector (minutes / hours / days). Empty means no restriction (the previous behaviour).</p>
 <p>Within the configured window, the guest sees a friendly page showing the host’s contact email instead of a working form. The booking is unchanged. If the policy is set, it is also surfaced inline on the confirmation page and in the confirmation email so the guest is warned upfront.</p>
 <p>The check applies to <strong>guest-side actions only</strong>. Hosts and admins can still cancel or reschedule from the dashboard at any time, since real-world emergencies often require host action on behalf of the guest. The notice window is not enforced on host paths.</p>
+<h2 id="host-notes"><a class="header" href="#host-notes">Host notes</a></h2>
+<p>Each booking can carry <strong>host notes</strong>: free text for the people running the meeting (what was said on a call, what to prepare), kept apart from the notes the guest typed when booking. Open them from the booking’s title on the bookings page or the overview, at <code>/dashboard/bookings/{id}/notes</code>. Once a booking has notes, its row shows them with an <strong>Edit note</strong> button (the overview’s agenda shows a quiet “Host note” marker instead). For notes after the call, the bookings page lists in <strong>Last 30 days</strong> the meetings held over that time, and in <strong>Cancelled and declined</strong> the bookings that were cancelled or declined, from those due 30 days ago to those cancelled for a later date, for each of their hosts. Each title opens the notes, so a note on a meeting cancelled for next month stays reachable. Each section of the bookings page (waiting for a decision, available to claim, upcoming, last 30 days, cancelled and declined) shows 50 bookings a page with its own <strong>Previous</strong> and <strong>Next</strong>, and moving through one section leaves the others on their page. The search box searches every section and page on the server when you press Enter (guest name, email, meeting title, and the team for bookings you can claim), and an action taken on a page (cancel, approve, decline, ask to reschedule) brings you back to that page. Notes are counted in characters, an emoji being one. The page shows the booking, the guest’s own notes, and who last edited the host notes and when. Notes are at most 5000 characters; saving an empty field removes them.</p>
+<p>Who can read and edit them:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Person</th><th>Access</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>Owner of the event type (its creator, for a team event type)</td><td>Yes</td><td>Sees the booking on their bookings page and approves, cancels or reschedules it</td></tr>
+<tr><td>Member a round-robin booking is assigned to</td><td>Yes</td><td>Runs the meeting</td></tr>
+<tr><td>Every member of a collective booking</td><td>Yes, except members excluded from the event type</td><td>They all attend</td></tr>
+<tr><td>Members of a round-robin team, when the booking has no assigned member (deleted account, old booking)</td><td>No, only the owner</td><td>It was never theirs</td></tr>
+<tr><td>Watcher who claimed the booking</td><td>Yes</td><td>Took the meeting over</td></tr>
+<tr><td>Other members of a round-robin team, team admins who are none of the above, watchers only offered the booking, instance admins</td><td>No</td><td>Nothing else in calrs shows them that booking</td></tr>
+</tbody>
+</table>
+</div>
+<p>Access follows the team as it is now: a member who leaves the team loses access to its collective bookings. Anyone else gets the dashboard’s “Not found” page, also when saving, whether or not the booking exists. When two hosts edit at the same time, the second save is refused with the first one’s text shown (or “(cleared)”), so nothing is overwritten silently. An admin impersonating a host is recorded as the author: “Last edited by Admin (admin, as Host)”.</p>
+<p>Host notes are shown on host surfaces only: the notes page, the bookings page, the overview, and the host emails sent once they exist (host reminder, approval reminder, “booking confirmed”, cancellation and reschedule request). Each host email checks its own recipient: a collective booking’s organizer who has since left the team still gets the email (the calendar event names them) but without the notes. They are <strong>never</strong> shown to the guest: not on the confirmation page or the cancel and reschedule pages, not in guest emails or SMS, not in an <code>.ics</code> file, a webhook or an embed. They are not written into the calendar event either, since calendar servers send that event to its attendees and it is often shared.</p>
+<p>Notes stay with the booking when it is rescheduled, and when it is cancelled or declined.</p>
 <h2 id="conflict-detection"><a class="header" href="#conflict-detection">Conflict detection</a></h2>
 <p>Before a booking is accepted, calrs checks for conflicts:</p>
 <ul>
-<li><strong>Calendar events</strong> — from synced CalDAV sources</li>
-<li><strong>Existing bookings</strong> — confirmed bookings on any event type</li>
+<li><strong>Calendar events</strong> — busy events from all selected connected calendars, including recurrence and supported out-of-office events</li>
+<li><strong>Existing bookings</strong> — confirmed bookings and pending requests configured to hold time, across event types the participant hosts</li>
+<li><strong>Time off and working hours</strong> — the event schedule and relevant participants</li>
+<li><strong>Shared resources</strong> — the required resources under their scheduling mode</li>
+<li><strong>Booking limits and date bounds</strong> — frequency caps, rolling horizon and fixed bookable dates</li>
 <li><strong>Buffer times</strong> — the buffer before/after is included in the conflict window</li>
 <li><strong>Minimum notice</strong> — slots too close to the current time are rejected</li>
 </ul>
 <p>Additionally, a database-level unique index prevents two bookings from occupying the same slot, even if two guests submit simultaneously. On round-robin team event types the uniqueness is per assigned member, so two guests can book the same time as long as different members take the bookings.</p>
 <h2 id="caldav-write-back"><a class="header" href="#caldav-write-back">CalDAV write-back</a></h2>
+<p>Write-back also uses a connected on-premises Exchange mailbox. Microsoft 365 and published calendars are read-only and never receive bookings; see the <a href="./features.html#calendars">calendar guides</a>.</p>
 <p>When a booking is confirmed (either directly or via approval), calrs can push the event to the host’s CalDAV calendar. For team event types the host is the assigned member (round-robin), or every eligible member (collective: enabled members with a non-zero per-event-type weight, the same set the slot grid checks). See <a href="./caldav.html#caldav-write-back">CalDAV Integration &gt; Write-back</a> for setup.</p>
+<p>The event’s <code>ORGANIZER</code> is the host: the assigned member, or for a collective booking the first eligible member by name, with every member’s name joined. A collective or dynamic group booking stores that organizer when it is created and keeps it for every later update (approval, reschedule, claim, retry), even if the team changes in the meantime: Google CalDAV refuses an update that changes an existing event’s organizer. Bookings made before calrs stored it (migration 070) still resolve it from the current roster.</p>
+<p>When the guest gives a firm, the calendar event and invitation are titled <code>Cascade &lt;&gt; {firm}</code> instead of the event type’s title.</p>
 <h2 id="email-notifications"><a class="header" href="#email-notifications">Email notifications</a></h2>
 <p>If SMTP is configured, calrs sends emails at these moments:</p>
 <div class="table-wrapper">
@@ -301,24 +372,44 @@
 <tr><th>Event</th><th>Guest receives</th><th>Host receives</th></tr>
 </thead>
 <tbody>
-<tr><td>Booking confirmed</td><td>Confirmation + <code>.ics</code> REQUEST</td><td>Notification + <code>.ics</code> REQUEST</td></tr>
+<tr><td>Booking confirmed</td><td>Confirmation + <code>.ics</code> invitation</td><td>Notification (calendar attachment depends on the notification path)</td></tr>
 <tr><td>Booking pending</td><td>“Awaiting confirmation” notice</td><td>Approval request with Approve/Decline buttons</td></tr>
 <tr><td>Booking declined</td><td>Decline notice (with optional reason)</td><td>—</td></tr>
 <tr><td>Booking cancelled</td><td>Cancellation + <code>.ics</code> CANCEL</td><td>Cancellation + <code>.ics</code> CANCEL</td></tr>
-<tr><td>Booking rescheduled (by host)</td><td>Reschedule notification + updated <code>.ics</code></td><td>—</td></tr>
-<tr><td>Reschedule request (by guest)</td><td>“Pending” notice with updated time</td><td>Reschedule approval request with Approve/Decline buttons</td></tr>
+<tr><td>New time chosen after a host request</td><td>Reschedule notification + updated <code>.ics</code></td><td>Confirmation notification</td></tr>
+<tr><td>Guest reschedule requiring approval</td><td>“Pending” notice with updated time</td><td>Reschedule approval request with Approve/Decline buttons</td></tr>
 <tr><td>Booking reminder</td><td>Reminder with cancel button</td><td>Reminder with details</td></tr>
 <tr><td>Invite sent</td><td>Invite email with booking link</td><td>—</td></tr>
 </tbody>
 </table>
 </div>
+<p>When the booking is written to the host’s own connected Google calendar, Google emails the guest and additional attendees the invitation, update and cancellation, and calrs sends them none of its own for that change, so nobody gets two. Host emails are unchanged. <a href="./google-calendar.html#invitations-and-booking-email-aliases">Google Calendar &gt; Invitations</a> has the exact rule.</p>
+<p>Host emails also show the guest’s firm and any attendees the guest added.</p>
 <p>All emails are sent as <strong>HTML with plain text fallback</strong>. They include event title, date, time, timezone, location, and notes. The HTML templates are responsive and support dark mode in email clients that honor <code>prefers-color-scheme</code>.</p>
+<h3 id="email-language"><a class="header" href="#email-language">Email language</a></h3>
+<p>Every email is written in its reader’s language, in any of the languages calrs ships:</p>
+<ul>
+<li><strong>Guests</strong> (and the additional attendees they add) get the language the booking page was shown in when they booked, whoever triggers the email. That is the guest’s browser language, unless the host chose <strong>Always my language</strong> under <strong>Public booking page language</strong> in Profile &amp; Settings: their own booking pages (<code>/u/{username}</code>, and the legacy <code>/{slug}</code> routes), and so their guests’ emails, then use the host’s own saved language. Being logged in to calrs does not change the language of a booking page: it follows the browser the booking is made from, so a staff member booking on a client’s behalf books in their own browser’s language, not their saved calrs preference. To reach a client in another language, book from a browser set to it, or send the client the booking link. The email goes out whoever triggers it: the guest themselves, the host approving, declining, cancelling or asking for a new time, the reminder task, or a calendar sync noticing the host deleted the event.</li>
+<li><strong>Hosts, team members and watchers</strong> get the language they chose in <strong>Profile &amp; Settings</strong>. With none set, they get English. On a collective team booking each member receives the host email in their own language.</li>
+<li>The guest’s cancel and reschedule pages use that same language, so they match the emails. The host’s approve and decline pages use the host’s saved language (for a collective booking, which several members can approve, the browser’s), and claim pages the watcher’s.</li>
+<li><strong>Invites</strong> follow the language of the person sending them, who also writes the optional personal message.</li>
+</ul>
+<p>The admin SMTP test email is English.</p>
+<h3 id="sender-and-replies"><a class="header" href="#sender-and-replies">Sender and replies</a></h3>
+<p>Every email leaves from the configured sender address, so SPF, DKIM and DMARC keep aligning with the instance’s domain. What changes is the name the guest sees and where their reply goes:</p>
+<ul>
+<li><strong>Guest emails</strong> (confirmation, the copies to additional attendees, pending, reminder, cancellation, decline, expired request, pick a new time, reschedule, invite) show the host’s name followed by the configured sender name, joined in the email’s language: <code>Bob Smith via Acme Scheduling</code>, or just <code>Bob Smith</code> when no sender name is set. They carry a <code>Reply-To</code> with the host’s booking email (their account email when no booking email is set), so a guest who answers the email reaches the host directly.</li>
+<li>On a round-robin booking the host is the assigned member. On a collective or dynamic group booking the name is the joined roster (<code>Alice &amp; Bob via ...</code>), and replies go to the member the calendar invite names as organizer, the same on every email of that booking even when the team changes after it was made, and whoever cancels, declines or reschedules it. Bookings made before migration 070 have no stored organizer and still resolve it from the current roster, so a team change can move theirs.</li>
+<li><strong>Invites</strong> take the <code>Reply-To</code> from the inviting user’s account email, never their booking email: the inviter picks the recipients, and the booking email is not verified.</li>
+<li><strong>Host, team member, watcher and admin emails</strong> keep the configured sender name and have no <code>Reply-To</code>.</li>
+</ul>
+<p>A host whose booking email is on a free-mail domain while the instance sends from its own domain may see some guest emails scored higher by spam filters (SpamAssassin’s <code>FREEMAIL_FORGED_REPLYTO</code>). A booking email on the organization’s domain avoids it.</p>
 <h2 id="timezone-handling"><a class="header" href="#timezone-handling">Timezone handling</a></h2>
 <ul>
 <li>Guest’s timezone is auto-detected via <code>Intl.DateTimeFormat</code> in the browser</li>
 <li>A timezone dropdown lets the guest change it</li>
 <li>Slots are displayed in the guest’s selected timezone</li>
-<li>The booking is stored in the host’s timezone</li>
+<li>New bookings use UTC storage. Legacy bookings retain their existing timezone interpretation.</li>
 <li>The timezone is preserved across navigation (week picker, booking form)</li>
 </ul>
 <h2 id="cli-booking"><a class="header" href="#cli-booking">CLI booking</a></h2>
@@ -336,7 +427,7 @@
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="teams.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="booking-questions.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -350,7 +441,7 @@
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="teams.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="booking-questions.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

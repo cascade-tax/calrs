@@ -1,5 +1,6 @@
 //! Public profile, slot and booking form pages, and their templates.
 
+use super::availability::horizon_window;
 use super::*;
 
 // --- Template rendering regression tests ---
@@ -26,6 +27,12 @@ fn max_anchor_depth(html: &str) -> usize {
     max
 }
 
+/// A data directory that holds no logo, for templates rendered outside the
+/// router: they include the public logo partial, which calls `company_logo()`.
+pub(super) fn no_logo_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("calrs_no_logo_{}", uuid::Uuid::new_v4()))
+}
+
 /// Regression test for #239: an event-type description containing a
 /// markdown link must not produce an `<a>` nested inside the card link on
 /// the user and team profile pages, and the description link must survive.
@@ -35,6 +42,7 @@ fn profile_cards_do_not_nest_description_links() {
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_loader(minijinja::path_loader("templates"));
     crate::i18n::register(&mut env);
+    register_company_logo(&mut env, no_logo_dir());
 
     let description =
         crate::utils::render_inline_markdown("See [the agenda](https://example.com/agenda)");
@@ -53,7 +61,7 @@ fn profile_cards_do_not_nest_description_links() {
         .render(context! {
             host_name => "Alice",
             username => "alice",
-            event_types => event_types.clone(),
+            cards => vec![context! { title => "Meetings", count => 1, items => event_types.clone() }],
             lang => "en",
         })
         .expect("profile.html should render");
@@ -63,7 +71,7 @@ fn profile_cards_do_not_nest_description_links() {
         .render(context! {
             team_name => "Sales",
             team_slug => "sales",
-            event_types => event_types,
+            cards => vec![context! { title => "Meetings", count => 1, items => event_types }],
             lang => "en",
         })
         .expect("team_profile.html should render");
@@ -90,6 +98,7 @@ fn slots_template_links_without_reschedule_context() {
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_loader(minijinja::path_loader("templates"));
     crate::i18n::register(&mut env);
+    register_company_logo(&mut env, no_logo_dir());
 
     let tmpl = env
         .get_template("slots.html")
@@ -161,16 +170,13 @@ fn slots_template_links_without_reschedule_context() {
     assert!(!rendered.contains("time-format-toggle"));
     assert!(!rendered.contains("https://cal.rs"));
     assert!(!rendered.contains("Powered by"));
-    assert!(rendered.contains("['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']"));
+    assert!(rendered.contains(r#""weekStartDay": 0,"#));
+    assert!(rendered.contains(r#"<div class="cal-weekday" data-weekday="0">"#));
     assert!(rendered.contains(r#"id="slot-offset-note""#));
-    assert_eq!(
-        rendered
-            .matches("anchor.setDate(anchor.getDate() - anchor.getDay());")
-            .count(),
-        1,
-        "the week view anchors on the Sunday of the week"
+    assert!(
+        rendered.contains("var offset = (anchor.getDay() + 7 - weekStartDay) % 7;"),
+        "the week view anchors on the configured first day, Sunday"
     );
-    assert!(!rendered.contains("mondayOffset"));
 }
 
 /// Render slots.html WITH reschedule context and verify slot links
@@ -181,6 +187,7 @@ fn slots_template_links_with_reschedule_context() {
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_loader(minijinja::path_loader("templates"));
     crate::i18n::register(&mut env);
+    register_company_logo(&mut env, no_logo_dir());
 
     let tmpl = env
         .get_template("slots.html")
@@ -258,6 +265,7 @@ fn slots_template_renders_absent_prev_month_as_empty() {
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_loader(minijinja::path_loader("templates"));
     crate::i18n::register(&mut env);
+    register_company_logo(&mut env, no_logo_dir());
     let tmpl = env
         .get_template("slots.html")
         .expect("slots.html should load");
@@ -334,6 +342,7 @@ fn book_template_phone_field_degrades_without_javascript() {
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_loader(minijinja::path_loader("templates"));
     crate::i18n::register(&mut env);
+    register_company_logo(&mut env, no_logo_dir());
     let tmpl = env
         .get_template("book.html")
         .expect("book.html should load");
@@ -450,6 +459,47 @@ async fn public_profile_trailing_slash_head_preserves_encoded_path_and_query() {
         "/u/test%75ser?value=%2F%3F%26"
     );
     assert!(body_string(response).await.is_empty());
+}
+
+/// #388: a slot page never waits for another task's sync of the host's
+/// source (the background sync, the dashboard's Sync button): it serves the
+/// cache that sync is refreshing, and does not sync the source a second time.
+#[tokio::test]
+async fn slots_page_does_not_wait_for_a_source_being_synced() {
+    let (app, pool, _, _) = setup_test_app().await;
+    let account: String = sqlx::query_scalar(
+        "SELECT a.id FROM accounts a JOIN users u ON u.id = a.user_id WHERE u.username = 'testuser'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let source = uuid::Uuid::new_v4().to_string();
+    // Stale, with credentials that cannot be decrypted: a sync attempt would
+    // fail and be recorded.
+    sqlx::query("INSERT INTO caldav_sources (id, account_id, name, url, username, password_enc) VALUES (?, ?, 'busy', 'https://dav.example.com/', 'u', 'deadbeef')")
+        .bind(&source)
+        .bind(&account)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let lock = crate::commands::sync::source_lock(&source).await;
+    let _being_synced = lock.lock().await;
+
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        app.oneshot(get("/u/testuser/test-meeting")),
+    )
+    .await
+    .expect("the slot page waited for the source's sync")
+    .unwrap();
+    assert_eq!(response.status(), 200);
+    let error: Option<String> =
+        sqlx::query_scalar("SELECT last_sync_error_at FROM caldav_sources WHERE id = ?")
+            .bind(&source)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(error, None, "the page did not sync the source itself");
 }
 
 #[tokio::test]
@@ -744,6 +794,7 @@ fn book_template_sets_the_custom_wasm_url_before_the_widget() {
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_loader(minijinja::path_loader("templates"));
     crate::i18n::register(&mut env);
+    register_company_logo(&mut env, no_logo_dir());
     let tmpl = env
         .get_template("book.html")
         .expect("book.html should load");
@@ -789,7 +840,7 @@ fn month_slot_window_covers_the_trailing_week() {
     // end.
     let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
     let today = d(9, 28);
-    let (start, ahead) = month_slot_window(d(9, 1), d(9, 30), today);
+    let (start, ahead) = month_slot_window(d(9, 1), d(9, 30), today, WeekStart::Mon);
     assert_eq!(start, 0, "a month already under way starts today");
     let last = today + Duration::days((start + ahead - 1) as i64);
     assert!(
@@ -798,8 +849,8 @@ fn month_slot_window_covers_the_trailing_week() {
     );
 
     // A future month whose 1st falls mid-week also covers the leading
-    // Sunday, so the week view opened on that month is complete.
-    let (start, ahead) = month_slot_window(d(10, 1), d(10, 31), today);
+    // Monday, so the week view opened on that month is complete.
+    let (start, ahead) = month_slot_window(d(10, 1), d(10, 31), today, WeekStart::Mon);
     let first = today + Duration::days(start as i64);
     let last = today + Duration::days((start + ahead - 1) as i64);
     assert!(
@@ -813,7 +864,7 @@ fn month_slot_window_covers_the_trailing_week() {
 
     // November 2026 starts on a Sunday: its grid starts on the 1st itself
     // and ends on Saturday Dec 5.
-    let (start, ahead) = month_slot_window(d(11, 1), d(11, 30), today);
+    let (start, ahead) = month_slot_window(d(11, 1), d(11, 30), today, WeekStart::Sun);
     let first = today + Duration::days(start as i64);
     let last = today + Duration::days((start + ahead - 1) as i64);
     assert!(first <= d(11, 1), "got {first}");
@@ -823,8 +874,15 @@ fn month_slot_window_covers_the_trailing_week() {
 #[test]
 fn build_month_params_hides_next_month_past_horizon() {
     let today = host_today();
-    let (_, _, _, _, next_month, _, _, _, _) =
-        build_month_params(today.year(), today.month(), Tz::UTC, Tz::UTC, "en", Some(0));
+    let (_, _, _, _, next_month, _, _, _, _) = build_month_params(
+        today.year(),
+        today.month(),
+        Tz::UTC,
+        Tz::UTC,
+        "en",
+        horizon_window(Some(0)),
+        WeekStart::Mon,
+    );
     assert!(
         next_month.is_none(),
         "a horizon of 0 must drop the next-month link"
@@ -840,11 +898,19 @@ fn build_month_params_keeps_next_month_within_horizon() {
         Tz::UTC,
         Tz::UTC,
         "en",
-        Some(400),
+        horizon_window(Some(400)),
+        WeekStart::Mon,
     );
     assert!(far.is_some(), "a horizon past next month keeps the link");
-    let (_, _, _, _, unbounded, _, _, _, _) =
-        build_month_params(today.year(), today.month(), Tz::UTC, Tz::UTC, "en", None);
+    let (_, _, _, _, unbounded, _, _, _, _) = build_month_params(
+        today.year(),
+        today.month(),
+        Tz::UTC,
+        Tz::UTC,
+        "en",
+        BookingWindow::default(),
+        WeekStart::Mon,
+    );
     assert!(unbounded.is_some(), "NULL horizon keeps the link");
 }
 
@@ -857,7 +923,8 @@ fn build_month_params_survives_an_absurdly_large_horizon() {
         Tz::UTC,
         Tz::UTC,
         "en",
-        Some(i32::MAX),
+        horizon_window(Some(i32::MAX)),
+        WeekStart::Mon,
     );
     assert!(
         next.is_some(),

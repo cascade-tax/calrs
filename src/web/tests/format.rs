@@ -275,3 +275,64 @@ fn stored_to_host_email_recovers_host_wall_clock() {
     assert_eq!(host_date, "2026-05-26");
     assert_eq!(time_display, "4:00 PM \u{2013} 4:30 PM (Europe/Paris)");
 }
+
+#[test]
+fn dashboard_when_lays_out_the_booking_in_the_host_zone() {
+    let when = dashboard_when(
+        "2099-01-20T10:00:00",
+        "2099-01-20T10:30:00",
+        "America/New_York",
+        "Europe/Paris",
+        "America/New_York",
+        "fr",
+    )
+    .expect("readable times");
+    let attr = |name: &str| when.get_attr(name).unwrap().to_string();
+    assert_eq!(attr("time_range"), "4:00 PM \u{2013} 4:30 PM");
+    assert_eq!(attr("tz_label"), "CET");
+    assert_eq!(attr("iso"), "2099-01-20T15:00:00Z");
+    assert_eq!(attr("day"), "20");
+    assert_eq!(attr("month"), "janv.");
+    assert_eq!(attr("guest_range"), "10:00 AM \u{2013} 10:30 AM EST");
+}
+
+/// A request weeks away names its month: "Tue 2" could be any month's.
+#[test]
+fn a_far_off_booking_names_its_month() {
+    let label = |days: i64| {
+        let day = Utc::now().date_naive() + Duration::days(days);
+        let when = dashboard_when(
+            &format!("{day}T09:00:00"),
+            &format!("{day}T10:00:00"),
+            "UTC",
+            "UTC",
+            "UTC",
+            "en",
+        )
+        .unwrap();
+        let label = when.get_attr("rel_day").unwrap().to_string();
+        (label, day)
+    };
+    let (near, day) = label(3);
+    assert_eq!(near, day.format("%a %-d").to_string());
+    let (far, day) = label(30);
+    assert_eq!(far, day.format("%a %b %-d").to_string());
+}
+
+#[test]
+fn a_stored_stamp_reads_on_the_12_hour_clock() {
+    for (stored, shown) in [
+        ("2026-12-27 16:19:44", "2026-12-27 4:19 PM"),
+        ("2026-12-27T00:05:00", "2026-12-27 12:05 AM"),
+        ("2026-12-27 09:30", "2026-12-27 9:30 AM"),
+        ("2026-12-27", "2026-12-27"),
+        ("never", "never"),
+    ] {
+        assert_eq!(format_stamp_12h(stored), shown);
+    }
+}
+
+#[test]
+fn dashboard_when_is_none_for_unreadable_times() {
+    assert!(dashboard_when("garbage", "x", "UTC", "UTC", "UTC", "en").is_none());
+}

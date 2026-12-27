@@ -1,7 +1,6 @@
 //! Slot computation, busy times, frequency limits, timezones, and the troubleshoot view.
 
 use super::*;
-use crate::booking_time::read_or_default;
 
 /// Parse availability windows from the form.
 /// Supports new `avail_windows` format ("09:00-12:00,13:00-17:00") with fallback to
@@ -143,10 +142,12 @@ pub(super) fn build_avail_schedule(all_rules: &[(i32, String, String)]) -> Strin
 
 /// Convert a user's default availability rules into "busy" times for hours OUTSIDE
 /// their available windows. This lets us constrain dynamic group link participants
-/// by their working hours without changing the slot computation engine.
-/// Convert a user's default availability rules into "busy" times for hours OUTSIDE
-/// their available windows. Times are converted from the participant's timezone to
+/// and team members by their working hours without changing the slot
+/// computation engine. Times are converted from the participant's timezone to
 /// the host's timezone so they integrate correctly with the slot computation.
+///
+/// Lenient, for slot grids: unreadable hours are logged and leave the user
+/// unconstrained. Booking checks use [`try_user_avail_as_busy`].
 pub(super) async fn user_avail_as_busy(
     pool: &SqlitePool,
     user_id: &str,
@@ -154,13 +155,16 @@ pub(super) async fn user_avail_as_busy(
     window_end: NaiveDateTime,
     host_tz: chrono_tz::Tz,
 ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
-    user_avail_busy(pool, user_id, window_start, window_end, host_tz, false)
+    try_user_avail_as_busy(pool, user_id, window_start, window_end, host_tz)
         .await
-        .unwrap_or_default()
+        .unwrap_or_else(|error| {
+            tracing::error!(%error, %user_id, "cannot read working hours; slots shown unconstrained");
+            Vec::new()
+        })
 }
 
-/// [`user_avail_as_busy`] for booking-time checks: a failed read is an error,
-/// not "no working hours".
+/// [`user_avail_as_busy`], with an unreadable query as an error rather than
+/// "no constraint": what the submit-time booking checks use.
 pub(super) async fn try_user_avail_as_busy(
     pool: &SqlitePool,
     user_id: &str,
@@ -168,28 +172,12 @@ pub(super) async fn try_user_avail_as_busy(
     window_end: NaiveDateTime,
     host_tz: chrono_tz::Tz,
 ) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, sqlx::Error> {
-    user_avail_busy(pool, user_id, window_start, window_end, host_tz, true).await
-}
-
-/// The working-hours reader behind the two wrappers above.
-pub(super) async fn user_avail_busy(
-    pool: &SqlitePool,
-    user_id: &str,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-    host_tz: chrono_tz::Tz,
-    strict: bool,
-) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, sqlx::Error> {
-    let rules: Vec<(i32, String, String)> = read_or_default(
-        sqlx::query_as(
-            "SELECT day_of_week, start_time, end_time FROM user_availability_rules WHERE user_id = ? ORDER BY day_of_week, start_time",
-        )
-        .bind(user_id)
-        .fetch_all(pool)
-        .await,
-        strict,
-        "working hours",
-    )?;
+    let rules: Vec<(i32, String, String)> = sqlx::query_as(
+        "SELECT day_of_week, start_time, end_time FROM user_availability_rules WHERE user_id = ? ORDER BY day_of_week, start_time",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
 
     // No rules = no constraint (user hasn't set default availability)
     if rules.is_empty() {
@@ -197,16 +185,15 @@ pub(super) async fn user_avail_busy(
     }
 
     // Get the participant's timezone
-    let user_tz_str: String = read_or_default(
-        sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = ?")
+    let user_tz_str: Option<Option<String>> =
+        sqlx::query_scalar("SELECT timezone FROM users WHERE id = ?")
             .bind(user_id)
             .fetch_optional(pool)
-            .await,
-        strict,
-        "user timezone",
-    )?
-    .unwrap_or_else(|| "UTC".to_string());
-    let user_tz: chrono_tz::Tz = user_tz_str.parse().unwrap_or(chrono_tz::Tz::UTC);
+            .await?;
+    let user_tz: chrono_tz::Tz = user_tz_str
+        .flatten()
+        .and_then(|tz| tz.parse().ok())
+        .unwrap_or(chrono_tz::Tz::UTC);
 
     // Work in the participant's timezone: convert window bounds from host TZ to user TZ
     let window_start_user = host_tz
@@ -381,9 +368,9 @@ pub(super) async fn ensure_user_avail_seeded(pool: &SqlitePool, user_id: &str) {
 // --- Slot computation (shared with CLI) ---
 
 /// Pick an available team member for a booking slot.
-/// Returns (user_id, name, email) of the member with fewest recent bookings.
-/// Runs at booking time only, so a failed availability read is an error
-/// rather than a member who looks free.
+/// Returns (user_id, name, email) of the member with fewest recent bookings,
+/// `None` when nobody is free. Any read that decides who is free failing is
+/// an error, never a member who looks free: this runs at booking time.
 pub(super) async fn pick_group_member(
     pool: &SqlitePool,
     team_id: &str,
@@ -395,8 +382,16 @@ pub(super) async fn pick_group_member(
     buffer_after: i32,
     host_tz: Tz,
 ) -> Result<Option<(String, String, String)>, sqlx::Error> {
-    let buf_start = slot_start - Duration::minutes(buffer_before as i64);
-    let buf_end = slot_end + Duration::minutes(buffer_after as i64);
+    let Some((buf_start, buf_end)) = crate::booking_time::buffered_busy_range(
+        &slot_start.to_string(),
+        &slot_end.to_string(),
+        host_tz,
+        buffer_before.into(),
+        buffer_after.into(),
+    ) else {
+        // Unreadable bounds: no member is offered, never a guess.
+        return Ok(None);
+    };
 
     // Fetch members with per-event-type weight (fallback to default 1)
     // weight=0 means excluded from this event type
@@ -416,20 +411,13 @@ pub(super) async fn pick_group_member(
     // Per-member booking-frequency caps. We exclude any member already at
     // (or over) their per-period cap so the picker doesn't pick them just to
     // have the submit-time check reject the booking.
-    let per_member_limits: Result<Vec<(i32, String)>, sqlx::Error> = sqlx::query_as(
+    let per_member_limits: Vec<(i32, String)> = sqlx::query_as(
         "SELECT max_bookings, period FROM booking_frequency_limits \
          WHERE event_type_id = ? AND per_member = 1",
     )
     .bind(event_type_id)
     .fetch_all(pool)
-    .await;
-    let per_member_limits = match per_member_limits {
-        Ok(limits) => limits,
-        Err(error) => {
-            tracing::error!(%error, %event_type_id, "cannot load member booking frequency limits");
-            return Err(error);
-        }
-    };
+    .await?;
 
     let mut available_members = Vec::new();
 
@@ -475,14 +463,7 @@ pub(super) async fn pick_group_member(
         let mut at_per_member_cap = false;
         for (max, period) in &per_member_limits {
             let (rs, re) = frequency_period_range(actual_start, period);
-            let counts = match crate::booking_time::period_counts(pool, event_type_id, rs, re).await
-            {
-                Ok(counts) => counts,
-                Err(error) => {
-                    tracing::error!(%error, %event_type_id, "cannot check member booking frequency");
-                    return Err(error);
-                }
-            };
+            let counts = crate::booking_time::period_counts(pool, event_type_id, rs, re).await?;
             let count: i64 = counts
                 .into_iter()
                 .filter(|(uid, _)| uid.as_deref() == Some(user_id))
@@ -556,34 +537,25 @@ pub(crate) fn expand_recurring_into_busy(
     window_end: NaiveDateTime,
     host_tz: Tz,
 ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
-    let mut result = Vec::new();
-    for (s, e, rrule_str, raw_ical, event_tz) in recurring {
-        if let (Some(ev_start), Some(ev_end)) = (parse_ical_datetime(s), parse_ical_datetime(e)) {
-            let exdates = raw_ical
-                .as_deref()
-                .map(|raw| crate::rrule::extract_exdates(raw, event_tz.as_deref()))
-                .unwrap_or_default();
-            // Expand RRULE in the event's own timezone (correct for DST)
-            let occurrences = crate::rrule::expand_rrule(
-                ev_start,
-                ev_end,
+    recurring
+        .iter()
+        .flat_map(|(s, e, rrule_str, raw_ical, event_tz)| {
+            crate::rrule::occurrences_in(
+                s,
+                e,
                 rrule_str,
-                &exdates,
+                raw_ical.as_deref(),
+                event_tz.as_deref(),
                 window_start,
                 window_end,
-            );
-            // Convert each occurrence to host timezone
-            for (os, oe) in occurrences {
-                let cs = convert_event_to_tz(os, event_tz.as_deref(), host_tz);
-                let ce = convert_event_to_tz(oe, event_tz.as_deref(), host_tz);
-                result.push((cs, ce));
-            }
-        }
-    }
-    result
+                host_tz,
+            )
+        })
+        .collect()
 }
 
-/// Fetch busy times for a specific user (events from their calendars + their bookings).
+/// Fetch busy times for a specific user (events from their calendars, their
+/// bookings, and their time off).
 /// Event times are converted from their stored timezone to `host_tz`.
 pub(super) async fn fetch_busy_times_for_user(
     pool: &SqlitePool,
@@ -602,6 +574,32 @@ pub(super) async fn fetch_busy_times_for_user(
         event_type_id,
         None,
         None,
+    )
+    .await
+}
+
+/// [`fetch_busy_times_for_user`] for the submit-time booking checks: any
+/// query that fails is an error, so a database that cannot be read (pool
+/// exhausted, table locked) refuses the booking instead of reading as a
+/// free host. Slot grids keep the lenient [`fetch_busy_times_for_user`].
+pub(super) async fn try_fetch_busy_times_for_user(
+    pool: &SqlitePool,
+    user_id: &str,
+    window_start: NaiveDateTime,
+    window_end: NaiveDateTime,
+    host_tz: Tz,
+    event_type_id: Option<&str>,
+) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, sqlx::Error> {
+    try_fetch_busy_times_for_user_opts(
+        pool,
+        user_id,
+        window_start,
+        window_end,
+        host_tz,
+        event_type_id,
+        None,
+        None,
+        true,
     )
     .await
 }
@@ -645,7 +643,9 @@ pub(super) async fn fetch_busy_times_for_user_opts(
     exclude_booking_uid: Option<&str>,
     include_pending_holds: bool,
 ) -> Vec<(NaiveDateTime, NaiveDateTime)> {
-    busy_times_for_user(
+    // Lenient: a failing query is logged and its rows skipped, the others
+    // kept, as the web paths always did. Never an error in this mode.
+    busy_times(
         pool,
         user_id,
         window_start,
@@ -661,31 +661,9 @@ pub(super) async fn fetch_busy_times_for_user_opts(
     .unwrap_or_default()
 }
 
-/// [`fetch_busy_times_for_user`] for booking-time checks: a failed read is an
-/// error, never "no busy time".
-pub(super) async fn try_fetch_busy_times_for_user(
-    pool: &SqlitePool,
-    user_id: &str,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-    host_tz: Tz,
-    event_type_id: Option<&str>,
-) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, sqlx::Error> {
-    try_fetch_busy_times_for_user_opts(
-        pool,
-        user_id,
-        window_start,
-        window_end,
-        host_tz,
-        event_type_id,
-        None,
-        None,
-        true,
-    )
-    .await
-}
-
-/// [`fetch_busy_times_for_user_opts`] for booking-time checks.
+/// Strict entry point for integrations (MCP `get_calendar_blocks`) and every
+/// submit-time booking check: any failing query, time off included, is an
+/// error, never a partial or empty calendar someone would be booked over.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn try_fetch_busy_times_for_user_opts(
     pool: &SqlitePool,
@@ -698,7 +676,7 @@ pub(super) async fn try_fetch_busy_times_for_user_opts(
     exclude_booking_uid: Option<&str>,
     include_pending_holds: bool,
 ) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>, sqlx::Error> {
-    busy_times_for_user(
+    busy_times(
         pool,
         user_id,
         window_start,
@@ -713,9 +691,26 @@ pub(super) async fn try_fetch_busy_times_for_user_opts(
     .await
 }
 
-/// The busy-time reader behind the lenient and strict wrappers above.
+/// One busy-time query's rows: in strict mode its error, else (lenient) an
+/// empty set and a log line, so the other queries' rows still count.
+fn busy_rows<T: Default>(
+    result: Result<T, sqlx::Error>,
+    strict: bool,
+    what: &str,
+    user_id: &str,
+) -> Result<T, sqlx::Error> {
+    match result {
+        Ok(rows) => Ok(rows),
+        Err(error) if strict => Err(error),
+        Err(error) => {
+            tracing::error!(%error, %user_id, query = what, "busy-time query failed; its rows are skipped");
+            Ok(T::default())
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn busy_times_for_user(
+async fn busy_times(
     pool: &SqlitePool,
     user_id: &str,
     window_start: NaiveDateTime,
@@ -734,9 +729,7 @@ pub(super) async fn busy_times_for_user(
     // ("20260618T100000" > "20260618"), so a same-day window (window_end on the
     // same date as the event, e.g. the single-slot window in pick_group_member)
     // would silently miss the event and treat a busy member as free.
-    let end_compact = window_end.format("%Y%m%dT%H%M%S").to_string();
-    let start_compact = window_start.format("%Y%m%dT%H%M%S").to_string();
-    // ISO bounds are for the bookings sub-query below (bookings store ISO times).
+    // The bounds are built by `strftime` from the ISO ones below.
     let end_iso = window_end.format("%Y-%m-%dT%H:%M:%S").to_string();
     let start_iso = window_start.format("%Y-%m-%dT%H:%M:%S").to_string();
 
@@ -747,84 +740,76 @@ pub(super) async fn busy_times_for_user(
     // still make the booking conflict with its own calendar copy.
     let exclude_uid = exclude_booking_uid.unwrap_or("");
 
-    let events: Vec<(String, String, Option<String>)> = read_or_default(
-        sqlx::query_as(
-            "SELECT e.start_at, e.end_at, e.timezone FROM events e
+    // Events keep the wall clock of their own zone, while the window is
+    // host-local: fetch them with two days of slack (more than any two
+    // zones differ by), then test overlap after conversion below (#420).
+    let events: Result<Vec<(String, String, Option<String>)>, _> = sqlx::query_as(
+        "SELECT e.start_at, e.end_at, e.timezone FROM events e
          JOIN calendars c ON c.id = e.calendar_id
          JOIN caldav_sources cs ON cs.id = c.source_id
          JOIN accounts a ON a.id = cs.account_id
-         WHERE a.user_id = ? AND c.is_busy = 1
-           AND (NOT EXISTS (
-                    SELECT 1 FROM event_type_calendars etc
-                    JOIN calendars selected_c ON selected_c.id = etc.calendar_id
-                    JOIN caldav_sources selected_cs ON selected_cs.id = selected_c.source_id
-                    JOIN accounts selected_a ON selected_a.id = selected_cs.account_id
-                    WHERE etc.event_type_id = ? AND selected_a.user_id = ?
-                )
+         WHERE a.user_id = ? AND c.sync_enabled = 1
+           AND ((c.is_busy = 1 AND NOT EXISTS (SELECT 1 FROM event_type_calendars etc JOIN calendars sc ON sc.id = etc.calendar_id JOIN caldav_sources scs ON scs.id = sc.source_id JOIN accounts sa ON sa.id = scs.account_id WHERE etc.event_type_id = ? AND sa.user_id = ? AND sc.sync_enabled = 1))
                 OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
-           AND (e.rrule IS NULL OR e.rrule = '')
+           AND (e.rrule IS NULL OR e.rrule = '') AND e.rdate = 0
            AND (e.status IS NULL OR e.status != 'CANCELLED')
            AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
            AND (? = '' OR e.uid != ?)
-           AND e.start_at <= ? AND e.end_at >= ?",
-        )
-        .bind(user_id)
-        .bind(et_id_for_filter)
-        .bind(user_id)
-        .bind(et_id_for_filter)
-        .bind(exclude_uid)
-        .bind(exclude_uid)
-        .bind(&end_compact)
-        .bind(&start_compact)
-        .fetch_all(pool)
-        .await,
-        strict,
-        "calendar events",
-    )?;
+           AND e.start_at <= strftime('%Y%m%dT%H%M%S', ?, '+2 days')
+           AND e.end_at >= strftime('%Y%m%dT%H%M%S', ?, '-2 days')",
+    )
+    .bind(user_id)
+    .bind(et_id_for_filter)
+    .bind(user_id)
+    .bind(et_id_for_filter)
+    .bind(exclude_uid)
+    .bind(exclude_uid)
+    .bind(&end_iso)
+    .bind(&start_iso)
+    .fetch_all(pool)
+    .await;
+    let events = busy_rows(events, strict, "calendar events", user_id)?;
 
     let mut busy: Vec<(NaiveDateTime, NaiveDateTime)> = events
         .iter()
         .filter_map(|(s, e, tz)| {
             let start = convert_event_to_tz(parse_ical_datetime(s)?, tz.as_deref(), host_tz);
             let end = convert_event_to_tz(parse_ical_datetime(e)?, tz.as_deref(), host_tz);
-            Some((start, end))
+            (start <= window_end && end >= window_start).then_some((start, end))
         })
         .collect();
 
-    let end_compact_rrule = window_end.format("%Y%m%dT235959").to_string();
-    let recurring: Vec<(String, String, String, Option<String>, Option<String>)> = read_or_default(
-        sqlx::query_as(
-            "SELECT e.start_at, e.end_at, e.rrule, e.raw_ical, e.timezone FROM events e
+    // A series starts at its DTSTART, in its own zone's wall clock, which
+    // can be a day ahead of the host's: the same slack applies (#420).
+    let end_compact_rrule = window_end
+        .checked_add_signed(Duration::days(2))
+        .unwrap_or(window_end)
+        .format("%Y%m%dT235959")
+        .to_string();
+    let recurring: Result<Vec<(String, String, String, Option<String>, Option<String>)>, _> = sqlx::query_as(
+        "SELECT e.start_at, e.end_at, COALESCE(e.rrule, ''), e.raw_ical, e.timezone FROM events e
          JOIN calendars c ON c.id = e.calendar_id
          JOIN caldav_sources cs ON cs.id = c.source_id
          JOIN accounts a ON a.id = cs.account_id
-         WHERE a.user_id = ? AND c.is_busy = 1
-           AND (NOT EXISTS (
-                    SELECT 1 FROM event_type_calendars etc
-                    JOIN calendars selected_c ON selected_c.id = etc.calendar_id
-                    JOIN caldav_sources selected_cs ON selected_cs.id = selected_c.source_id
-                    JOIN accounts selected_a ON selected_a.id = selected_cs.account_id
-                    WHERE etc.event_type_id = ? AND selected_a.user_id = ?
-                )
+         WHERE a.user_id = ? AND c.sync_enabled = 1
+           AND ((c.is_busy = 1 AND NOT EXISTS (SELECT 1 FROM event_type_calendars etc JOIN calendars sc ON sc.id = etc.calendar_id JOIN caldav_sources scs ON scs.id = sc.source_id JOIN accounts sa ON sa.id = scs.account_id WHERE etc.event_type_id = ? AND sa.user_id = ? AND sc.sync_enabled = 1))
                 OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
            AND (e.status IS NULL OR e.status != 'CANCELLED')
            AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
            AND (? = '' OR e.uid != ?)
-           AND e.rrule IS NOT NULL AND e.rrule != '' AND (e.start_at <= ? OR e.start_at <= ?)",
-        )
-        .bind(user_id)
-        .bind(et_id_for_filter)
-        .bind(user_id)
-        .bind(et_id_for_filter)
-        .bind(exclude_uid)
-        .bind(exclude_uid)
-        .bind(&end_iso)
-        .bind(&end_compact_rrule)
-        .fetch_all(pool)
-        .await,
-        strict,
-        "recurring calendar events",
-    )?;
+           AND ((e.rrule IS NOT NULL AND e.rrule != '') OR e.rdate = 1) AND (e.start_at <= ? OR e.start_at <= ?)",
+    )
+    .bind(user_id)
+    .bind(et_id_for_filter)
+    .bind(user_id)
+    .bind(et_id_for_filter)
+    .bind(exclude_uid)
+    .bind(exclude_uid)
+    .bind(&end_iso)
+    .bind(&end_compact_rrule)
+    .fetch_all(pool)
+    .await;
+    let recurring = busy_rows(recurring, strict, "recurring events", user_id)?;
 
     busy.extend(expand_recurring_into_busy(
         &recurring,
@@ -834,41 +819,102 @@ pub(super) async fn busy_times_for_user(
     ));
 
     let exclude_id = exclude_booking_id.unwrap_or("");
-    // A booking makes a user busy when it is assigned to them, or when it
-    // is unassigned and they own the event type (personal bookings), or
-    // when it is an unassigned team booking (collective mode) and they are
-    // a member of that team. An assigned booking must NOT mark the event
-    // type owner busy: on a round-robin team the owner stays free when
-    // another member took the booking (#146).
+    // A booking makes a user busy when they host it (assigned to them,
+    // their own unassigned booking, or an unassigned collective booking of
+    // a team they belong to and are not excluded from, #375) or when they
+    // claimed it as a watcher (#374); see `booking_time::user_busy_bookings`.
+    // An assigned booking must NOT mark the event type owner busy: on a
+    // round-robin team the owner stays free when another member took the
+    // booking (#146).
     //
     // Pending requests count too when their own event type says so
     // (`pending_blocks_slot`, on by default): otherwise a second guest is
     // offered the slot, fills the form, and is bounced at submit, and an
     // overlapping slot on another event type could be requested as well (#234).
-    let bookings: Vec<(String, String)> = read_or_default(sqlx::query_as(&format!(
-        "SELECT CASE b.time_version WHEN 1 THEN b.start_at ELSE rtrim(b.start_at, 'Z') END AS start_at, CASE b.time_version WHEN 1 THEN b.end_at ELSE rtrim(b.end_at, 'Z') END AS end_at FROM bookings b
+    //
+    // A booking also holds its own event type's buffers, before its start
+    // and after its end (#422): the candidate's buffers alone would let a
+    // later meeting start right where an earlier one's buffer_after runs.
+    let bookings: Result<Vec<(String, String, i64, Option<String>, i64, i64)>, _> =
+        sqlx::query_as(&format!(
+            "SELECT b.start_at, b.end_at, b.time_version,
+                COALESCE(NULLIF(et.timezone, ''), u.timezone), {} FROM bookings b
          JOIN event_types et ON et.id = b.event_type_id
          JOIN accounts a ON a.id = et.account_id
+         LEFT JOIN users u ON u.id = a.user_id
          WHERE {}
-           AND b.start_at <= strftime('%Y-%m-%dT%H:%M:%S', ?, '+2 days') AND b.end_at >= strftime('%Y-%m-%dT%H:%M:%S', ?, '-2 days')
+           AND {}
            AND (? = '' OR b.id != ?)",
-        crate::booking_time::user_busy_bookings(include_pending_holds)
-    ))
-    .bind(user_id)
-    .bind(user_id)
-    .bind(user_id)
-    .bind(&end_iso)
-    .bind(&start_iso)
-    .bind(exclude_id)
-    .bind(exclude_id)
-    .fetch_all(pool)
-    .await, strict, "bookings")?;
+            crate::booking_time::BOOKING_BUFFERS,
+            crate::booking_time::user_busy_bookings(include_pending_holds),
+            crate::booking_time::BUFFERED_BOOKING_WINDOW,
+        ))
+        .bind(user_id)
+        .bind(user_id)
+        .bind(user_id)
+        .bind(user_id)
+        .bind(user_id)
+        .bind(&end_iso)
+        .bind(&start_iso)
+        .bind(exclude_id)
+        .bind(exclude_id)
+        .fetch_all(pool)
+        .await;
+    let bookings = busy_rows(bookings, strict, "bookings", user_id)?;
 
-    for (s, e) in &bookings {
-        if let Some((start, end)) = crate::booking_time::busy_range(s, e, host_tz) {
-            busy.push((start, end));
+    for (s, e, version, zone, before, after) in &bookings {
+        let legacy_tz = zone
+            .as_deref()
+            .and_then(|z| z.parse().ok())
+            .unwrap_or(Tz::UTC);
+        if let Some(range) = crate::booking_time::stored_buffered_busy_range(
+            s,
+            e,
+            *version,
+            legacy_tz,
+            host_tz,
+            (*before, *after),
+        ) {
+            busy.push(range);
         }
     }
+
+    // A Microsoft source that has not delivered its first snapshot, or a
+    // time past what its last one covered, says nothing about the host's
+    // Outlook calendar: busy, rather than free.
+    let gaps = if strict {
+        crate::commands::sync::try_microsoft_gap_intervals(
+            pool,
+            user_id,
+            window_start,
+            window_end,
+            host_tz,
+        )
+        .await?
+    } else {
+        crate::commands::sync::microsoft_gap_intervals(
+            pool,
+            user_id,
+            window_start,
+            window_end,
+            host_tz,
+        )
+        .await
+    };
+    busy.extend(gaps.into_iter().map(|(start, end, _)| (start, end)));
+
+    // Time off (#46): the user takes no bookings then, whatever the event
+    // type, so every caller of this function (slot pages, submit-time
+    // re-checks, round robin, collective, reschedule, approval, MCP's
+    // get_calendar_blocks) sees it, as an anonymous interval. Unreadable, it
+    // counts the whole window as busy on the web (fails closed) and is an
+    // error for MCP (strict).
+    busy.extend(if strict {
+        crate::time_off::try_busy_intervals(pool, user_id, window_start, window_end, host_tz)
+            .await?
+    } else {
+        crate::time_off::busy_intervals(pool, user_id, window_start, window_end, host_tz).await
+    });
 
     Ok(busy)
 }
@@ -917,6 +963,12 @@ pub(super) fn busy_source_is_free(
 
 /// Compute available slots for an event type.
 /// Caller provides pre-fetched busy times via BusySource.
+///
+/// For slot grids: a failed read degrades (logged; overrides, interval and
+/// `first_slot_only` fall back to their defaults), and stale resource feeds
+/// are refreshed first. The submit-time [`is_offered_slot`] uses the strict,
+/// cache-only [`try_compute_slots_cached`] instead.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn compute_slots(
     pool: &SqlitePool,
     et_id: &str,
@@ -926,22 +978,25 @@ pub(super) async fn compute_slots(
     min_notice: i32,
     start_offset: i32,
     days_ahead: i32,
-    booking_horizon_days: Option<i32>,
+    window: BookingWindow,
     host_tz: Tz,
     guest_tz: Tz,
     busy: BusySource,
     exclude_booking_id: Option<&str>,
 ) -> Vec<SlotDay> {
-    compute_slots_read(
-        pool,
-        et_id,
+    let shape = SlotShape {
         duration,
         buffer_before,
         buffer_after,
         min_notice,
         start_offset,
         days_ahead,
-        booking_horizon_days,
+    };
+    slots(
+        pool,
+        et_id,
+        &shape,
+        window,
         host_tz,
         guest_tz,
         busy,
@@ -949,15 +1004,20 @@ pub(super) async fn compute_slots(
         false,
     )
     .await
-    .unwrap_or_default()
+    .unwrap_or_else(|error| {
+        // Lenient mode reports no error; kept total for the type's sake.
+        tracing::error!(%error, %et_id, "slot computation failed");
+        Vec::new()
+    })
 }
 
-/// [`compute_slots`], where `strict` makes a failed read of the weekly rules,
-/// date overrides, slot interval or first-slot-only setting an error instead
-/// of a default. Shared resources are not read strictly here: the booking
-/// paths check them with [`crate::resources::check_and_pick`].
+/// [`compute_slots`] for the submit-time check, which runs under the
+/// process-wide booking lock: any failing read is an error, and shared
+/// resources are read from the cached feed events only. It never fetches a
+/// feed (network I/O under the lock would hold every booking up behind
+/// one slow feed); the booking paths refresh feeds before taking the lock.
 #[allow(clippy::too_many_arguments)]
-async fn compute_slots_read(
+pub(super) async fn try_compute_slots_cached(
     pool: &SqlitePool,
     et_id: &str,
     duration: i32,
@@ -966,29 +1026,115 @@ async fn compute_slots_read(
     min_notice: i32,
     start_offset: i32,
     days_ahead: i32,
-    booking_horizon_days: Option<i32>,
+    window: BookingWindow,
+    host_tz: Tz,
+    guest_tz: Tz,
+    busy: BusySource,
+    exclude_booking_id: Option<&str>,
+) -> Result<Vec<SlotDay>, sqlx::Error> {
+    let shape = SlotShape {
+        duration,
+        buffer_before,
+        buffer_after,
+        min_notice,
+        start_offset,
+        days_ahead,
+    };
+    slots(
+        pool,
+        et_id,
+        &shape,
+        window,
+        host_tz,
+        guest_tz,
+        busy,
+        exclude_booking_id,
+        true,
+    )
+    .await
+}
+
+/// An event type's slot geometry, as [`compute_slots`] takes it.
+struct SlotShape {
+    duration: i32,
+    buffer_before: i32,
+    buffer_after: i32,
+    min_notice: i32,
+    start_offset: i32,
+    days_ahead: i32,
+}
+
+/// The read of a strict slot computation's query, or (lenient) its default
+/// and a log line.
+fn slot_read<T>(
+    result: Result<T, sqlx::Error>,
+    strict: bool,
+    what: &str,
+    et_id: &str,
+    default: T,
+) -> Result<T, sqlx::Error> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) if strict => Err(error),
+        Err(error) => {
+            tracing::error!(%error, %et_id, query = what, "slot query failed; using its default");
+            Ok(default)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn slots(
+    pool: &SqlitePool,
+    et_id: &str,
+    shape: &SlotShape,
+    window: BookingWindow,
     host_tz: Tz,
     guest_tz: Tz,
     busy: BusySource,
     exclude_booking_id: Option<&str>,
     strict: bool,
 ) -> Result<Vec<SlotDay>, sqlx::Error> {
+    let SlotShape {
+        duration,
+        buffer_before,
+        buffer_after,
+        min_notice,
+        start_offset,
+        days_ahead,
+    } = *shape;
     // Shared-resource blocking: intervals during which the event type's
     // required resources are unavailable ('all' mode: any resource busy;
     // 'round_robin': every resource busy). Extending every member's busy
     // list blocks the slot under all three BusySource semantics.
-    let now_host = chrono::Utc::now().with_timezone(&host_tz).naive_local();
-    let resource_window_end =
-        now_host + chrono::Duration::days((start_offset + days_ahead + 1) as i64);
-    let resource_block = crate::resources::blocking_intervals_for_event_type(
-        pool,
-        et_id,
-        now_host,
-        resource_window_end,
-        host_tz,
-        exclude_booking_id,
-    )
-    .await;
+    let (resource_window_start, resource_window_end) = slot_busy_window(
+        Utc::now().with_timezone(&host_tz).date_naive(),
+        start_offset,
+        days_ahead,
+        buffer_before,
+        buffer_after,
+    );
+    let resource_block = if strict {
+        crate::resources::try_cached_blocking_intervals_for_event_type(
+            pool,
+            et_id,
+            resource_window_start,
+            resource_window_end,
+            host_tz,
+            exclude_booking_id,
+        )
+        .await?
+    } else {
+        crate::resources::blocking_intervals_for_event_type(
+            pool,
+            et_id,
+            resource_window_start,
+            resource_window_end,
+            host_tz,
+            exclude_booking_id,
+        )
+        .await
+    };
     let busy = if resource_block.is_empty() {
         busy
     } else {
@@ -1012,7 +1158,8 @@ async fn compute_slots_read(
         }
     };
 
-    let rules: Vec<(i32, String, String)> = read_or_default(
+    // No rules means no slots, in either mode.
+    let rules: Vec<(i32, String, String)> = slot_read(
         sqlx::query_as(
             "SELECT day_of_week, start_time, end_time FROM availability_rules WHERE event_type_id = ?",
         )
@@ -1021,10 +1168,12 @@ async fn compute_slots_read(
         .await,
         strict,
         "availability rules",
+        et_id,
+        Vec::new(),
     )?;
 
     // Fetch availability overrides for this event type
-    let overrides: Vec<(String, Option<String>, Option<String>, i32)> = read_or_default(
+    let overrides: Vec<(String, Option<String>, Option<String>, i32)> = slot_read(
         sqlx::query_as(
             "SELECT date, start_time, end_time, is_blocked FROM availability_overrides WHERE event_type_id = ? ORDER BY date, start_time",
         )
@@ -1033,20 +1182,23 @@ async fn compute_slots_read(
         .await,
         strict,
         "availability overrides",
+        et_id,
+        Vec::new(),
     )?;
 
+    // One read for the two per-event-type slot settings.
     // slot_interval_min overrides the cursor step. NULL = use duration (legacy behavior).
-    let slot_interval: Option<i32> = read_or_default(
-        sqlx::query_scalar::<_, Option<i32>>(
-            "SELECT slot_interval_min FROM event_types WHERE id = ?",
-        )
-        .bind(et_id)
-        .fetch_optional(pool)
-        .await,
+    let settings: Option<(Option<i32>, i32)> = slot_read(
+        sqlx::query_as("SELECT slot_interval_min, first_slot_only FROM event_types WHERE id = ?")
+            .bind(et_id)
+            .fetch_optional(pool)
+            .await,
         strict,
-        "slot interval",
-    )?
-    .flatten();
+        "slot settings",
+        et_id,
+        None,
+    )?;
+    let (slot_interval, first_only) = settings.unwrap_or((None, 0));
     let interval = slot_interval.filter(|v| *v > 0).unwrap_or(duration);
 
     let mut result = compute_slots_from_rules(
@@ -1058,7 +1210,7 @@ async fn compute_slots_read(
         min_notice,
         start_offset,
         days_ahead,
-        booking_horizon_days,
+        window,
         host_tz,
         guest_tz,
         busy,
@@ -1068,20 +1220,10 @@ async fn compute_slots_read(
     // Drop slots whose host-local period already meets/exceeds a configured
     // frequency cap. The submit-time check (would_exceed_frequency_limit)
     // stays as a backstop for the race where two guests grab the last slot
-    // at the same instant.
+    // at the same instant. Fails closed on its own (hides the slots).
     apply_frequency_limit_filter(pool, et_id, &mut result).await;
 
     // If first_slot_only is enabled, keep only the earliest slot per day
-    let first_only: i32 = read_or_default(
-        sqlx::query_scalar::<_, i32>("SELECT first_slot_only FROM event_types WHERE id = ?")
-            .bind(et_id)
-            .fetch_optional(pool)
-            .await,
-        strict,
-        "first slot only",
-    )?
-    .unwrap_or(0);
-
     if first_only != 0 {
         for day in &mut result {
             day.slots.truncate(1);
@@ -1095,7 +1237,7 @@ async fn compute_slots_read(
 /// the target's host-local day, two days either side (a guest's calendar day
 /// can straddle up to three host days, and `first_slot_only` keeps the first
 /// slot per guest day), never before today. `busy_start`/`busy_end` is the
-/// window the caller fetches busy times for, padded by a day so buffers at
+/// window the caller fetches busy times for, padded so buffers at
 /// the edges see the same events the slot page does.
 pub(super) struct OfferedSlotWindow {
     pub(super) start_offset: i32,
@@ -1104,21 +1246,25 @@ pub(super) struct OfferedSlotWindow {
     pub(super) busy_end: NaiveDateTime,
 }
 
-pub(super) fn offered_slot_window(host_tz: Tz, slot_start: NaiveDateTime) -> OfferedSlotWindow {
+pub(super) fn offered_slot_window(
+    host_tz: Tz,
+    slot_start: NaiveDateTime,
+    before: i32,
+    after: i32,
+) -> OfferedSlotWindow {
     let today = Utc::now().with_timezone(&host_tz).naive_local().date();
     // Booking forms cap the date at a year ahead before this runs, so the
     // day count always fits.
     let target = (slot_start.date() - today).num_days().clamp(-1, 100_000) as i32;
     let start_offset = (target - 2).max(0);
     let end_offset = (target + 2).max(start_offset);
-    let day = |offset: i32| today + Duration::days(offset as i64);
+    let days_ahead = end_offset - start_offset + 1;
+    let (busy_start, busy_end) = slot_busy_window(today, start_offset, days_ahead, before, after);
     OfferedSlotWindow {
         start_offset,
-        days_ahead: end_offset - start_offset + 1,
-        busy_start: day(start_offset - 1).and_time(NaiveTime::MIN),
-        busy_end: day(end_offset + 1)
-            .and_hms_opt(23, 59, 59)
-            .unwrap_or_else(|| day(end_offset + 1).and_time(NaiveTime::MIN)),
+        days_ahead,
+        busy_start,
+        busy_end,
     }
 }
 
@@ -1129,8 +1275,8 @@ pub(super) fn offered_slot_window(host_tz: Tz, slot_start: NaiveDateTime) -> Off
 /// times in `busy` (fetched by the caller over `window`, with the same
 /// [`BusySource`] shape as the slot page for that URL). A submitted time is
 /// only ever a claim about what the page showed; this is what makes the
-/// server hold the page to it. Every read is strict: an error refuses the
-/// booking rather than dropping a date override or the booking window.
+/// server hold the page to it. Runs under the booking lock: any failing read
+/// is an error, and resource feeds are read from the cache, never fetched.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn is_offered_slot(
     pool: &SqlitePool,
@@ -1146,8 +1292,8 @@ pub(super) async fn is_offered_slot(
     exclude_booking_id: Option<&str>,
     slot_start: NaiveDateTime,
 ) -> Result<bool, sqlx::Error> {
-    let horizon = try_get_booking_horizon(pool, et_id).await?;
-    let days = compute_slots_read(
+    let booking_window = try_get_booking_window(pool, et_id).await?;
+    let days = try_compute_slots_cached(
         pool,
         et_id,
         duration,
@@ -1156,12 +1302,11 @@ pub(super) async fn is_offered_slot(
         min_notice,
         window.start_offset,
         window.days_ahead,
-        horizon,
+        booking_window,
         host_tz,
         guest_tz,
         busy,
         exclude_booking_id,
-        true,
     )
     .await?;
     let date = slot_start.format("%Y-%m-%d").to_string();
@@ -1185,22 +1330,32 @@ pub(super) async fn team_busy_source(
     window_end: NaiveDateTime,
     host_tz: Tz,
 ) -> BusySource {
-    // Lenient reads never fail; were one to, an empty roster is never free.
-    team_busy(
-        pool,
-        et_id,
-        team_id,
-        collective,
-        window_start,
-        window_end,
-        host_tz,
-        false,
-    )
-    .await
-    .unwrap_or_else(|_| BusySource::Team(HashMap::new()))
+    let mut member_busy = HashMap::new();
+    for user_id in team_member_ids(pool, et_id, team_id).await {
+        let mut busy = fetch_busy_times_for_user(
+            pool,
+            &user_id,
+            window_start,
+            window_end,
+            host_tz,
+            Some(et_id),
+        )
+        .await;
+        // Members without explicit hours in user_availability_rules come back
+        // unconstrained (user_avail_as_busy short-circuits to an empty Vec),
+        // so this never plants a surprise 9-17 default.
+        busy.extend(user_avail_as_busy(pool, &user_id, window_start, window_end, host_tz).await);
+        member_busy.insert(user_id, busy);
+    }
+    if collective {
+        BusySource::Team(member_busy)
+    } else {
+        BusySource::Group(member_busy)
+    }
 }
 
-/// [`team_busy_source`] for booking-time checks: a failed read is an error.
+/// [`team_busy_source`] for the submit-time booking check: any read that
+/// fails is an error, never a member who looks free.
 pub(super) async fn try_team_busy_source(
     pool: &SqlitePool,
     et_id: &str,
@@ -1210,55 +1365,19 @@ pub(super) async fn try_team_busy_source(
     window_end: NaiveDateTime,
     host_tz: Tz,
 ) -> Result<BusySource, sqlx::Error> {
-    team_busy(
-        pool,
-        et_id,
-        team_id,
-        collective,
-        window_start,
-        window_end,
-        host_tz,
-        true,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn team_busy(
-    pool: &SqlitePool,
-    et_id: &str,
-    team_id: &str,
-    collective: bool,
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-    host_tz: Tz,
-    strict: bool,
-) -> Result<BusySource, sqlx::Error> {
     let mut member_busy = HashMap::new();
-    let member_ids = read_or_default(
-        team_member_ids_read(pool, et_id, team_id).await,
-        strict,
-        "team members",
-    )?;
-    for user_id in member_ids {
-        let mut busy = busy_times_for_user(
+    for user_id in try_team_member_ids(pool, et_id, team_id).await? {
+        let mut busy = try_fetch_busy_times_for_user(
             pool,
             &user_id,
             window_start,
             window_end,
             host_tz,
             Some(et_id),
-            None,
-            None,
-            true,
-            strict,
         )
         .await?;
-        // Members without explicit hours in user_availability_rules come back
-        // unconstrained (user_avail_as_busy short-circuits to an empty Vec),
-        // so this never plants a surprise 9-17 default.
         busy.extend(
-            user_avail_busy(pool, &user_id, window_start, window_end, host_tz, strict).await?,
+            try_user_avail_as_busy(pool, &user_id, window_start, window_end, host_tz).await?,
         );
         member_busy.insert(user_id, busy);
     }
@@ -1272,12 +1391,13 @@ async fn team_busy(
 /// The members a team event type can be booked with: enabled, and not
 /// excluded from this event type by a zero weight.
 pub(super) async fn team_member_ids(pool: &SqlitePool, et_id: &str, team_id: &str) -> Vec<String> {
-    team_member_ids_read(pool, et_id, team_id)
+    try_team_member_ids(pool, et_id, team_id)
         .await
         .unwrap_or_default()
 }
 
-async fn team_member_ids_read(
+/// [`team_member_ids`], with an unreadable roster as an error.
+async fn try_team_member_ids(
     pool: &SqlitePool,
     et_id: &str,
     team_id: &str,
@@ -1306,22 +1426,23 @@ pub(super) async fn dynamic_group_busy_source(
     window_end: NaiveDateTime,
     host_tz: Tz,
 ) -> BusySource {
-    // Lenient reads never fail; were one to, an empty roster is never free.
-    dynamic_group_busy(
-        pool,
-        et_id,
-        user_ids,
-        window_start,
-        window_end,
-        host_tz,
-        false,
-    )
-    .await
-    .unwrap_or_else(|_| BusySource::Team(HashMap::new()))
+    let mut member_busy = HashMap::new();
+    for (i, user_id) in user_ids.iter().enumerate() {
+        let et_filter = if i == 0 { Some(et_id) } else { None };
+        let mut busy =
+            fetch_busy_times_for_user(pool, user_id, window_start, window_end, host_tz, et_filter)
+                .await;
+        if i > 0 {
+            ensure_user_avail_seeded(pool, user_id).await;
+            busy.extend(user_avail_as_busy(pool, user_id, window_start, window_end, host_tz).await);
+        }
+        member_busy.insert(user_id.clone(), busy);
+    }
+    BusySource::Team(member_busy)
 }
 
-/// [`dynamic_group_busy_source`] for booking-time checks: a failed read is an
-/// error.
+/// [`dynamic_group_busy_source`] for the submit-time booking check: any read
+/// that fails is an error, never a participant who looks free.
 pub(super) async fn try_dynamic_group_busy_source(
     pool: &SqlitePool,
     et_id: &str,
@@ -1330,47 +1451,22 @@ pub(super) async fn try_dynamic_group_busy_source(
     window_end: NaiveDateTime,
     host_tz: Tz,
 ) -> Result<BusySource, sqlx::Error> {
-    dynamic_group_busy(
-        pool,
-        et_id,
-        user_ids,
-        window_start,
-        window_end,
-        host_tz,
-        true,
-    )
-    .await
-}
-
-async fn dynamic_group_busy(
-    pool: &SqlitePool,
-    et_id: &str,
-    user_ids: &[String],
-    window_start: NaiveDateTime,
-    window_end: NaiveDateTime,
-    host_tz: Tz,
-    strict: bool,
-) -> Result<BusySource, sqlx::Error> {
     let mut member_busy = HashMap::new();
     for (i, user_id) in user_ids.iter().enumerate() {
         let et_filter = if i == 0 { Some(et_id) } else { None };
-        let mut busy = busy_times_for_user(
+        let mut busy = try_fetch_busy_times_for_user(
             pool,
             user_id,
             window_start,
             window_end,
             host_tz,
             et_filter,
-            None,
-            None,
-            true,
-            strict,
         )
         .await?;
         if i > 0 {
             ensure_user_avail_seeded(pool, user_id).await;
             busy.extend(
-                user_avail_busy(pool, user_id, window_start, window_end, host_tz, strict).await?,
+                try_user_avail_as_busy(pool, user_id, window_start, window_end, host_tz).await?,
             );
         }
         member_busy.insert(user_id.clone(), busy);
@@ -1557,6 +1653,7 @@ pub(super) fn frequency_period_range(
             (start, end)
         }
         "week" => {
+            // Weeks start on Sunday, as on every calendar Cascade shows.
             let weekday = date.weekday().num_days_from_sunday();
             let week_start = date - Duration::days(weekday as i64);
             let start = week_start.and_hms_opt(0, 0, 0).unwrap();
@@ -1664,12 +1761,17 @@ pub(super) fn compute_slots_from_rules(
     min_notice: i32,
     start_offset: i32,
     days_ahead: i32,
-    booking_horizon_days: Option<i32>,
+    window: BookingWindow,
     host_tz: Tz,
     guest_tz: Tz,
     busy: BusySource,
     overrides: &[(String, Option<String>, Option<String>, i32)],
 ) -> Vec<SlotDay> {
+    // Older clients could store a buffer beyond the busy-time lookup.
+    // Never offer an unchecked slot or silently shorten that buffer.
+    if !crate::booking_window::valid_buffers(buffer_before, buffer_after) {
+        return Vec::new();
+    }
     let now_host = Utc::now().with_timezone(&host_tz).naive_local();
     let min_start = Utc::now() + Duration::minutes(min_notice as i64);
 
@@ -1677,15 +1779,22 @@ pub(super) fn compute_slots_from_rules(
     let slot_step = Duration::minutes(interval.max(1) as i64);
     let mut result = Vec::new();
 
-    for day_offset in start_offset..(start_offset + days_ahead) {
-        // Rolling booking horizon. `day_offset` counts days from today in the
-        // host timezone, which is exactly what the horizon bounds, so it can
-        // be compared directly. Offsets only increase, so stop rather than skip.
-        if booking_horizon_days.is_some_and(|days| day_offset > days) {
+    // Booking window: the rolling horizon intersected with the bookable date
+    // range. `day_offset` counts days from today in the host timezone, the
+    // same calendar the window bounds, so days before the range are skipped
+    // by starting the loop at its first day rather than filtering each one.
+    let (first_date, last_date) = window.effective_date_bounds(now_host.date());
+    let first_offset = (first_date - now_host.date())
+        .num_days()
+        .min(i32::MAX as i64) as i32;
+
+    for day_offset in start_offset.max(first_offset)..(start_offset + days_ahead) {
+        let date = now_host.date() + Duration::days(day_offset as i64);
+
+        // Offsets only increase, so stop rather than skip once past the end.
+        if date > last_date {
             break;
         }
-
-        let date = now_host.date() + Duration::days(day_offset as i64);
         let date_str = date.format("%Y-%m-%d").to_string();
 
         // Check availability overrides for this date
@@ -1694,29 +1803,18 @@ pub(super) fn compute_slots_from_rules(
             .filter(|(d, _, _, _)| *d == date_str)
             .collect();
 
-        // If any override blocks this day, skip entirely
-        if day_overrides.iter().any(|(_, _, _, blocked)| *blocked != 0) {
-            continue;
-        }
-
-        // Build time windows: use custom hours if overrides exist, else weekly rules
-        let windows: Vec<(String, String)> = if !day_overrides.is_empty() {
-            // Custom hours overrides replace weekly rules
-            day_overrides
-                .iter()
-                .filter_map(|(_, s, e, _)| match (s, e) {
-                    (Some(start), Some(end)) => Some((start.clone(), end.clone())),
-                    _ => None,
-                })
-                .collect()
-        } else {
-            let weekday = date.weekday().num_days_from_sunday() as i32;
-            rules
-                .iter()
-                .filter(|(d, _, _)| *d == weekday)
-                .map(|(_, s, e)| (s.clone(), e.clone()))
-                .collect()
-        };
+        let day_overrides: Vec<crate::availability_rules::DayOverride> = day_overrides
+            .iter()
+            .map(|(_, s, e, b)| (s.clone(), e.clone(), *b))
+            .collect();
+        let weekday = date.weekday().num_days_from_sunday() as i32;
+        let weekly: Vec<(String, String)> = rules
+            .iter()
+            .filter(|(d, _, _)| *d == weekday)
+            .map(|(_, s, e)| (s.clone(), e.clone()))
+            .collect();
+        // Blocked date: none; custom hours replace the weekly rules.
+        let windows = crate::availability_rules::effective_windows_for_day(&weekly, &day_overrides);
 
         if windows.is_empty() {
             continue;
@@ -1772,8 +1870,16 @@ pub(super) fn compute_slots_from_rules(
                     cursor += slot_step;
                     continue;
                 }
-                let buf_start = check_start - Duration::minutes(buffer_before as i64);
-                let buf_end = check_end + Duration::minutes(buffer_after as i64);
+                let Some((buf_start, buf_end)) = crate::booking_time::buffered_busy_range(
+                    &slot_start_utc.to_rfc3339(),
+                    &slot_end_utc.to_rfc3339(),
+                    host_tz,
+                    buffer_before.into(),
+                    buffer_after.into(),
+                ) else {
+                    cursor += slot_step;
+                    continue;
+                };
 
                 if busy_source_is_free(&busy, buf_start, buf_end) {
                     day_slots.push(SlotTime {
@@ -1923,61 +2029,303 @@ pub(super) fn guest_to_host_local(
     utc.with_timezone(&host_tz).naive_local()
 }
 
-/// The rolling horizon; display paths retain their lenient fallback.
-pub(super) async fn get_booking_horizon(pool: &SqlitePool, et_id: &str) -> Option<i32> {
-    try_get_booking_horizon(pool, et_id).await.ok().flatten()
+/// Load an event type's booking window. A missing row yields the unlimited
+/// default, matching how the other per-event-type lookups degrade.
+pub(super) async fn get_booking_window(pool: &SqlitePool, et_id: &str) -> BookingWindow {
+    try_get_booking_window(pool, et_id)
+        .await
+        .unwrap_or_default()
 }
 
-/// Booking-time checks must not treat a failed read as an unlimited horizon.
-pub(super) async fn try_get_booking_horizon(
+/// [`get_booking_window`], with an unreadable row as an error rather than
+/// "no bounds": what the submit-time [`is_offered_slot`] uses.
+pub(super) async fn try_get_booking_window(
     pool: &SqlitePool,
     et_id: &str,
-) -> Result<Option<i32>, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT booking_horizon_days FROM event_types WHERE id = ?",
+) -> Result<BookingWindow, sqlx::Error> {
+    let row: Option<(Option<i32>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT booking_horizon_days, bookable_from, bookable_until FROM event_types WHERE id = ?",
     )
     .bind(et_id)
     .fetch_optional(pool)
-    .await?
-    .flatten())
+    .await?;
+    Ok(match row {
+        Some((horizon_days, from, until)) => BookingWindow {
+            horizon_days,
+            bookable_from: parse_optional_date(from.as_deref()),
+            bookable_until: parse_optional_date(until.as_deref()),
+        },
+        None => BookingWindow::default(),
+    })
 }
 
-async fn slot_exceeds_booking_horizon(
+/// Why a slot on host-local `date` falls outside the event type's booking
+/// window, in `lang`, or `None` when it is inside. The submit-time backstop
+/// for the slot list, which already hides those days: a date before the
+/// range opens and one past its end (or the horizon) get different messages.
+pub(super) async fn booking_window_refusal(
     pool: &SqlitePool,
     et_id: &str,
+    date: NaiveDate,
     host_tz: Tz,
-    slot_start: NaiveDateTime,
-) -> bool {
-    horizon_last_date(
-        Utc::now().with_timezone(&host_tz).naive_local(),
-        get_booking_horizon(pool, et_id).await,
-    )
-    .is_some_and(|last| slot_start.date() > last)
+    lang: &str,
+) -> Option<String> {
+    let today = today_in(host_tz);
+    let window = get_booking_window(pool, et_id).await;
+    if window.contains(date, today) {
+        return None;
+    }
+    let (first, _) = window.effective_date_bounds(today);
+    Some(if date < first {
+        crate::i18n::translate(lang, "error-slot-not-yet-bookable", None)
+    } else {
+        crate::i18n::translate(lang, "error-slot-beyond-horizon", None)
+    })
 }
 
-/// The last host-local date a guest may book, for a given horizon.
-/// `None` horizon means unlimited, so no date is ever past it. A horizon that
-/// runs off the end of the representable calendar is unlimited for the same
-/// reason, so `checked_add_signed` degrades to `None` rather than panicking
-/// (`NaiveDate + TimeDelta` panics on overflow). The day loop in
-/// `compute_slots_from_rules` treats such a horizon as unreachable too.
-///
-/// A negative horizon is only reachable by writing the column directly, since
-/// `parse_optional_day_count` rejects one. It has to mean "nothing bookable",
-/// so it is clamped to yesterday. Left to the arithmetic, a large negative
-/// overflows to `None` and reads as unlimited, which is the wrong direction
-/// to fail in.
-pub(super) fn horizon_last_date(
-    now_host: NaiveDateTime,
-    horizon: Option<i32>,
-) -> Option<NaiveDate> {
-    horizon.and_then(|days| {
-        let date = now_host.date();
-        if days < 0 {
-            return date.pred_opt();
+/// `YYYY-MM-DD`, or blank for no bound: the shape the form's date inputs take.
+pub(super) fn format_optional_date(date: Option<NaiveDate>) -> String {
+    date.map(|d| d.format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+/// Non-blocking notices the event type form shows about a saved date range:
+/// the range has already ended, the booking horizon ends before the range
+/// starts, or existing bookings fall outside the range. Changing the range
+/// never touches existing bookings, so the host is told instead.
+pub(super) async fn booking_window_warnings(
+    pool: &SqlitePool,
+    et_id: &str,
+    window: &BookingWindow,
+    lang: &str,
+) -> Vec<minijinja::Value> {
+    let mut warnings = Vec::new();
+    if !window.has_date_range() {
+        return warnings;
+    }
+    let host_tz = get_host_tz(pool, et_id).await;
+    let today = today_in(host_tz);
+
+    if window.is_expired(today) {
+        warnings.push(context! {
+            text => crate::i18n::translate(lang, "event-type-form-bookable-range-past-warning", None),
+            link => "",
+        });
+    } else if let Some(from) = window.bookable_from {
+        let horizon_end = horizon_last_date(today.and_time(NaiveTime::MIN), window.horizon_days);
+        if let (Some(end), Some(days)) = (horizon_end, window.horizon_days) {
+            if end < from {
+                // The horizon rolls forward a day at a time, so the range's
+                // first day comes into reach `days` days before it.
+                let opens = from - Duration::days(days.max(0) as i64);
+                let mut args = fluent_bundle::FluentArgs::new();
+                args.set("date", crate::i18n::format_date(opens, lang));
+                warnings.push(context! {
+                    text => crate::i18n::translate(
+                        lang,
+                        "event-type-form-bookable-range-horizon-warning",
+                        Some(&args),
+                    ),
+                    link => "",
+                });
+            }
         }
-        date.checked_add_signed(Duration::days(days as i64))
-    })
+        // Guests can book at most a year ahead, so a range further out than
+        // that cannot be booked until it comes into reach.
+        if (from - today).num_days() > MAX_DAYS_AHEAD {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set(
+                "date",
+                crate::i18n::format_date(from - Duration::days(MAX_DAYS_AHEAD), lang),
+            );
+            warnings.push(context! {
+                text => crate::i18n::translate(
+                    lang,
+                    "event-type-form-bookable-range-too-far-warning",
+                    Some(&args),
+                ),
+                link => "",
+            });
+        }
+    }
+
+    // Same reading of legacy rows as every other bookings query: version 0
+    // timestamps are host wall clock even when they carry a trailing Z.
+    let starts: Vec<String> = sqlx::query_scalar(
+        "SELECT CASE time_version WHEN 1 THEN start_at ELSE rtrim(start_at, 'Z') END
+         FROM bookings WHERE event_type_id = ? AND status IN ('confirmed', 'pending')",
+    )
+    .bind(et_id)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let now_host = Utc::now().with_timezone(&host_tz).naive_local();
+    let outside = starts
+        .iter()
+        .filter_map(|s| crate::booking_time::local(s, host_tz, host_tz))
+        .filter(|start| *start >= now_host)
+        .filter(|start| {
+            let date = start.date();
+            window.bookable_from.is_some_and(|from| date < from)
+                || window.bookable_until.is_some_and(|until| date > until)
+        })
+        .count();
+    if outside > 0 {
+        let mut args = fluent_bundle::FluentArgs::new();
+        args.set("count", crate::i18n::number(outside as f64));
+        warnings.push(context! {
+            text => crate::i18n::translate(
+                lang,
+                "event-type-form-bookable-range-bookings-outside",
+                Some(&args),
+            ),
+            link => "/dashboard/bookings",
+        });
+    }
+    warnings
+}
+
+/// The dashboard badge for an event type's bookable date range: its label and
+/// its state ("upcoming", "active" or "expired"). `None` without a range.
+pub(super) fn date_range_badge(
+    window: &BookingWindow,
+    today: NaiveDate,
+    lang: &str,
+) -> Option<(String, &'static str)> {
+    let fmt = |d: NaiveDate| crate::i18n::format_date(d, lang);
+    let label = match (window.bookable_from, window.bookable_until) {
+        (Some(from), Some(until)) => format!("{} – {}", fmt(from), fmt(until)),
+        (Some(from), None) => {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("date", fmt(from));
+            crate::i18n::translate(lang, "event-types-badge-range-from", Some(&args))
+        }
+        (None, Some(until)) => {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("date", fmt(until));
+            crate::i18n::translate(lang, "event-types-badge-range-until", Some(&args))
+        }
+        (None, None) => return None,
+    };
+    let state = if window.is_expired(today) {
+        "expired"
+    } else if window.bookable_from.is_some_and(|from| today < from) {
+        "upcoming"
+    } else {
+        "active"
+    };
+    Some((label, state))
+}
+
+/// Drop event types whose bookable date range has ended. They stay enabled
+/// and visible in the dashboard, but public listings hide them.
+///
+/// One query for the whole listing: only an end date can expire, so it reads
+/// the end dates that are set, with the timezone each is in (the event type's
+/// own, else its owner's, as `get_host_tz`).
+pub(super) async fn without_expired<T>(
+    pool: &SqlitePool,
+    rows: Vec<T>,
+    id: impl Fn(&T) -> &String,
+) -> Vec<T> {
+    let ids: Vec<&String> = rows.iter().map(&id).collect();
+    let ids_json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+    let ends: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT et.id, et.bookable_until, COALESCE(NULLIF(et.timezone, ''), u.timezone)
+         FROM event_types et
+         LEFT JOIN accounts a ON a.id = et.account_id
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE et.bookable_until IS NOT NULL
+           AND et.id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(&ids_json)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let expired: std::collections::HashSet<String> = ends
+        .into_iter()
+        .filter(|(_, until, tz)| {
+            let window = BookingWindow {
+                bookable_until: parse_optional_date(Some(until)),
+                ..BookingWindow::default()
+            };
+            let tz = tz
+                .as_deref()
+                .and_then(|tz| tz.parse::<Tz>().ok())
+                .unwrap_or_else(server_tz);
+            window.is_expired(today_in(tz))
+        })
+        .map(|(et_id, _, _)| et_id)
+        .collect();
+    rows.into_iter()
+        .filter(|row| !expired.contains(id(row)))
+        .collect()
+}
+
+/// Where to land after saving an event type: back on its edit form when the
+/// saved date range deserves a notice (see `booking_window_warnings`), so the
+/// host actually sees it, otherwise the event types list as before.
+pub(super) async fn after_event_type_save(
+    pool: &SqlitePool,
+    et_id: &str,
+    edit_url: &str,
+    lang: &str,
+) -> Response {
+    let window = get_booking_window(pool, et_id).await;
+    if booking_window_warnings(pool, et_id, &window, lang)
+        .await
+        .is_empty()
+    {
+        Redirect::to("/dashboard/event-types").into_response()
+    } else {
+        Redirect::to(&format!("{edit_url}?saved=1")).into_response()
+    }
+}
+
+/// Template context describing an event type's bookable date range on the
+/// public slot page: the localised notice line, the first and last bookable
+/// day (for the week view's arrows), and whether the range has ended.
+pub(super) fn booking_window_ctx(
+    window: &BookingWindow,
+    host_tz: Tz,
+    guest_tz: Tz,
+    lang: &str,
+) -> minijinja::Value {
+    let today = today_in(host_tz);
+    let (first, last) = window.effective_date_bounds(today);
+    // The week view compares these with the guest's dates.
+    let first = if first > today {
+        day_start_in(first, host_tz, guest_tz)
+    } else {
+        today_in(guest_tz)
+    };
+    let last = day_end_in(last, host_tz, guest_tz);
+    let fmt = |d: NaiveDate| crate::i18n::format_date(d, lang);
+    let notice = match (window.bookable_from, window.bookable_until) {
+        (Some(from), Some(until)) => {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("from", fmt(from));
+            args.set("until", fmt(until));
+            crate::i18n::translate(lang, "slots-bookable-range-both", Some(&args))
+        }
+        (Some(from), None) => {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("from", fmt(from));
+            crate::i18n::translate(lang, "slots-bookable-range-from", Some(&args))
+        }
+        (None, Some(until)) => {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("until", fmt(until));
+            crate::i18n::translate(lang, "slots-bookable-range-until", Some(&args))
+        }
+        (None, None) => String::new(),
+    };
+    context! {
+        notice => notice,
+        first_date => first.format("%Y-%m-%d").to_string(),
+        last_date => last.format("%Y-%m-%d").to_string(),
+        expired => window.is_expired(today),
+    }
 }
 
 pub(super) async fn get_host_tz(pool: &SqlitePool, et_id: &str) -> Tz {
@@ -2005,24 +2353,8 @@ pub(super) async fn get_host_tz(pool: &SqlitePool, et_id: &str) -> Tz {
     server_tz()
 }
 
-/// Get a user's timezone from their profile. Falls back to UTC.
-async fn get_user_tz(pool: &SqlitePool, user_id: &str) -> Tz {
-    if let Some(tz_str) = sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = ?")
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-    {
-        if let Ok(tz) = tz_str.parse::<Tz>() {
-            return tz;
-        }
-    }
-    server_tz()
-}
-
 /// Deterministic default for missing timezone configuration.
-fn server_tz() -> Tz {
+pub(super) fn server_tz() -> Tz {
     Tz::UTC
 }
 
@@ -2261,6 +2593,17 @@ pub(super) fn timezone_groups(selected: &str, now: chrono::DateTime<chrono::Utc>
     result
 }
 
+/// The picker label of one zone, for pages that show the zone read-only
+/// instead of offering the picker.
+pub(super) fn timezone_label(name: &str) -> String {
+    timezone_groups(name, chrono::Utc::now())
+        .into_iter()
+        .flat_map(|g| g.options)
+        .find(|o| o.selected)
+        .map(|o| o.label)
+        .unwrap_or_else(|| name.to_string())
+}
+
 /// Heading of a timezone `<optgroup>` in the page language.
 fn timezone_group_label(lang: &str, area: Option<&str>) -> String {
     match area {
@@ -2304,6 +2647,8 @@ pub(super) struct TroubleshootQuery {
     event_type: Option<String>,
 }
 
+/// An event type the troubleshoot selector offers: the user's own, or a
+/// collective team one (every active member has to be free).
 #[derive(sqlx::FromRow)]
 struct TroubleshootEventType {
     id: String,
@@ -2321,7 +2666,7 @@ pub(super) async fn troubleshoot(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
     Query(params): Query<TroubleshootQuery>,
-) -> impl IntoResponse {
+) -> Response {
     let user = &auth_user.user;
 
     // Personal event types are always available. Collective team event types
@@ -2436,6 +2781,18 @@ pub(super) async fn troubleshoot(
     let buf_after = selected_et.buffer_after;
     let min_notice = selected_et.min_notice_min;
     let is_collective = selected_et.team_id.is_some();
+    if !crate::booking_window::valid_buffers(buf_before, buf_after) {
+        return super::booking::window_refusal_page(
+            &state,
+            auth_user.lang,
+            &format!(
+                "{} / {} (0–{})",
+                crate::i18n::translate(auth_user.lang, "etf-buffer-before", None),
+                crate::i18n::translate(auth_user.lang, "etf-buffer-after", None),
+                crate::booking_window::MAX_BUFFER_MINUTES
+            ),
+        );
+    }
 
     let host_tz = get_host_tz(&state.pool, et_id).await;
     let now_host = Utc::now().with_timezone(&host_tz).naive_local();
@@ -2448,7 +2805,7 @@ pub(super) async fn troubleshoot(
     // Match the public collective path exactly: disabled members and members
     // with an event-type weight of zero do not participate.
     let availability_users: Vec<(String, String)> = if let Some(team_id) = &selected_et.team_id {
-        sqlx::query_as(
+        match sqlx::query_as(
             "SELECT u.id, u.name FROM users u
              JOIN team_members tm ON tm.user_id = u.id
              LEFT JOIN event_type_member_weights etw
@@ -2461,19 +2818,34 @@ pub(super) async fn troubleshoot(
         .bind(team_id)
         .fetch_all(&state.pool)
         .await
-        .unwrap_or_default()
+        {
+            Ok(members) => members,
+            Err(e) => return internal_error_response("troubleshoot members", &e),
+        }
     } else {
         vec![(user.id.clone(), user.name.clone())]
     };
+    // What a teammate's busy time is called: whose it is and what kind,
+    // never the title, guest, calendar or note behind it.
+    let unavailable = |name: &str| {
+        tr1(
+            auth_user.lang,
+            "troubleshoot-member-unavailable",
+            "name",
+            name,
+        )
+    };
+    let event_kind =
+        crate::i18n::translate(auth_user.lang, "troubleshoot-legend-calendar-event", None);
 
-    let booking_horizon = get_booking_horizon(&state.pool, et_id).await;
+    let booking_window = get_booking_window(&state.pool, et_id).await;
 
     // Always sync every calendar that participates in the result before
     // troubleshooting, just as the public collective slot page does.
     let mut sync_tasks = tokio::task::JoinSet::new();
     for (member_id, _) in &availability_users {
         let pool = state.pool.clone();
-        let key = state.secret_key;
+        let key = state.secret_key.clone();
         let member_id = member_id.clone();
         sync_tasks.spawn(async move {
             crate::commands::sync::sync_if_stale(&pool, &key, &member_id).await;
@@ -2519,54 +2891,48 @@ pub(super) async fn troubleshoot(
     };
 
     // Busy events for this date — enriched with title + calendar name
-    let day_start_compact = target_date.format("%Y%m%d").to_string();
-    let day_end_compact = (target_date + Duration::days(1))
-        .format("%Y%m%d")
-        .to_string();
     let day_start_iso = target_date.format("%Y-%m-%dT00:00:00").to_string();
     let day_end_iso = target_date.format("%Y-%m-%dT23:59:59").to_string();
 
-    // Non-recurring busy events for this date
+    // Non-recurring busy events for this date. Events keep their own zone's
+    // wall clock, so they are fetched with two days of slack and kept below
+    // only when they reach the day once converted (#420).
     let mut busy_events: Vec<(String, String, Option<String>, Option<String>)> = Vec::new();
     for (member_id, member_name) in &availability_users {
         let raw_busy_events: Vec<(
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )> = sqlx::query_as(
-            "SELECT e.start_at, e.end_at, e.summary, c.display_name, e.timezone
-             FROM events e
-             JOIN calendars c ON c.id = e.calendar_id
-             JOIN caldav_sources cs ON cs.id = c.source_id
-             JOIN accounts a ON a.id = cs.account_id
-             WHERE a.user_id = ? AND c.is_busy = 1
-               AND (NOT EXISTS (
-                        SELECT 1 FROM event_type_calendars etc
-                        JOIN calendars selected_c ON selected_c.id = etc.calendar_id
-                        JOIN caldav_sources selected_cs ON selected_cs.id = selected_c.source_id
-                        JOIN accounts selected_a ON selected_a.id = selected_cs.account_id
-                        WHERE etc.event_type_id = ? AND selected_a.user_id = ?
-                    )
-                    OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
-               AND (e.rrule IS NULL OR e.rrule = '')
-               AND (e.status IS NULL OR e.status != 'CANCELLED')
-               AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
-               AND ((e.start_at < ? AND e.end_at > ?) OR (e.start_at < ? AND e.end_at > ?))
-             ORDER BY e.start_at",
-        )
-        .bind(member_id)
-        .bind(et_id)
-        .bind(member_id)
-        .bind(et_id)
-        .bind(&day_end_compact)
-        .bind(&day_start_compact)
-        .bind(&day_end_iso)
-        .bind(&day_start_iso)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default();
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT e.start_at, e.end_at, e.summary, c.display_name, e.timezone
+         FROM events e
+         JOIN calendars c ON c.id = e.calendar_id
+         JOIN caldav_sources cs ON cs.id = c.source_id
+         JOIN accounts a ON a.id = cs.account_id
+         WHERE a.user_id = ? AND c.sync_enabled = 1
+           AND ((c.is_busy = 1 AND NOT EXISTS (SELECT 1 FROM event_type_calendars etc JOIN calendars sc ON sc.id = etc.calendar_id JOIN caldav_sources scs ON scs.id = sc.source_id JOIN accounts sa ON sa.id = scs.account_id WHERE etc.event_type_id = ? AND sa.user_id = ? AND sc.sync_enabled = 1))
+                OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
+           AND (e.rrule IS NULL OR e.rrule = '') AND e.rdate = 0
+           AND (e.status IS NULL OR e.status != 'CANCELLED')
+           AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
+           AND ((e.start_at < ? AND e.end_at > ?)
+                OR (e.start_at <= strftime('%Y%m%dT%H%M%S', ?, '+2 days')
+                    AND e.end_at >= strftime('%Y%m%dT%H%M%S', ?, '-2 days')))
+         ORDER BY e.start_at",
+    )
+    .bind(member_id)
+    .bind(et_id)
+    .bind(member_id)
+    .bind(et_id)
+    .bind(&day_end_iso)
+    .bind(&day_start_iso)
+    .bind(&day_end_iso)
+    .bind(&day_start_iso)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
 
         busy_events.extend(raw_busy_events.iter().filter_map(
             |(s, e, summary, cal_name, event_tz)| {
@@ -2574,16 +2940,28 @@ pub(super) async fn troubleshoot(
                     convert_event_to_tz(parse_ical_datetime(s)?, event_tz.as_deref(), host_tz);
                 let end =
                     convert_event_to_tz(parse_ical_datetime(e)?, event_tz.as_deref(), host_tz);
+                // Keep an event of the day before or after when this type's
+                // buffers reach into the day, as the slot grid does. An event
+                // that only touches the day at a midnight (an absence ending at
+                // 00:00) takes none of it, buffers included.
+                let day_start = target_date.and_time(NaiveTime::MIN);
+                // Around an event, the slot grid blocks this type's buffer_after
+                // before it and its buffer_before after it.
+                if end + Duration::minutes(buf_before as i64) <= day_start
+                    || start - Duration::minutes(buf_after as i64) >= day_start + Duration::days(1)
+                {
+                    return None;
+                }
                 Some((
                     start.format("%Y-%m-%dT%H:%M:%S").to_string(),
                     end.format("%Y-%m-%dT%H:%M:%S").to_string(),
                     if is_collective {
-                        Some(format!("{} unavailable", member_name))
+                        Some(unavailable(member_name))
                     } else {
                         summary.clone()
                     },
                     if is_collective {
-                        Some("Calendar conflict".to_string())
+                        Some(event_kind.clone())
                     } else {
                         cal_name.clone()
                     },
@@ -2593,146 +2971,172 @@ pub(super) async fn troubleshoot(
     }
 
     // Recurring busy events — expand into this date
-    let ts_window_start = target_date
-        .and_hms_opt(0, 0, 0)
-        .unwrap_or(target_date.and_time(NaiveTime::MIN));
+    // Widened by this type's buffers, so an occurrence just outside the day
+    // whose buffer reaches into it is kept, as for single events.
+    let ts_window_start =
+        target_date.and_time(NaiveTime::MIN) - Duration::minutes(buf_before as i64);
     let ts_window_end = target_date
         .and_hms_opt(23, 59, 59)
-        .unwrap_or(target_date.and_time(NaiveTime::MIN));
+        .unwrap_or(target_date.and_time(NaiveTime::MIN))
+        + Duration::minutes(buf_after as i64);
     for (member_id, member_name) in &availability_users {
         let recurring_events: Vec<(
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )> = sqlx::query_as(
-            "SELECT e.start_at, e.end_at, e.rrule, e.raw_ical, e.summary, c.display_name, e.timezone
-             FROM events e
-             JOIN calendars c ON c.id = e.calendar_id
-             JOIN caldav_sources cs ON cs.id = c.source_id
-             JOIN accounts a ON a.id = cs.account_id
-             WHERE a.user_id = ? AND c.is_busy = 1
-               AND (NOT EXISTS (
-                        SELECT 1 FROM event_type_calendars etc
-                        JOIN calendars selected_c ON selected_c.id = etc.calendar_id
-                        JOIN caldav_sources selected_cs ON selected_cs.id = selected_c.source_id
-                        JOIN accounts selected_a ON selected_a.id = selected_cs.account_id
-                        WHERE etc.event_type_id = ? AND selected_a.user_id = ?
-                    )
-                    OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
-               AND (e.status IS NULL OR e.status != 'CANCELLED')
-               AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
-               AND e.rrule IS NOT NULL AND e.rrule != ''
-               AND (e.start_at <= ? OR e.start_at <= ?)",
-        )
-        .bind(member_id)
-        .bind(et_id)
-        .bind(member_id)
-        .bind(et_id)
-        .bind(&day_end_iso)
-        .bind(&day_end_compact)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default();
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT e.start_at, e.end_at, COALESCE(e.rrule, ''), e.raw_ical, e.summary, c.display_name, e.timezone
+         FROM events e
+         JOIN calendars c ON c.id = e.calendar_id
+         JOIN caldav_sources cs ON cs.id = c.source_id
+         JOIN accounts a ON a.id = cs.account_id
+         WHERE a.user_id = ? AND c.sync_enabled = 1
+           AND ((c.is_busy = 1 AND NOT EXISTS (SELECT 1 FROM event_type_calendars etc JOIN calendars sc ON sc.id = etc.calendar_id JOIN caldav_sources scs ON scs.id = sc.source_id JOIN accounts sa ON sa.id = scs.account_id WHERE etc.event_type_id = ? AND sa.user_id = ? AND sc.sync_enabled = 1))
+                OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
+           AND (e.status IS NULL OR e.status != 'CANCELLED')
+           AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
+           AND ((e.rrule IS NOT NULL AND e.rrule != '') OR e.rdate = 1)
+           AND (e.start_at <= ? OR e.start_at <= strftime('%Y%m%dT%H%M%S', ?, '+2 days'))",
+    )
+    .bind(member_id)
+    .bind(et_id)
+    .bind(member_id)
+    .bind(et_id)
+    .bind(&day_end_iso)
+    .bind(&day_end_iso)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
 
         for (s, e, rrule_str, raw_ical, summary, cal_name, event_tz) in &recurring_events {
-            if let (Some(ev_start), Some(ev_end)) = (parse_ical_datetime(s), parse_ical_datetime(e))
-            {
-                let exdates = raw_ical
-                    .as_deref()
-                    .map(|raw| crate::rrule::extract_exdates(raw, event_tz.as_deref()))
-                    .unwrap_or_default();
-                let occurrences = crate::rrule::expand_rrule(
-                    ev_start,
-                    ev_end,
-                    rrule_str,
-                    &exdates,
-                    ts_window_start,
-                    ts_window_end,
-                );
-                for (os, oe) in occurrences {
-                    let cs = convert_event_to_tz(os, event_tz.as_deref(), host_tz);
-                    let ce = convert_event_to_tz(oe, event_tz.as_deref(), host_tz);
-                    busy_events.push((
-                        cs.format("%Y-%m-%dT%H:%M:%S").to_string(),
-                        ce.format("%Y-%m-%dT%H:%M:%S").to_string(),
-                        if is_collective {
-                            Some(format!("{} unavailable", member_name))
-                        } else {
-                            summary.clone()
-                        },
-                        if is_collective {
-                            Some("Recurring calendar conflict".to_string())
-                        } else {
-                            cal_name.clone()
-                        },
-                    ));
-                }
+            // A rule calrs cannot expand is blocked as busy from its start: say
+            // so, or the host has no way to tell why the day is closed.
+            let detail = if is_collective {
+                Some(event_kind.clone())
+            } else if crate::rrule::is_supported(rrule_str) {
+                cal_name.clone()
+            } else {
+                Some(tr1(
+                    auth_user.lang,
+                    "troubleshoot-detail-unsupported-recurrence",
+                    "calendar",
+                    cal_name.as_deref().unwrap_or_default(),
+                ))
+            };
+            for (cs, ce) in crate::rrule::occurrences_in(
+                s,
+                e,
+                rrule_str,
+                raw_ical.as_deref(),
+                event_tz.as_deref(),
+                ts_window_start,
+                ts_window_end,
+                host_tz,
+            ) {
+                busy_events.push((
+                    cs.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                    ce.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                    if is_collective {
+                        Some(unavailable(member_name))
+                    } else {
+                        summary.clone()
+                    },
+                    detail.clone(),
+                ));
             }
         }
     }
 
     // Bookings for this date: the same bookings that make this user busy on
     // the slot pages (their own, the ones assigned to them on someone else's
-    // team event type, unassigned collective ones, and held pending requests).
-    // Cascade: a collective event type checks every available member.
-    let busy_bookings_sql = format!(
-        "SELECT CASE b.time_version WHEN 1 THEN b.start_at ELSE rtrim(b.start_at, 'Z') END AS start_at, CASE b.time_version WHEN 1 THEN b.end_at ELSE rtrim(b.end_at, 'Z') END AS end_at, b.guest_name, et.title, b.status
+    // team event type, unassigned collective ones, the ones they claimed as a
+    // watcher, and held pending requests). `claimed` is 1 for a booking the
+    // user is busy for only because they claimed it, so it is labelled so.
+    // Each booking comes with its own event type's buffers (#422).
+    #[allow(clippy::type_complexity)]
+    let mut bookings: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<String>,
+    )> = Vec::new();
+    for (member_id, member_name) in &availability_users {
+        #[allow(clippy::type_complexity)]
+        // A legacy booking is read in its own event type's zone (else its
+        // owner's), as the slot grid reads it in `busy_times`.
+        let member_bookings: Vec<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+        )> = sqlx::query_as(&format!(
+            "SELECT b.start_at, b.end_at, b.guest_name, et.title, b.status,
+                CASE WHEN {} THEN 0 ELSE 1 END AS claimed, {},
+                b.time_version, COALESCE(NULLIF(et.timezone, ''), u.timezone)
          FROM bookings b
          JOIN event_types et ON et.id = b.event_type_id
          JOIN accounts a ON a.id = et.account_id
+         LEFT JOIN users u ON u.id = a.user_id
          WHERE {}
-           AND b.start_at < strftime('%Y-%m-%dT%H:%M:%S', ?, '+2 days') AND b.end_at > strftime('%Y-%m-%dT%H:%M:%S', ?, '-2 days')
+           AND {}
          ORDER BY b.start_at",
-        crate::booking_time::user_busy_bookings(true)
-    );
-    let mut bookings: Vec<(String, String, String, String, String)> = Vec::new();
-    if is_collective {
-        for (member_id, member_name) in &availability_users {
-            let member_bookings: Vec<(String, String, String, String, String)> =
-                sqlx::query_as(&busy_bookings_sql)
-                    .bind(member_id)
-                    .bind(member_id)
-                    .bind(member_id)
-                    .bind(&day_end_iso)
-                    .bind(&day_start_iso)
-                    .fetch_all(&state.pool)
-                    .await
-                    .unwrap_or_default();
-            bookings.extend(
-                member_bookings
-                    .into_iter()
-                    .map(|(start, end, _, _, status)| {
-                        (
-                            start,
-                            end,
-                            format!("{} unavailable", member_name),
-                            "Booking conflict".to_string(),
-                            status,
-                        )
-                    }),
-            );
-        }
-    } else {
-        bookings = sqlx::query_as(&busy_bookings_sql)
-            .bind(&user.id)
-            .bind(&user.id)
-            .bind(&user.id)
-            .bind(&day_end_iso)
-            .bind(&day_start_iso)
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default();
+            crate::booking_time::USER_HOSTS_BOOKING,
+            crate::booking_time::BOOKING_BUFFERS,
+            crate::booking_time::user_busy_bookings(true),
+            crate::booking_time::BUFFERED_BOOKING_WINDOW,
+        ))
+        .bind(member_id)
+        .bind(member_id)
+        .bind(member_id)
+        .bind(member_id)
+        .bind(member_id)
+        .bind(member_id)
+        .bind(member_id)
+        .bind(member_id)
+        .bind(member_id)
+        .bind(&day_end_iso)
+        .bind(&day_start_iso)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
+        bookings.extend(member_bookings.into_iter().map(|mut booking| {
+            if is_collective {
+                booking.2 = unavailable(member_name);
+                booking.3 =
+                    crate::i18n::translate(auth_user.lang, "troubleshoot-legend-booking", None);
+                booking.5 = 0;
+            }
+            booking
+        }));
     }
 
-    // Per-user working hours participate in collective availability. A member
-    // with no saved rules remains unconstrained, matching the public slot page.
+    // Per-user working hours take part in collective availability, as on the
+    // public slot page: a member with no saved hours is unconstrained.
     let mut working_hours_busy: Vec<(NaiveDateTime, NaiveDateTime, String)> = Vec::new();
     if is_collective {
         for (member_id, member_name) in &availability_users {
+            let label = tr1(
+                auth_user.lang,
+                "troubleshoot-member-outside-hours",
+                "name",
+                member_name,
+            );
             working_hours_busy.extend(
                 user_avail_as_busy(
                     &state.pool,
@@ -2743,14 +3147,14 @@ pub(super) async fn troubleshoot(
                 )
                 .await
                 .into_iter()
-                .map(|(start, end)| (start, end, format!("{} outside working hours", member_name))),
+                .map(|(start, end)| (start, end, label.clone())),
             );
         }
         if availability_users.is_empty() {
             working_hours_busy.push((
                 ts_window_start,
                 ts_window_end,
-                "No active team members".to_string(),
+                crate::i18n::translate(auth_user.lang, "troubleshoot-no-active-members", None),
             ));
         }
     }
@@ -2779,16 +3183,26 @@ pub(super) async fn troubleshoot(
         + 1;
 
     let display_start = NaiveTime::from_hms_opt(display_start_hour, 0, 0).unwrap_or(NaiveTime::MIN);
-    let display_end = NaiveTime::from_hms_opt(display_end_hour, 0, 0).unwrap_or(NaiveTime::MIN);
-    let total_minutes = (display_end - display_start).num_minutes() as f64;
+    // The end can be 24:00 (hours running past 23:00), which no NaiveTime
+    // holds: count in minutes, and scan a fixed number of ticks, since the
+    // cursor wraps to 00:00 after the last one.
+    let total_minutes = (f64::from(display_end_hour) - f64::from(display_start_hour)) * 60.0;
+    let tick_count = display_end_hour.saturating_sub(display_start_hour) * 4;
 
     let min_start = now_host + Duration::minutes(min_notice as i64);
 
     // This view reimplements availability for a single date and shares no code
-    // with compute_slots, so the rolling booking horizon is checked separately.
-    // The whole target date is either inside the window or outside it.
-    let beyond_horizon =
-        horizon_last_date(now_host, booking_horizon).is_some_and(|last| target_date > last);
+    // with compute_slots, so the booking window is checked separately. The
+    // whole target date is either inside it or outside it.
+    let beyond_horizon = horizon_last_date(now_host, booking_window.horizon_days)
+        .is_some_and(|last| target_date > last)
+        || target_date > now_host.date() + Duration::days(MAX_DAYS_AHEAD);
+    let outside_date_range = booking_window
+        .bookable_from
+        .is_some_and(|from| target_date < from)
+        || booking_window
+            .bookable_until
+            .is_some_and(|until| target_date > until);
 
     // Parse availability windows
     let avail_windows: Vec<(NaiveTime, NaiveTime)> = rules
@@ -2806,7 +3220,14 @@ pub(super) async fn troubleshoot(
         .filter_map(|(s, e, summary, cal)| {
             let start = parse_ical_datetime(s)?;
             let end = parse_ical_datetime(e)?;
-            let label = summary.clone().unwrap_or_else(|| "Busy".to_string());
+            // No title (a managed Exchange source keeps busy times only, and
+            // some servers send none): the anonymous label the overview uses.
+            let label = summary
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    crate::i18n::translate(auth_user.lang, "overview-ruler-unavailable", None)
+                });
             let detail = cal.clone().unwrap_or_default();
             Some((start, end, label, detail))
         })
@@ -2815,22 +3236,72 @@ pub(super) async fn troubleshoot(
     // Parse bookings into (start_dt, end_dt, label, detail)
     // A pending request is shown as such, so the host can tell a held slot
     // from a confirmed meeting.
-    let bookings_parsed: Vec<(NaiveDateTime, NaiveDateTime, String, String)> = bookings
+    #[allow(clippy::type_complexity)]
+    let bookings_parsed: Vec<(
+        NaiveDateTime,
+        NaiveDateTime,
+        String,
+        String,
+        i64,
+        i64,
+        NaiveDateTime,
+        NaiveDateTime,
+    )> = bookings
         .iter()
-        .filter_map(|(s, e, guest, et_title, status)| {
-            let (start, end) = crate::booking_time::busy_range(s, e, host_tz)?;
-            let detail = if status == "pending" {
-                tr1(
-                    auth_user.lang,
-                    "troubleshoot-detail-pending-request",
-                    "title",
-                    et_title,
-                )
-            } else {
-                et_title.clone()
-            };
-            Some((start, end, guest.clone(), detail))
-        })
+        .filter_map(
+            |(s, e, guest, et_title, status, claimed, before, after, version, zone)| {
+                let legacy_tz = zone
+                    .as_deref()
+                    .and_then(|z| z.parse().ok())
+                    .unwrap_or(Tz::UTC);
+                let (start, end) = crate::booking_time::stored_buffered_busy_range(
+                    s,
+                    e,
+                    *version,
+                    legacy_tz,
+                    host_tz,
+                    (0, 0),
+                )?;
+                let detail = if *claimed == 1 {
+                    tr1(
+                        auth_user.lang,
+                        "troubleshoot-detail-claimed-booking",
+                        "title",
+                        et_title,
+                    )
+                } else if status == "pending" {
+                    tr1(
+                        auth_user.lang,
+                        "troubleshoot-detail-pending-request",
+                        "title",
+                        et_title,
+                    )
+                } else {
+                    et_title.clone()
+                };
+                // Widen the stored instants by both sides' buffers. Padding the
+                // local endpoints here would disagree with slots across DST.
+                let (buffered_start, buffered_end) =
+                    crate::booking_time::stored_buffered_busy_range(
+                        s,
+                        e,
+                        *version,
+                        legacy_tz,
+                        host_tz,
+                        (before + i64::from(buf_after), after + i64::from(buf_before)),
+                    )?;
+                Some((
+                    start,
+                    end,
+                    guest.clone(),
+                    detail,
+                    *before,
+                    *after,
+                    buffered_start,
+                    buffered_end,
+                ))
+            },
+        )
         .collect();
 
     // Intervals where required shared resources block this event type
@@ -2859,10 +3330,42 @@ pub(super) async fn troubleshoot(
         &resource_names.join(", "),
     );
 
+    // Time off (#46), as (start, end, label, note). The user reads their own
+    // note (not an impersonating admin's); a teammate's time off on a
+    // collective event type only says who is unavailable.
+    let time_off_label = crate::i18n::translate(lang, "troubleshoot-label-time-off", None);
+    let mut time_off: Vec<(NaiveDateTime, NaiveDateTime, String, String)> = Vec::new();
+    for (member_id, member_name) in &availability_users {
+        let periods = crate::time_off::overlapping(
+            &state.pool,
+            member_id,
+            ts_window_start.and_utc() - Duration::days(2),
+            ts_window_end.and_utc() + Duration::days(2),
+        )
+        .await
+        .unwrap_or_default();
+        time_off.extend(periods.into_iter().map(|p| {
+            let (start, end) = crate::time_off::local_range(p.start, p.end, host_tz);
+            if is_collective {
+                (start, end, unavailable(member_name), time_off_label.clone())
+            } else if auth_user.impersonation.is_some() {
+                // An admin viewing as the user does not read their notes.
+                (start, end, time_off_label.clone(), String::new())
+            } else {
+                (
+                    start,
+                    end,
+                    time_off_label.clone(),
+                    p.label.unwrap_or_default(),
+                )
+            }
+        }));
+    }
+
     // Scan in 15-min increments and classify each tick
     struct Tick {
         time: NaiveTime,
-        status: String, // "available", "outside", "busy_event", "booking", "buffer", "min_notice", "beyond_horizon"
+        status: String, // "available", "outside", "busy_event", "booking", "buffer", "min_notice", "beyond_horizon", "outside_date_range", "time_off", "working_hours", "resource_busy"
         label: String,
         detail: String,
     }
@@ -2871,7 +3374,7 @@ pub(super) async fn troubleshoot(
     let mut cursor = display_start;
     let tick_size = Duration::minutes(15);
 
-    while cursor < display_end {
+    for _ in 0..tick_count {
         let tick_dt = target_date.and_time(cursor);
         let tick_end = tick_dt + tick_size;
 
@@ -2899,8 +3402,8 @@ pub(super) async fn troubleshoot(
                 label: tr1(
                     lang,
                     "troubleshoot-label-min-notice",
-                    "minutes",
-                    &min_notice.to_string(),
+                    "duration",
+                    &crate::i18n::format_duration(lang, i64::from(min_notice)),
                 ),
                 detail: String::new(),
             });
@@ -2917,7 +3420,12 @@ pub(super) async fn troubleshoot(
                     lang,
                     "troubleshoot-label-beyond-horizon",
                     "days",
-                    &booking_horizon.unwrap_or(0).to_string(),
+                    // The event type's horizon, or the 366 days every
+                    // booking page stops at when it has none (or a longer one).
+                    &booking_window
+                        .horizon_days
+                        .map_or(MAX_DAYS_AHEAD, |days| (days as i64).min(MAX_DAYS_AHEAD))
+                        .to_string(),
                 ),
                 detail: String::new(),
             });
@@ -2925,10 +3433,25 @@ pub(super) async fn troubleshoot(
             continue;
         }
 
+        // 2c. Check the bookable date range
+        if outside_date_range {
+            ticks.push(Tick {
+                time: cursor,
+                status: "outside_date_range".to_string(),
+                label: crate::i18n::translate(lang, "troubleshoot-label-outside-date-range", None),
+                detail: String::new(),
+            });
+            cursor = (tick_dt + tick_size).time();
+            continue;
+        }
+
         // 3. Check calendar events (with buffers)
+        // A slot is blocked when it, widened by this type's buffers, meets
+        // the event: so buffer_after runs up to the event's start and
+        // buffer_before back from its end, as for bookings.
         let event_conflict = busy_parsed.iter().find(|(s, e, _, _)| {
-            let buf_s = *s - Duration::minutes(buf_before as i64);
-            let buf_e = *e + Duration::minutes(buf_after as i64);
+            let buf_s = *s - Duration::minutes(buf_after as i64);
+            let buf_e = *e + Duration::minutes(buf_before as i64);
             tick_dt < buf_e && tick_end > buf_s
         });
 
@@ -2949,13 +3472,15 @@ pub(super) async fn troubleshoot(
                     label: tr1(
                         lang,
                         "troubleshoot-label-buffer",
-                        "minutes",
-                        &if tick_dt < *ev_s {
-                            buf_before
-                        } else {
-                            buf_after
-                        }
-                        .to_string(),
+                        "duration",
+                        &crate::i18n::format_duration(
+                            lang,
+                            i64::from(if tick_dt < *ev_s {
+                                buf_after
+                            } else {
+                                buf_before
+                            }),
+                        ),
                     ),
                     detail: tr1(lang, "troubleshoot-detail-around", "label", ev_label),
                 });
@@ -2964,14 +3489,15 @@ pub(super) async fn troubleshoot(
             continue;
         }
 
-        // 4. Check bookings (with buffers)
-        let booking_conflict = bookings_parsed.iter().find(|(s, e, _, _)| {
-            let buf_s = *s - Duration::minutes(buf_before as i64);
-            let buf_e = *e + Duration::minutes(buf_after as i64);
-            tick_dt < buf_e && tick_end > buf_s
-        });
+        // 4. Check bookings, as the slot grid does: the booking widened by
+        // its own buffers (#422), the tick by this event type's, each on
+        // its own side (this type's buffer_after runs up to the booking's
+        // start, its buffer_before back to the booking's end).
+        let booking_conflict = bookings_parsed
+            .iter()
+            .find(|(_, _, _, _, _, _, buf_s, buf_e)| tick_dt < *buf_e && tick_end > *buf_s);
 
-        if let Some((bk_s, bk_e, bk_guest, bk_et)) = booking_conflict {
+        if let Some((bk_s, bk_e, bk_guest, bk_et, bk_before, bk_after, _, _)) = booking_conflict {
             let in_booking = tick_dt < *bk_e && tick_end > *bk_s;
             if in_booking {
                 ticks.push(Tick {
@@ -2987,13 +3513,15 @@ pub(super) async fn troubleshoot(
                     label: tr1(
                         lang,
                         "troubleshoot-label-buffer",
-                        "minutes",
-                        &if tick_dt < *bk_s {
-                            buf_before
-                        } else {
-                            buf_after
-                        }
-                        .to_string(),
+                        "duration",
+                        &crate::i18n::format_duration(
+                            lang,
+                            if tick_dt < *bk_s {
+                                bk_before + i64::from(buf_after)
+                            } else {
+                                bk_after + i64::from(buf_before)
+                            },
+                        ),
                     ),
                     detail: tr1(
                         lang,
@@ -3007,17 +3535,55 @@ pub(super) async fn troubleshoot(
             continue;
         }
 
-        // 5. Check collective members' personal working hours. Buffers must
-        // also fit inside those hours, matching compute_slots_from_rules().
-        let working_hours_conflict = working_hours_busy.iter().find(|(s, e, _)| {
-            let buf_s = *s - Duration::minutes(buf_before as i64);
-            let buf_e = *e + Duration::minutes(buf_after as i64);
+        // 4b. Check time off (with buffers, like a calendar event). After
+        // events and bookings: a booking kept inside a period is the more
+        // specific reason for its own slot.
+        let off_conflict = time_off.iter().find(|(s, e, _, _)| {
+            let buf_s = *s - Duration::minutes(buf_after as i64);
+            let buf_e = *e + Duration::minutes(buf_before as i64);
             tick_dt < buf_e && tick_end > buf_s
         });
+        if let Some((off_s, off_e, off_label, note)) = off_conflict {
+            if tick_dt < *off_e && tick_end > *off_s {
+                ticks.push(Tick {
+                    time: cursor,
+                    status: "time_off".to_string(),
+                    label: off_label.clone(),
+                    detail: note.clone(),
+                });
+            } else {
+                ticks.push(Tick {
+                    time: cursor,
+                    status: "buffer".to_string(),
+                    label: tr1(
+                        lang,
+                        "troubleshoot-label-buffer",
+                        "duration",
+                        &crate::i18n::format_duration(
+                            lang,
+                            i64::from(if tick_dt < *off_s {
+                                buf_after
+                            } else {
+                                buf_before
+                            }),
+                        ),
+                    ),
+                    detail: tr1(lang, "troubleshoot-detail-around", "label", off_label),
+                });
+            }
+            cursor = (tick_dt + tick_size).time();
+            continue;
+        }
 
-        if let Some((hours_s, hours_e, member_label)) = working_hours_conflict {
-            let outside_hours = tick_dt < *hours_e && tick_end > *hours_s;
-            if outside_hours {
+        // 5. Check collective members' own working hours. This type's buffers
+        // have to fit inside them too, as in the slot grid.
+        let hours_conflict = working_hours_busy.iter().find(|(s, e, _)| {
+            let buf_s = *s - Duration::minutes(buf_after as i64);
+            let buf_e = *e + Duration::minutes(buf_before as i64);
+            tick_dt < buf_e && tick_end > buf_s
+        });
+        if let Some((hours_s, hours_e, member_label)) = hours_conflict {
+            if tick_dt < *hours_e && tick_end > *hours_s {
                 ticks.push(Tick {
                     time: cursor,
                     status: "working_hours".to_string(),
@@ -3028,15 +3594,20 @@ pub(super) async fn troubleshoot(
                 ticks.push(Tick {
                     time: cursor,
                     status: "buffer".to_string(),
-                    label: format!(
-                        "Buffer ({}min)",
-                        if tick_dt < *hours_s {
-                            buf_before
-                        } else {
-                            buf_after
-                        }
+                    label: tr1(
+                        lang,
+                        "troubleshoot-label-buffer",
+                        "duration",
+                        &crate::i18n::format_duration(
+                            lang,
+                            i64::from(if tick_dt < *hours_s {
+                                buf_after
+                            } else {
+                                buf_before
+                            }),
+                        ),
                     ),
-                    detail: format!("Around: {}", member_label),
+                    detail: tr1(lang, "troubleshoot-detail-around", "label", member_label),
                 });
             }
             cursor = (tick_dt + tick_size).time();
@@ -3079,14 +3650,26 @@ pub(super) async fn troubleshoot(
         width_pct: f64,
     }
 
+    // Minutes from a block's start to its end; an end at 24:00 reads 00:00.
+    let span_minutes = |start: NaiveTime, end: NaiveTime| {
+        let minutes = (end - start).num_minutes();
+        (if minutes <= 0 {
+            minutes + 1440
+        } else {
+            minutes
+        }) as f64
+    };
     let mut blocks: Vec<Block> = Vec::new();
     for tick in &ticks {
         let tick_end_time = (target_date.and_time(tick.time) + tick_size).time();
         if let Some(last) = blocks.last_mut() {
-            if last.status == tick.status && last.label == tick.label {
+            // Same detail too: two adjacent time off periods with
+            // different notes stay two blocks, each with its own note.
+            if last.status == tick.status && last.label == tick.label && last.detail == tick.detail
+            {
                 last.end = tick_end_time;
                 let start_min = (last.start - display_start).num_minutes() as f64;
-                let dur_min = (last.end - last.start).num_minutes() as f64;
+                let dur_min = span_minutes(last.start, last.end);
                 last.left_pct = start_min / total_minutes * 100.0;
                 last.width_pct = dur_min / total_minutes * 100.0;
                 continue;
@@ -3110,8 +3693,8 @@ pub(super) async fn troubleshoot(
         .iter()
         .map(|b| {
             context! {
-                start => b.start.format("%-I:%M %p").to_string(),
-                end => b.end.format("%-I:%M %p").to_string(),
+                start => b.start.format("%H:%M").to_string(),
+                end => b.end.format("%H:%M").to_string(),
                 status => &b.status,
                 label => &b.label,
                 detail => &b.detail,
@@ -3128,9 +3711,7 @@ pub(super) async fn troubleshoot(
         let min_offset = (h - display_start_hour) as f64 * 60.0;
         let left_pct = min_offset / total_minutes * 100.0;
         hour_markers.push(context! {
-            label => NaiveTime::from_hms_opt(h % 24, 0, 0)
-                .map(|time| time.format("%-I %p").to_string())
-                .unwrap_or_default(),
+            label => format!("{:02}:00", h),
             left_pct => format!("{:.2}", left_pct),
         });
         h += 1;
@@ -3151,14 +3732,13 @@ pub(super) async fn troubleshoot(
                 "booking" => tr1(lang, "troubleshoot-reason-booking", "label", &b.label),
                 "buffer" => b.label.clone(),
                 "min_notice" => b.label.clone(),
-                "beyond_horizon" => b.label.clone(),
-                "working_hours" => b.label.clone(),
-                "resource_busy" => b.label.clone(),
+                "beyond_horizon" | "outside_date_range" => b.label.clone(),
+                "resource_busy" | "time_off" | "working_hours" => b.label.clone(),
                 _ => b.status.clone(),
             };
             context! {
-                start => b.start.format("%-I:%M %p").to_string(),
-                end => b.end.format("%-I:%M %p").to_string(),
+                start => b.start.format("%H:%M").to_string(),
+                end => b.end.format("%H:%M").to_string(),
                 status => &b.status,
                 reason => reason,
                 detail => &b.detail,
@@ -3174,7 +3754,7 @@ pub(super) async fn troubleshoot(
                 title => et.team_name.as_ref()
                     .map(|team_name| format!("{} — {}", et.title, team_name))
                     .unwrap_or_else(|| et.title.clone()),
-                selected => et.id == selected_et.id,
+                selected => et.id == *et_id,
             }
         })
         .collect();
@@ -3187,6 +3767,15 @@ pub(super) async fn troubleshoot(
         .to_string();
     // Troubleshoot is a dashboard page; keep English until dashboard is translated.
     let date_label = crate::i18n::format_long_date(target_date, "en");
+    // Every time reads as busy until the user's Microsoft calendar has
+    // delivered its first complete snapshot: say so rather than leave the
+    // timeline unexplained.
+    let mut calendar_not_ready = false;
+    for (member_id, _) in &availability_users {
+        calendar_not_ready |=
+            crate::commands::sync::microsoft_coverage_gap(&state.pool, member_id, Utc::now()).await
+                == Some(crate::commands::sync::CoverageGap::NotYetSynced);
+    }
 
     let tmpl = match state.templates.get_template("troubleshoot.html") {
         Ok(t) => t,
@@ -3207,6 +3796,7 @@ pub(super) async fn troubleshoot(
             has_rules => !rules.is_empty(),
             date_is_blocked => date_is_blocked,
             has_custom_hours => !day_overrides.is_empty() && !date_is_blocked,
+            calendar_not_ready => calendar_not_ready,
             blocks => blocks_ctx,
             hour_markers => hour_markers,
             breakdown => breakdown_ctx,

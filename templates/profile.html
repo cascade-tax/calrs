@@ -1,51 +1,27 @@
 {% extends "base.html" %}
-{% block title %}{{ host_name }} — Cascade{% endblock %}
-{% block head %}{% include "_profile_head.html" %}{% endblock %}
+{% block title %}{{ host_name }}, Cascade{% endblock %}
+{% block head %}{% include "partials/landing_head.html" %}{% endblock %}
 {% block content %}
-<div class="logo">{% if company_link %}<a href="{{ company_link }}" target="_blank" rel="noopener noreferrer">{% endif %}<img src="/logo" alt="" onerror="this.closest('.logo').style.display='none'">{% if company_link %}</a>{% endif %}</div>
-
-<div class="card pf-head">
-  <div class="pf-id">
-    {% if host_user_id %}
-    <div class="pf-avatar">
+<section class="lp-top">
+  {% include "partials/public_logo.html" %}
+  {%- set has_practical = hours or based_in or speaks %}
+  <header class="lp-card{% if has_practical %} has-practical{% endif %}">
+    <div class="lp-face" data-face="{{ host_name }}">
       {% if host_has_avatar %}
-        <img src="/avatar/{{ host_user_id }}" alt="" onerror="this.parentElement.textContent='{{ host_initials }}'">
+        <img src="/avatar/{{ host_user_id }}" alt="" data-initials="{{ host_initials }}" onerror="this.parentElement.textContent=this.dataset.initials">
       {% else %}
         {{ host_initials }}
       {% endif %}
     </div>
-    {% endif %}
-    <div class="pf-idt">
-      <h1 class="pf-name">{{ host_name }}</h1>
-      {% if host_title %}<p class="pf-role">{{ host_title }}</p>{% endif %}
+    <div class="lp-id">
+      <h1 class="lp-name">{{ host_name }}</h1>
+      {% if host_title %}<p class="lp-title">{{ host_title }}</p>{% endif %}
+      {% if host_bio %}<div class="lp-more lp-bio">{{ host_bio|safe }}</div>{% endif %}
     </div>
-  </div>
-  {% if host_bio %}<div class="pf-bio">{{ host_bio|safe }}</div>{% endif %}
-</div>
+    {% if has_practical %}{% include "partials/landing_about.html" %}{% endif %}
+  </header>
+</section>
 
-<p class="pf-lede">{{ t('profile-pick-event-type-invite') }}</p>
-
-{% if event_types %}
-  {% for et in event_types %}
-  <div class="card card-link et-card">
-    <div class="et-body">
-      <div class="et-head">
-        <a href="/u/{{ username }}/{{ et.slug }}" data-calrs-sync class="card-link-title"><span class="et-title">{{ et.title }}</span></a>
-        <span class="et-dur"><svg class="ic ic-sm" aria-hidden="true"><use href="#i-clock"/></svg>{{ et.duration_min }} min</span>
-      </div>
-      {% if et.description %}
-      <p class="et-desc description-clamp">{{ et.description|safe }}</p>
-      {% endif %}
-    </div>
-    <svg class="ic et-go" aria-hidden="true"><use href="#i-arrow-right"/></svg>
-  </div>
-  {% endfor %}
-{% else %}
-  <div class="card">
-    <div class="empty">
-      <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-calendar"/></svg></div>
-      <div class="empty-text">{{ t('profile-no-event-type') }}</div>
-    </div>
-  </div>
-{% endif %}
+{% with href_kind = "u", href_owner = username, href_tail = "", empty_text = t("profile-no-event-type") %}{% include "partials/landing_list.html" %}{% endwith %}
+{% include "partials/landing_script.html" %}
 {% endblock %}

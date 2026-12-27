@@ -1,14 +1,12 @@
 {% extends "base.html" %}
 
 {% block title %}{% if action == "reschedule" %}{{ t("booking-blocked-title-reschedule") }}{% else %}{{ t("booking-blocked-title-cancel") }}{% endif %}{% endblock %}
-{% block head %}{% include "_booking_action_head.html" %}{% endblock %}
 
 {% block content %}
-<div class="card">
-  <div class="action-head">
-    <div class="check check-warn"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg></div>
-    <h1>{% if action == "reschedule" %}{{ t("booking-blocked-title-reschedule") }}{% else %}{{ t("booking-blocked-title-cancel") }}{% endif %}</h1>
-    <p class="subtitle">{{ t("booking-blocked-body", minutes=notice_min | escape, host_email=host_email | escape) | safe }}</p>
-  </div>
+{% include "partials/public_logo.html" %}
+<div class="card" style="text-align: center;">
+  <div class="check" style="background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning);">!</div>
+  <h1>{% if action == "reschedule" %}{{ t("booking-blocked-title-reschedule") }}{% else %}{{ t("booking-blocked-title-cancel") }}{% endif %}</h1>
+  <p class="subtitle">{{ t("booking-blocked-body", duration=duration_words(notice_min) | escape, host_email=host_email | escape) | safe }}</p>
 </div>
 {% endblock %}

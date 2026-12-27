@@ -186,12 +186,41 @@ pub(super) fn render_html_email_in(
     footer_note: Option<&str>,
     actions: &[EmailAction],
 ) -> String {
+    render_html_email_full(
+        lang,
+        greeting,
+        message,
+        accent,
+        rows,
+        footer_note,
+        actions,
+        None,
+    )
+}
+
+/// `render_html_email_in` plus the guest footer (#223, markdown): a separated
+/// block after the content and the note, above the Cascade footer band.
+/// Only emails to a guest pass one.
+#[allow(clippy::too_many_arguments)]
+/// Labels longer than this are stacked above their value in HTML emails.
+pub(super) const STACKED_LABEL_CHARS: usize = 40;
+
+pub(super) fn render_html_email_full(
+    lang: &str,
+    greeting: &str,
+    message: &str,
+    accent: Accent,
+    rows: &[EmailRow],
+    footer_note: Option<&str>,
+    actions: &[EmailAction],
+    guest_footer: Option<&str>,
+) -> String {
+    let guest_footer_html = guest_footer_block(guest_footer);
     // Cascade: the footer band's note is the one piece of shell copy, and it
     // is written in the reader's language like the rest of the email.
     let footer_note_text = h(&t(lang, "email-footer-note"));
-    let lang = h(crate::i18n::html_lang(lang));
     let accent_color = accent.color();
-
+    let lang = h(crate::i18n::html_lang(lang));
     let details_html = if rows.is_empty() {
         String::new()
     } else {
@@ -203,13 +232,29 @@ pub(super) fn render_html_email_in(
             } else {
                 format!("border-bottom:1px solid {BORDER};")
             };
+            let label = h(&row.label);
+            // Escaped first, so the only markup a value brings is the line
+            // breaks of a multi-line note (the guest's, the hosts', #173).
+            let value = h(&row.value).replace("\r\n", "\n").replace('\n', "<br>");
+            // A long label (a host's booking question, up to 1000 characters
+            // for a consent) cannot sit in the label column: it goes above
+            // its value, across the table (#210), in running text.
+            if row.label.chars().count() > STACKED_LABEL_CHARS {
+                detail_rows.push_str(&format!(
+                    "<tr>\
+                       <td class=\"cx-value\" colspan=\"2\" style=\"padding:11px 14px;{rule}font-family:{FONT_BODY};line-height:1.5;vertical-align:top;\">\
+                         <div style=\"font-size:13px;color:{TEXT_2ND};\">{label}</div>\
+                         <div style=\"font-size:14px;color:{TEXT};margin-top:2px;\">{value}</div>\
+                       </td>\
+                     </tr>",
+                ));
+                continue;
+            }
             detail_rows.push_str(&format!(
                 "<tr>\
                    <td class=\"cx-label\" width=\"34%\" style=\"width:34%;padding:11px 14px;{rule}background:{OCEAN_LIGHT};font-family:{FONT_MONO};font-size:10px;letter-spacing:0.07em;text-transform:uppercase;color:{TEXT_MUTED};vertical-align:top;\">{label}</td>\
                    <td class=\"cx-value\" style=\"padding:11px 14px;{rule}font-family:{FONT_BODY};font-size:14px;line-height:1.5;color:{TEXT};vertical-align:top;\">{value}</td>\
                  </tr>",
-                label = h(&row.label),
-                value = h(&row.value),
             ));
         }
         format!(
@@ -293,6 +338,7 @@ pub(super) fn render_html_email_in(
           {details_html}
           {actions_html}
           {footer_html}
+          {guest_footer_html}
         </td></tr>
         <!-- Footer band -->
         <tr><td class="cx-foot" style="padding:20px 32px;background:{OCEAN_DEEP};border-radius:0 0 12px 12px;">
@@ -508,6 +554,15 @@ pub(super) fn display_time_range(start_time: &str, end_time: &str, timezone: &st
     }
 }
 
+/// `display_time` for a time or a "start – end" range a caller already joined.
+pub(super) fn display_times(times: &str) -> String {
+    times
+        .split(" \u{2013} ")
+        .map(display_time)
+        .collect::<Vec<_>>()
+        .join(" \u{2013} ")
+}
+
 /// Build the date + time strings to display in a host-targeted email.
 ///
 /// When `host_timezone` is set and differs from `guest_timezone`, the times are
@@ -599,9 +654,10 @@ pub fn calendar_links_lines(links: &CalendarLinks) -> Vec<String> {
         ));
     }
     let notice = |shown: bool, minutes: Option<i32>, key: &str| {
-        minutes
-            .filter(|m| shown && *m > 0)
-            .map(|m| ta(lang, key, [("minutes", m.to_string().as_str())]))
+        minutes.filter(|m| shown && *m > 0).map(|m| {
+            let duration = crate::i18n::format_duration_long(lang, i64::from(m));
+            ta(lang, key, [("duration", duration.as_str())])
+        })
     };
     lines.extend(notice(
         links.reschedule_url.is_some(),
@@ -641,12 +697,11 @@ pub fn generate_ics(details: &BookingDetails, method: &str) -> String {
     generate_ics_impl(details, method, false, true)
 }
 
-/// The host's copy of a new booking (upstream #462). The host is the
-/// ORGANIZER, so a `METHOD:REQUEST` (which asks its recipient to answer as an
-/// attendee) has nothing to show them: Gmail renders "Unable to load event".
-/// `PUBLISH` is an informational copy the host can import, under the same UID
-/// and SEQUENCE as the invitation and the calendar write-back. It lists no
-/// ATTENDEE (RFC 5546 3.2.1); the host email body still lists the attendees.
+/// The host's copy of a new booking (#462). The host is the ORGANIZER, so a
+/// `METHOD:REQUEST` (which asks its recipient to answer as an attendee) has
+/// nothing to show them: Gmail renders "Unable to load event". `PUBLISH` is an
+/// informational copy the host can import, under the same UID and SEQUENCE as
+/// the invitation and the calendar write-back.
 pub(super) fn generate_host_ics(details: &BookingDetails) -> String {
     generate_ics_impl(details, "PUBLISH", false, false)
 }
@@ -666,8 +721,14 @@ pub fn generate_ics_caldav(details: &BookingDetails) -> String {
 /// whatever SCHEDULE-AGENT says; the Google Meet path writes the event
 /// without them, attaches the conference, and only then adds the attendees
 /// through the Calendar API, so Google's one invitation carries the Meet.
+/// Those attendees then read its description, so it leaves the answers to
+/// the booking questions out (#210), as `calendar_event_description` does.
 pub fn generate_ics_caldav_unattended(details: &BookingDetails) -> String {
-    generate_ics_impl(details, "", true, false)
+    let shared = BookingDetails {
+        answers: Vec::new(),
+        ..details.clone()
+    };
+    generate_ics_impl(&shared, "", true, false)
 }
 
 fn generate_ics_impl(
@@ -700,28 +761,36 @@ fn generate_ics_impl(
         .as_ref()
         .filter(|n| !n.trim().is_empty())
         .map(|n| sanitize_ics(n));
-    // The guest's links ride on the write-back only: Google mails that
+    // The answers too, in the host's own copy only (#210): the emailed
+    // invite reaches the guest's attendees and their calendar servers.
+    let answers = if schedule_agent_client {
+        calendar_answer_lines(details)
+    } else {
+        Vec::new()
+    };
+    // Cascade: the guest's links ride on the write-back only: Google mails that
     // description to the attendees itself (see `calendar_links_lines`).
-    let links = details
+    let links: Vec<String> = details
         .calendar_links
         .as_ref()
         .filter(|_| schedule_agent_client)
         .map(calendar_links_lines)
-        .filter(|lines| !lines.is_empty())
-        .map(|lines| {
-            lines
-                .iter()
-                .map(|l| sanitize_ics(l))
-                .collect::<Vec<_>>()
-                .join("\\n")
-        });
-    let description: Vec<String> = notes.into_iter().chain(links).collect();
+        .unwrap_or_default()
+        .iter()
+        .map(|l| sanitize_ics(l))
+        .collect();
+    // `\n` is the escaped line break of an RFC 5545 TEXT value; a blank line
+    // separates what the guest wrote from the links.
+    let description = [notes.into_iter().chain(answers).collect::<Vec<_>>(), links]
+        .iter()
+        .filter(|block| !block.is_empty())
+        .map(|block| block.join("\\n"))
+        .collect::<Vec<_>>()
+        .join("\\n\\n");
     let description_line = if description.is_empty() {
         String::new()
     } else {
-        // `\n` is the escaped line break of an RFC 5545 TEXT value; a blank
-        // line separates what the guest wrote from the links.
-        format!("DESCRIPTION:{}\r\n", description.join("\\n\\n"))
+        format!("DESCRIPTION:{description}\r\n")
     };
     let valarm = details
         .reminder_minutes
@@ -748,14 +817,14 @@ fn generate_ics_impl(
         .map(|email| format!("ATTENDEE{sa};RSVP=TRUE:mailto:{}\r\n", sanitize_ics(email)))
         .collect();
     // RFC 5546 3.2.1: a PUBLISH carries no ATTENDEE. Only the host's copy
-    // follows it (upstream #462): the guest's calendar download, also a
-    // PUBLISH, keeps the lines it has always had.
-    let attendee_lines = if list_attendees {
+    // follows it (#462): the guest's calendar download, also a PUBLISH, keeps
+    // the lines it has always had.
+    let attendee_lines = if !list_attendees {
+        String::new()
+    } else {
         format!(
             "ATTENDEE{sa};CN={guest_name};RSVP=TRUE:mailto:{guest_email}\r\n{additional_attendee_lines}"
         )
-    } else {
-        String::new()
     };
     let dtstamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     // Convert guest-timezone times to UTC for the ICS
@@ -811,17 +880,16 @@ pub(super) fn generate_cancel_ics(details: &CancellationDetails) -> String {
     generate_cancel_ics_impl(details, "CANCEL")
 }
 
-/// The cancellation as the host's informational copy (upstream #462):
-/// `METHOD:PUBLISH` with `STATUS:CANCELLED` and the cancellation's SEQUENCE, so
-/// a copy the host imported from the new-booking email is updated, while a
-/// mail client never treats the organizer as an attendee being uninvited.
+/// The cancellation as the host's informational copy (#462): `METHOD:PUBLISH`
+/// with `STATUS:CANCELLED` and the cancellation's SEQUENCE, so a copy the host
+/// imported from the new-booking email is updated, while a mail client never
+/// treats the organizer as an attendee being uninvited.
 pub(super) fn generate_host_cancel_ics(details: &CancellationDetails) -> String {
     generate_cancel_ics_impl(details, "PUBLISH")
 }
 
 fn generate_cancel_ics_impl(details: &CancellationDetails, method: &str) -> String {
-    // Cascade: the title is the event name only, or `Cascade <> {firm}` when
-    // the guest named a firm; attendees are listed on the invitation itself.
+    // Cascade: titled like the invitation it withdraws.
     let summary = sanitize_ics(&meeting_title(
         &details.event_title,
         details.firm.as_deref(),
@@ -838,8 +906,8 @@ fn generate_cancel_ics_impl(details: &CancellationDetails, method: &str) -> Stri
         .iter()
         .map(|email| format!("ATTENDEE:mailto:{}\r\n", sanitize_ics(email)))
         .collect();
-    // RFC 5546 3.2.1: a PUBLISH, here always the host's copy (upstream #462),
-    // carries no ATTENDEE.
+    // RFC 5546 3.2.1: a PUBLISH, here always the host's copy (#462), carries
+    // no ATTENDEE.
     let attendee_lines = if method == "PUBLISH" {
         String::new()
     } else {
@@ -899,15 +967,90 @@ pub(super) fn push_row(rows: &mut Vec<EmailRow>, lang: &str, key: &str, value: O
     }
 }
 
-/// Cascade: the attendees the guest added, so a host deciding on or reading
-/// about a booking sees everyone who will be invited.
-pub(super) fn push_additional_guests(rows: &mut Vec<EmailRow>, lang: &str, guests: &[String]) {
-    if !guests.is_empty() {
+/// Cascade: the firm and the attendees the guest added, so a host deciding on
+/// or reading about a booking sees who it is for and who will be invited.
+pub(super) fn push_firm_and_guests(rows: &mut Vec<EmailRow>, lang: &str, details: &BookingDetails) {
+    push_row(rows, lang, "email-detail-firm", details.firm.as_ref());
+    if !details.additional_attendees.is_empty() {
         rows.push(row(
             t(lang, "confirmed-detail-additional-guests"),
-            guests.join(", "),
+            details.additional_attendees.join(", "),
         ));
     }
+}
+
+/// An answer to a booking question (#210) written for its reader in `lang`:
+/// the text or option labels as the guest gave them, a checkbox as "Yes" /
+/// "No", a consent as "Agreed" / "Not agreed" to the host and "You agreed" /
+/// "You did not agree" to the guest.
+pub fn answer_display(answer: &BookingAnswer, lang: &str, reader: AnswerReader) -> String {
+    if answer.kind != "checkbox" {
+        return answer.value.clone();
+    }
+    let yes = answer.value == "yes";
+    // A consent the host recorded through the API: the guest never ticked
+    // it, so neither reader is told they did.
+    if let (true, true, Some(by)) = (answer.consent, yes, &answer.attested_by) {
+        let name = [("name", by.name.as_str())];
+        return match reader {
+            AnswerReader::Host => ta(lang, "answer-agreed-recorded-by", name),
+            AnswerReader::Guest => ta(lang, "answer-recorded-for-you-by", name),
+        };
+    }
+    match (answer.consent, reader, yes) {
+        (true, AnswerReader::Guest, true) => t(lang, "answer-you-agreed"),
+        (true, AnswerReader::Guest, false) => t(lang, "answer-you-did-not-agree"),
+        (true, AnswerReader::Host, true) => t(lang, "answer-agreed"),
+        (true, AnswerReader::Host, false) => t(lang, "answer-not-agreed"),
+        (false, _, true) => t(lang, "answer-yes"),
+        (false, _, false) => t(lang, "answer-no"),
+    }
+}
+
+/// A question as the label of its answer, ended like the built-in labels
+/// ("Notes:") so the plain-text line reads "Company: Example Ltd". A question
+/// that already ends in punctuation keeps it ("Where are the tyres? At the
+/// shop").
+pub fn answer_heading(label: &str) -> String {
+    let label = label.trim_end();
+    if label.ends_with([':', '?', '!', '\u{ff1a}', '\u{ff1f}']) {
+        label.to_string()
+    } else {
+        format!("{label}:")
+    }
+}
+
+/// One detail row per answer, after the notes, labelled with the question
+/// as the guest read it.
+pub(super) fn push_answer_rows(
+    rows: &mut Vec<EmailRow>,
+    lang: &str,
+    answers: &[BookingAnswer],
+    reader: AnswerReader,
+) {
+    for a in answers {
+        rows.push(row(
+            answer_heading(&a.label),
+            answer_display(a, lang, reader),
+        ));
+    }
+}
+
+/// The answers the host's calendar event carries: "Label: value" lines in
+/// the host's language, without the questions flagged to stay out of it.
+fn calendar_answer_lines(details: &BookingDetails) -> Vec<String> {
+    details
+        .answers
+        .iter()
+        .filter(|a| a.in_calendar)
+        .map(|a| {
+            sanitize_ics(&format!(
+                "{} {}",
+                answer_heading(&a.label),
+                answer_display(a, host_lang(details), AnswerReader::Host)
+            ))
+        })
+        .collect()
 }
 
 /// Event, date, time and guest: the rows every host-facing email opens with.
@@ -928,6 +1071,38 @@ pub(super) fn host_rows(
             format!("{} <{}>", guest_name, guest_email),
         ),
     ]
+}
+
+/// A `YYYY-MM-DD` date written out in `lang` ("Tuesday, October 27, 2026",
+/// "Dienstag, 27. Oktober 2026"), as the booking pages show it, for the
+/// body and subject of an email. The ICS keeps the raw value. A string that
+/// is not such a date is returned unchanged rather than dropped.
+pub(super) fn long_date(lang: &str, date: &str) -> String {
+    match chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d") {
+        Ok(d) => crate::i18n::format_long_date(d, lang),
+        Err(_) => date.to_string(),
+    }
+}
+
+/// A deadline written out for a reader: the long date and the time in
+/// `timezone` (UTC when unset or unknown), with the zone named, in `lang`
+/// ("Friday, April 10, 2026 at 6:00 PM (Europe/Paris)").
+pub(super) fn deadline_display(
+    lang: &str,
+    at: chrono::DateTime<chrono::Utc>,
+    timezone: &str,
+) -> String {
+    let tz = timezone.parse::<chrono_tz::Tz>().unwrap_or(chrono_tz::UTC);
+    let local = at.with_timezone(&tz);
+    date_at_time(
+        lang,
+        &long_date(lang, &local.format("%Y-%m-%d").to_string()),
+        &format!(
+            "{} ({})",
+            display_time(&local.format("%H:%M").to_string()),
+            tz.name()
+        ),
+    )
 }
 
 /// "date at time", for rows that carry both in one value.
@@ -993,6 +1168,8 @@ pub(super) struct EmailParts<'a> {
     pub(super) footer_plain: Option<String>,
     pub(super) footer_html: Option<String>,
     pub(super) actions: Vec<EmailAction>,
+    /// The guest footer (#223, markdown), set only on emails to a guest.
+    pub(super) guest_footer: Option<&'a str>,
 }
 
 impl EmailParts<'_> {
@@ -1010,8 +1187,12 @@ impl EmailParts<'_> {
             plain.push_str(note);
             plain.push_str("\n\n");
         }
-        plain.push_str(&t(self.lang, "email-signature"));
-        let html = render_html_email_in(
+        let plain = plain_with_guest_footer(
+            plain + &t(self.lang, "email-signature"),
+            &t(self.lang, "email-signature"),
+            self.guest_footer,
+        );
+        let html = render_html_email_full(
             self.lang,
             &h(&self.heading),
             &h(&self.message),
@@ -1019,6 +1200,7 @@ impl EmailParts<'_> {
             &self.rows,
             self.footer_html.as_deref(),
             &self.actions,
+            self.guest_footer,
         );
         ComposedEmail {
             subject: self.subject,

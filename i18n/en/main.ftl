@@ -1,3 +1,12 @@
+# OAuth connection consent
+oauth-title = Connect an application
+oauth-intro = Allow this application to access calrs as { $email }? The application name is supplied by its developer. Check the callback address before approving.
+oauth-events = Read event types you can access
+oauth-blocks = Read your calendar busy times
+oauth-invites = Create booking invite links with your permissions
+oauth-allow = Allow access
+oauth-deny = Deny
+
 # Booking confirmation page (templates/confirmed.html)
 
 confirmed-page-title-pending = Booking pending
@@ -32,6 +41,7 @@ slots-location-phone = Phone call
 slots-location-google-meet = Google Meet
 
 slots-tz-label = Your timezone
+slots-tz-fixed = Times are shown in { $tz }
 slots-time-format-label = Time format
 tz-group-common = Common timezones
 tz-region-africa = Africa
@@ -70,6 +80,10 @@ slots-weekday-sun-short = S
 slots-select-date = Select a date
 slots-loading-availability = Loading availability...
 slots-click-highlighted = Click a highlighted date to see available times
+slots-bookable-range-both = Bookable from { $from } to { $until }
+slots-bookable-range-from = Bookable from { $from }
+slots-bookable-range-until = Bookable until { $until }
+slots-no-longer-bookable = This event is no longer bookable.
 slots-no-times-month = No available times this month
 slots-no-times-day = No available times this day
 slots-no-availability-participants = No availability found for all participants this month
@@ -86,8 +100,6 @@ book-email-placeholder = jane@example.com
 book-email-invalid = Please enter a complete email address, including the domain (e.g. jane@example.com).
 book-notes-label = Notes
 book-notes-optional = (optional)
-book-firm-label = Firm
-book-firm-placeholder = Acme & Co.
 book-notes-placeholder = Anything you'd like to discuss?
 book-additional-guests-label = Additional guests
 book-additional-guests-hint = (optional, up to { $max })
@@ -186,7 +198,7 @@ action-error-page-title = Booking action error
 
 # Host-initiated reschedule (booking_host_reschedule.html)
 
-host-resched-page-title = Reschedule booking — Cascade
+host-resched-page-title = Reschedule booking — calrs
 host-resched-heading = Reschedule booking
 host-resched-subtitle = This will send { $guest } an email asking them to pick a new time.
 host-resched-currently = Currently:
@@ -216,6 +228,71 @@ base-powered-by = Powered by
 profile-pick-event-type-invite = Pick an event type to book a time.
 profile-no-event-type = No event types available yet.
 
+# Lengths of time (i18n::format_duration and format_duration_long, the
+# templates' duration_label() and duration_words()): the short form labels a
+# meeting ("45 min", "1 h 30"), the long one is read in sentences and by
+# screen readers, with the language's plurals.
+duration-short-m = { $minutes } min
+duration-short-h = { $hours } h
+duration-short-hm = { $hours } h { $minutes } min
+duration-long-m =
+    { $minutes ->
+        [one] { $minutes } minute
+       *[other] { $minutes } minutes
+    }
+duration-long-h =
+    { $hours ->
+        [one] { $hours } hour
+       *[other] { $hours } hours
+    }
+duration-long-hm =
+    { $hours ->
+        [one] { $hours } hour
+       *[other] { $hours } hours
+    } { $minutes ->
+        [one] { $minutes } minute
+       *[other] { $minutes } minutes
+    }
+duration-long-d =
+    { $days ->
+        [one] { $days } day
+       *[other] { $days } days
+    }
+# Public landing pages (/u/{username}, /team/{slug}).
+landing-with-one-of = with one of
+faces-and-more = and { $count } more
+landing-with-everyone = with everyone
+# The usual hours beside the host's name: landing-hours-heading over a
+# timetable, one row per schedule: the days with the short weekday names
+# (landing-days-span for a run, landing-days-every-short for the whole week,
+# else a list joined with list-and; the row starts capitalised), the hours
+# with landing-time-range (%1 and %2 the times). The "My time" button
+# (landing-hours-toggle) rewrites the rows in the visitor's timezone, with
+# landing-time-range-next when they end the next day, and the heading as
+# landing-hours-heading-yours. With too many schedules, landing-hours-vary
+# alone; its $days is landing-days-range, landing-days-every or a list.
+# landing-host-confirms labels a meeting whose requests the host confirms by
+# hand (landing-on-request-hint explains it).
+landing-days-range = { $first } to { $last }
+landing-days-every = every day
+landing-on-request-hint = Each request is confirmed by hand before it is booked.
+landing-how-it-works = Pick a topic, choose a time that suits you, and you'll get a confirmation by email.
+landing-based-in = Based in { $place }
+landing-speaks = Speaks { $languages }
+landing-meetings = Meetings
+landing-hours-vary = Usually available { $days } ({ $zone } time), hours vary by day
+landing-time-range = %1 to %2
+landing-time-range-next = %1 to %2 the next day
+landing-other-meetings = Other meetings
+landing-hours-heading = Usually available, { $zone } time
+landing-hours-heading-yours = Usually available, your time
+landing-hours-toggle = My time
+landing-hours-toggle-hint = Show these hours in your timezone
+landing-days-every-short = Every day
+landing-days-span = { $first } to { $last }
+landing-host-confirms = Host confirms
+list-and = { $first } and { $last }
+
 # Month and weekday names + per-locale date format patterns.
 # Used by server-side date formatters in src/i18n.rs.
 
@@ -231,6 +308,18 @@ common-month-9 = September
 common-month-10 = October
 common-month-11 = November
 common-month-12 = December
+common-month-short-1 = Jan
+common-month-short-2 = Feb
+common-month-short-3 = Mar
+common-month-short-4 = Apr
+common-month-short-5 = May
+common-month-short-6 = Jun
+common-month-short-7 = Jul
+common-month-short-8 = Aug
+common-month-short-9 = Sep
+common-month-short-10 = Oct
+common-month-short-11 = Nov
+common-month-short-12 = Dec
 
 common-weekday-long-mon = Monday
 common-weekday-long-tue = Tuesday
@@ -247,10 +336,11 @@ common-weekday-long-sun = Sunday
 #   ES: abril 2026  /  martes, 12 de marzo de 2026
 common-format-month-year = { $month } { $year }
 common-format-long-date = { $weekday }, { $month } { $day }, { $year }
+common-format-date = { $month } { $day }, { $year }
 
 # Email signatures and shared bits (src/email.rs)
 
-email-signature = — Cascade
+email-signature = — calrs
 email-action-reschedule = Reschedule
 email-action-cancel-booking = Cancel booking
 
@@ -280,8 +370,8 @@ email-cancel-ics-attached-html = A calendar cancellation is attached to this ema
 
 # Confirmation email: notice-window policy lines (src/email.rs)
 
-email-confirm-cancel-notice = Note: cancellation requires at least { $minutes } minutes notice.
-email-confirm-reschedule-notice = Note: rescheduling requires at least { $minutes } minutes notice.
+email-confirm-cancel-notice = Note: cancellation requires at least { $duration } notice.
+email-confirm-reschedule-notice = Note: rescheduling requires at least { $duration } notice.
 
 # Event type form: Google Meet location + cancel/reschedule minimum notice
 # (templates/event_type_form.html, src/google_meet.rs)
@@ -307,17 +397,31 @@ event-type-form-notice-unit-hours = hours
 event-type-form-notice-unit-days = days
 event-type-form-booking-horizon-label = Booking horizon
 event-type-form-booking-horizon-help = How many days ahead guests can book. Leave empty for no limit, 0 for today only.
+event-type-form-bookable-range-label = Bookable date range
+event-type-form-bookable-from = from
+event-type-form-bookable-until = until
+event-type-form-bookable-range-help = Only these days can be booked. Leave empty for no limit. Use overrides for different hours on single days.
+event-type-form-bookable-range-past-warning = This date range has already ended. The event type is no longer listed publicly.
+event-type-form-bookable-range-too-far-warning = This date range starts more than a year ahead. Guests can book at most one year in advance, so booking opens on { $date }.
+event-type-form-bookable-range-horizon-warning = The booking horizon ends before this date range starts. Guests can book from { $date }.
+event-type-form-bookable-range-bookings-outside =
+    { $count ->
+        [one] 1 existing booking falls outside the bookable date range.
+       *[other] { $count } existing bookings fall outside the bookable date range.
+    }
+event-type-form-bookable-range-bookings-link = View bookings
+event-type-form-saved = Saved.
 
 # Booking confirmation: cancel/reschedule policy notices (templates/confirmed.html)
 
-confirmed-cancel-notice-info = Cancellation requires at least { $minutes } minutes notice before the meeting.
-confirmed-reschedule-notice-info = Rescheduling requires at least { $minutes } minutes notice before the meeting.
+confirmed-cancel-notice-info = Cancellation requires at least { $duration } notice before the meeting.
+confirmed-reschedule-notice-info = Rescheduling requires at least { $duration } notice before the meeting.
 
 # Booking action blocked page (templates/booking_action_blocked.html)
 
 booking-blocked-title-cancel = This booking can no longer be cancelled online
 booking-blocked-title-reschedule = This booking can no longer be rescheduled online
-booking-blocked-body = The host requires at least { $minutes } minutes of notice. If you cannot attend, please email <a href="mailto:{ $host_email }">{ $host_email }</a> directly.
+booking-blocked-body = The host requires at least { $duration } of notice. If you cannot attend, please email <a href="mailto:{ $host_email }">{ $host_email }</a> directly.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -330,20 +434,37 @@ dashboard-event-types-copy-failed = Copy failed
 
 nav-section-scheduling = Scheduling
 nav-overview = Overview
-nav-event-types = Event Types
+nav-event-types = Event types
 nav-bookings = Bookings
 nav-teams = Teams
-nav-section-shared-links = Shared Links
-nav-invite-links = Invite Links
+nav-section-shared-links = Shared links
+nav-invite-links = Invite links
 nav-section-calendars = Calendars
 nav-sources = Sources
 nav-section-personal = Personal
-nav-settings = Profile & Settings
+nav-settings = Profile and settings
 nav-troubleshoot = Troubleshoot
 nav-section-admin = Admin
-nav-admin-panel = Admin Panel
+nav-admin-panel = Admin panel
 nav-sign-out = Sign out
 nav-release-notes = View release notes
+dash-skip-to-content = Skip to content
+dash-open-menu = Open menu
+dash-shortcuts-title = Keyboard shortcuts
+dash-shortcut-search = Search this page
+dash-shortcut-new = Create new
+dash-shortcut-save = Save the form
+dash-shortcut-close = Close menus and dialogs
+dash-shortcut-help = Show this help
+dash-shortcut-go = Go to { $page }
+dash-shortcut-then = then
+dash-close = Close
+dash-copied = Link copied to clipboard
+dash-copy-manual = Copy this link:
+dash-confirm-again = Click again to confirm
+dash-unsaved = Unsaved changes
+dash-no-matches = Nothing matches your search.
+dash-more-actions = More actions
 
 # Timezone mismatch banner (templates/dashboard_base.html)
 
@@ -360,53 +481,142 @@ editor-nothing-to-preview = Nothing to preview
 
 # Dashboard overview (templates/dashboard_overview.html)
 
-overview-page-title = Dashboard
-overview-welcome = Welcome, { $name }
-overview-public-page = Public page:
-overview-avail-banner-title = Default availability
+overview-page-title = Overview
 overview-avail-banner-body = Your default working hours have been set to Mon–Fri, 9:00–17:00. These are used when others include you in dynamic group meetings.
 overview-avail-banner-cta = Review your availability
 overview-dismiss = Dismiss
-overview-getting-started = Getting started
-overview-getting-started-help = Follow these steps to start accepting bookings.
 overview-step-connect-calendar = Connect a calendar
 overview-step-first-event-type = Create your first event type
-overview-step-share-link = Share your booking link
-overview-pending-approval = Pending approval
-overview-booking-with = { $title } with { $guest }
-overview-badge-pending = pending
-overview-guest-booked = Guest booked:
-overview-confirm = Confirm
+overview-pending-approval = Waiting for your decision
+overview-confirm = Approve
 overview-decline = Decline
-overview-stat-event-types = Event Types
-overview-stat-upcoming = Upcoming Bookings
-overview-stat-pending = Pending Approval
-overview-stat-sources = Calendar Sources
-overview-quick-actions = Create a new event type
-overview-action-public-title = Public booking page
-overview-action-public-desc = Share a link — anyone can pick a slot and book time with you.
-overview-action-team-title = Team scheduling
-overview-action-team-desc = Distribute bookings across team members or find a time everyone's free.
-overview-action-team-desc-empty = Create a team first, then set up shared event types.
-overview-action-private-title = Private invite-only
-overview-action-private-desc = Generate single-use links for specific contacts. No one else can book.
-overview-action-shared-title = Shared invite links
-overview-action-shared-desc = Any colleague in the team can generate booking links to share externally.
-overview-action-reason-calendar = Connect a calendar first
-overview-action-reason-ask-admin = Ask an admin to create a team
-overview-action-reason-team-admin = Requires a team — create one first
-overview-action-reason-team-member = Requires a team — ask an admin
+overview-copy-link = Copy booking link
+overview-chart-title = Meetings per week
+overview-chart-this-week = This week
+overview-chart-week-of = Week of { $date }
+overview-series-confirmed = Confirmed
+overview-series-pending = Pending
+overview-series-cancelled = Cancelled or declined
+overview-view-data = View as table
+overview-table-week = Week
+overview-types-title = By meeting type
+overview-types-other = Other types
+overview-agenda-title = Coming up
+overview-agenda-today = Today
+overview-agenda-tomorrow = Tomorrow
+overview-agenda-join = Join
+overview-agenda-empty = No meetings in the next 14 days. Share your booking link to get some.
+overview-agenda-all = All bookings
+nav-main-label = Main
+dash-shortcuts-short = Shortcuts
+dash-hint-to-decide = { $count } to decide
+dash-hint-failing = { $count } failing
+common-format-day-date = { $weekday }, { $month } { $day }
+common-format-short-date = { $month } { $day }
+bookings-summary = Upcoming: { $upcoming }. Waiting for your decision: { $pending }. Times in { $tz }.
+sources-state-failing = Failing
+troubleshoot-previous-day = Previous day
+troubleshoot-next-day = Next day
+overview-new-meeting-type = New event type
+overview-step-connect = Connect
+overview-step-create = Create
+overview-links-title = Your booking links
+overview-open-calendar = Open your calendar
+overview-week-title = This week
+overview-week-closed = closed
+overview-week-total = { $booked } booked
+overview-week-short = W{ $week }
+overview-time-range = { $from } to { $to }
+overview-until = to { $time }
+overview-expires = Expires { $when }
+overview-guest-and-more = { $name }, { $count } more
+overview-greeting-night = Hello, { $name }
+overview-greeting-morning = Good morning, { $name }
+overview-greeting-afternoon = Good afternoon, { $name }
+overview-greeting-evening = Good evening, { $name }
+overview-mast-date = { $date }, week { $week }
+overview-sum-now = You are meeting { $guest } until { $time }.
+overview-sum-today = Today you meet { $guest } at { $time }.
+overview-sum-tomorrow = Tomorrow you meet { $guest } at { $time }.
+overview-sum-later = Your next meeting is with { $guest } on { $day } at { $time }.
+overview-sum-more-today = { $count ->
+    [one] One more meeting follows later today.
+   *[other] { $count } more meetings follow later today.
+}
+overview-sum-none = Nothing is booked in the next 14 days.
+overview-sum-pending = { $count ->
+    [one] One request is waiting for your answer.
+   *[other] { $count } requests are waiting for your answer.
+}
+overview-sum-guests = { $count ->
+    [one] { $name } and one other
+   *[other] { $name } and { $count } others
+}
+overview-hero-title = Up next
+overview-when-now = Now, until { $time }
+overview-when-minutes = { $count ->
+    [one] in 1 minute
+   *[other] in { $count } minutes
+}
+overview-when-hours = { $count ->
+    [one] in 1 hour
+   *[other] in { $count } hours
+}
+overview-when-today-night = later tonight
+overview-when-today-morning = this morning
+overview-when-today-afternoon = this afternoon
+overview-when-today-evening = this evening
+overview-when-tomorrow-night = early tomorrow
+overview-when-tomorrow-morning = tomorrow morning
+overview-when-tomorrow-afternoon = tomorrow afternoon
+overview-when-tomorrow-evening = tomorrow evening
+overview-when-weekday-night = early { $day } morning
+overview-when-weekday-morning = { $day } morning
+overview-when-weekday-afternoon = { $day } afternoon
+overview-when-weekday-evening = { $day } evening
+overview-when-days = { $count ->
+    [one] in 1 day
+   *[other] in { $count } days
+}
+overview-pulse-held = { $count ->
+    [one] One meeting in the last 30 days, { $time } with guests.
+   *[other] { $count } meetings in the last 30 days, { $time } with guests.
+}
+overview-pulse-held-vs = { $count ->
+    [one] One meeting in the last 30 days, { $time } with guests, against { $prev } the 30 days before.
+   *[other] { $count } meetings in the last 30 days, { $time } with guests, against { $prev } the 30 days before.
+}
+overview-pulse-booked = { $count ->
+    [one] One new booking came in over the same period.
+   *[other] { $count } new bookings came in over the same period.
+}
+overview-pulse-booked-only = { $count ->
+    [one] One new booking came in over the last 30 days.
+   *[other] { $count } new bookings came in over the last 30 days.
+}
+overview-links-page = Your page
+overview-agenda-nothing-else = Nothing else in the next 14 days.
+overview-setup-count = { $count ->
+    [one] 1 thing to set up
+   *[other] { $count } things to set up
+}
+overview-ruler-booked = Booked
+overview-ruler-pending = Waiting for a decision
+overview-ruler-unavailable = Unavailable (your calendar)
+overview-key-open = Open for bookings
+overview-ruler-unreadable = Repeating event calrs cannot read
+overview-ruler-unreadable-tip = Counted as busy to be safe. The troubleshoot view shows which event it is.
+overview-figures-title = Last 30 days
 
 # Dashboard bookings (templates/dashboard_bookings.html)
 
 bookings-page-title = Bookings
-bookings-pending-approval = Pending approval
+bookings-pending-approval = Waiting for your decision
 bookings-available-to-claim = Available to claim
 bookings-upcoming = Upcoming bookings
-bookings-with = { $title } with { $guest }
 bookings-guest-booked = Guest booked:
 bookings-resource = Resource:
-bookings-confirm = Confirm
+bookings-confirm = Approve
 bookings-reschedule = Reschedule
 bookings-decline = Decline
 bookings-claim = Claim
@@ -419,6 +629,31 @@ bookings-confirm-cancel = Confirm cancel
 bookings-back = Back
 bookings-empty = No upcoming bookings yet.<br>Share your { $link } so people can book time with you.
 bookings-empty-link-label = event type links
+bookings-search-placeholder = Search guests, emails or meetings
+bookings-recent = Last 30 days
+bookings-cancelled = Cancelled and declined
+
+# Host notes on a booking (templates/booking_notes.html, bookings page, overview, host emails)
+
+host-notes-title = Host notes
+host-notes-hint = Seen by the hosts of this booking, a team member who claimed it, and an admin while acting as one of its hosts. Never shown to the guest, and never added to the invite or the calendar event.
+host-notes-placeholder = For example: what was said on a call, what to prepare.
+host-notes-save = Save notes
+host-notes-saved = Notes saved.
+host-notes-too-long = Host notes can be at most { $max } characters long.
+host-notes-conflict = These notes were changed after this page was opened. The saved version is shown below; saving again replaces it with the text in the field.
+host-notes-current = Saved version:
+host-notes-last-edit = Last edited by { $name }, { $when }
+host-notes-last-edit-anon = Last edited { $when }
+host-notes-edit = Edit note
+host-notes-marker = Host note
+host-notes-cleared = (cleared)
+host-notes-last-edit-as = Last edited by { $name } (admin, as { $host }), { $when }
+dash-not-found-title = Not found
+dash-not-found-body = This page does not exist, or this account cannot see it.
+host-notes-from-guest = From the guest:
+bookings-host-notes = Host notes:
+email-detail-host-notes = Host notes:
 
 # Dashboard teams listing (templates/dashboard_teams.html)
 
@@ -433,6 +668,8 @@ teams-empty = No teams yet.
 teams-empty-admin = { $link } to collaborate with your team.
 teams-empty-admin-link-label = Create one
 teams-empty-member = Teams are created by administrators. Ask your admin to create one and add you as a member.
+teams-subtitle = People who share meetings, booked round robin or all together.
+teams-search-placeholder = Filter by name or link
 
 # Dashboard invite links (templates/dashboard_internal.html)
 
@@ -440,7 +677,6 @@ invite-links-page-title = Invite Links
 invite-links-heading = Invite Links
 invite-links-new = New internal event
 invite-links-help = Generate single-use booking links for internal event types. Any authenticated colleague can create and share links here.
-invite-links-duration = { $minutes }min
 invite-links-hosted-by = Hosted by { $host }
 invite-links-get-link = Get link
 invite-links-invites = Invites
@@ -463,6 +699,7 @@ sources-heading = Calendar sources
 sources-add = Add
 sources-last-sync = Last sync:
 sources-sync-failing = Sync failing since { $since } UTC: { $error }
+sources-sync-check-password = The calendar server rejected your credentials. Choose { $edit }, check your username and save your current password.
 sources-sync = Sync
 sources-full-resync = Full resync
 sources-full-resync-title = Clear cache and re-fetch all events from server
@@ -473,10 +710,28 @@ sources-edit = Edit
 sources-remove = Remove
 sources-remove-confirm = Remove source '{ $name }'? This will delete all synced events from this source.
 sources-no-write-calendar = No write calendar selected. Confirmed bookings stay in calrs and are not pushed to this calendar. Pick one below to enable write-back.
+sources-write-calendar-read-only = The calendar bookings are written to is now read-only, so they cannot reach it. Pick one you can write to below.
+sources-write-calendar-refused = That calendar cannot receive bookings: it is not one of this source's calendars, or the account cannot write to it. Pick another one.
+sources-microsoft-not-ready = calrs has not finished reading this calendar yet. Until it has, you show no free time on your booking pages. This takes up to about a minute after connecting; if it lasts longer, the sync error above says why.
 sources-write-bookings-to = Write bookings to:
 sources-write-none = None (don't write)
 sources-empty = No calendar sources connected. { $link } to check availability.
 sources-empty-link-label = Add one
+sources-subtitle = Calendars calrs reads to know when you are busy, and where it writes new bookings.
+sources-never-synced = Never synced
+sources-calendars = Calendars
+sources-calendars-synced = Calendars synced: { $synced } of { $total }
+source-calendars-page-title = Calendars to sync
+source-calendars-heading = Calendars to sync
+source-calendars-back = Back to calendar sources
+source-calendars-help = Pick the calendars of { $name } that calrs syncs. Unchecked calendars are never fetched and do not block your availability.
+source-calendars-select-all = Select all
+source-calendars-select-none = Select none
+source-calendars-write-badge = Bookings written here
+source-calendars-write-hint = Confirmed bookings are written to this calendar whether or not it is synced.
+source-calendars-save = Save
+source-calendars-saved = Saved. Newly checked calendars are fetched at the next sync; use Sync on the sources page to fetch them now.
+source-calendars-empty = No calendars found for this source yet. Run a sync to discover them.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -487,8 +742,11 @@ event-types-badge-disabled = disabled
 event-types-badge-internal = internal
 event-types-badge-private = private
 event-types-badge-resources = resources
+event-types-badge-active = active
+event-types-badge-expired = expired
+event-types-badge-range-from = from { $date }
+event-types-badge-range-until = until { $date }
 event-types-send-invites = Send invites
-event-types-duration = { $minutes }min
 event-types-mode-collective = collective
 event-types-mode-round-robin = round robin
 event-types-edit = Edit
@@ -504,10 +762,11 @@ event-types-delete = Delete
 event-types-delete-confirm = Delete event type '{ $title }'? This cannot be undone.
 event-types-duplicate = Duplicate
 event-types-duplicate-title = { $title } (copy)
-event-types-duplicate-failed-title = Could not duplicate
-event-types-duplicate-no-slug = No free link is left for another copy of this event type.
 event-types-empty = No event types yet. { $link } to start accepting bookings.
 event-types-empty-link-label = Create one
+event-types-subtitle = The meetings people can book with you. Copy a link, or embed it on your site.
+event-types-search-placeholder = Filter by title or link
+event-types-switch-label = Accepting bookings
 
 # Markdown editor toolbar (templates/settings.html, templates/team_form.html)
 
@@ -522,7 +781,8 @@ editor-preview = Preview
 # Profile and settings (templates/settings.html)
 
 settings-page-title = Settings
-settings-heading = Profile & Settings
+settings-heading = Profile and settings
+settings-subtitle = Your public profile, language, timezone and default working hours.
 settings-public-page-label = Your public booking page
 settings-copy = Copy
 settings-copied = Copied!
@@ -567,6 +827,8 @@ settings-add-window = Add time window
 settings-remove-window = Remove window
 settings-save = Save settings
 settings-appearance = Appearance
+settings-card-profile = Profile
+settings-card-languages = Languages
 settings-theme-system = System
 settings-theme-light = Light
 settings-theme-dark = Dark
@@ -611,6 +873,11 @@ auth-error-email-invalid = Please enter a valid email address
 auth-error-email-domain = Email domain not allowed
 auth-error-password-length = Password must be at least 12 characters
 auth-error-email-taken = Email already registered
+auth-sso-linked-elsewhere = An account with this email address is already linked to another SSO identity. Contact an administrator.
+auth-sso-local-mfa = An account with this email address already exists and uses two-factor authentication, so it cannot be linked to SSO automatically. Contact an administrator.
+auth-sso-no-account = There is no account for this email address, and new accounts are not created automatically. Contact an administrator.
+auth-sso-unverified = Your identity provider has not verified your email address. Ask an administrator to verify it at the provider, then try again.
+auth-sso-no-email = Your identity provider did not send an email address. Ask an administrator to share it with calrs, then try again.
 auth-error-create-failed = Failed to create account
 
 # Calendar source test and write-back setup (templates/source_test.html, templates/source_write_setup.html)
@@ -664,14 +931,13 @@ team-profile-empty = No event types available yet.
 troubleshoot-page-title = Troubleshoot
 troubleshoot-empty = No event types found. { $link } to start troubleshooting availability.
 troubleshoot-empty-link-label = Create one
-troubleshoot-empty-team-only = No personal or collective event types found. Round-robin team event types are not supported here.
 troubleshoot-subtitle = See why time slots are available or blocked for { $title }
-troubleshoot-duration = { $minutes }min
-troubleshoot-buffer-before = { $minutes }min buffer before
-troubleshoot-buffer-after = { $minutes }min buffer after
-troubleshoot-min-notice = { $minutes }min notice
+troubleshoot-buffer-before = { $duration } buffer before
+troubleshoot-buffer-after = { $duration } buffer after
+troubleshoot-min-notice = { $duration } notice
 troubleshoot-blocked-override = Blocked by date override (day off)
 troubleshoot-custom-hours-active = Custom hours override active (replaces weekly rules)
+troubleshoot-microsoft-not-ready = Your Microsoft calendar has not finished its first sync: every time shows as busy until it has. See Calendar sources.
 troubleshoot-legend-available = Available
 troubleshoot-legend-calendar-event = Calendar event
 troubleshoot-legend-booking = Booking
@@ -685,9 +951,10 @@ troubleshoot-none-no-rules = No availability rules for this day of the week. Thi
 troubleshoot-none-all-bookable = No blocked slots during availability hours. All times are bookable.
 troubleshoot-label-outside = Outside availability
 troubleshoot-label-available = Available
-troubleshoot-label-min-notice = Min. notice ({ $minutes }min)
+troubleshoot-label-min-notice = Min. notice ({ $duration })
 troubleshoot-label-beyond-horizon = Beyond booking horizon ({ $days } days)
-troubleshoot-label-buffer = Buffer ({ $minutes }min)
+troubleshoot-label-outside-date-range = Outside the bookable date range
+troubleshoot-label-buffer = Buffer ({ $duration })
 troubleshoot-label-resource-busy = Resource busy: { $names }
 troubleshoot-detail-around = Around: { $label }
 troubleshoot-detail-around-booking = Around: { $guest } booking
@@ -701,7 +968,7 @@ invites-back-teams = Back to teams
 invites-back-event-types = Back to event types
 invites-intro = Send invite links for { $title }
 invites-capped = <strong>Input was capped at { $max } recipients per submission.</strong> Submit the rest in another batch.
-invites-failed-hint = — check server logs for details.
+invites-failed-hint = Check the server logs for details.
 invites-quick-link = Quick link
 invites-quick-link-help = Generate a single-use link and copy it to your clipboard.
 invites-get-link = Get link
@@ -763,6 +1030,7 @@ source-form-heading-edit = Edit calendar source
 source-form-heading-add = Connect a calendar
 source-form-subtitle-edit = Update the connection. Leave the password blank to keep the existing one. After changing the URL or username, run a sync to refresh the discovered calendar list.
 source-form-subtitle-add = Connect a CalDAV server or Microsoft Exchange (EWS) so calrs can check availability when guests book meetings.
+source-form-server-title = CalDAV or Exchange server
 source-form-backend = Backend
 source-form-preset = Preset
 source-form-connect-google = Connect with Google
@@ -791,6 +1059,8 @@ source-form-help-icloud = <strong>iCloud</strong> — Use <code>https://caldav.i
 source-form-help-zimbra = <strong>Zimbra</strong> — Use the DAV endpoint of your Zimbra server.<br> Typically: <code>https://mail.example.com/dav/</code>
 source-form-help-sogo = <strong>SOGo</strong> — Use the SOGo DAV endpoint.<br> Typically: <code>https://mail.example.com/SOGo/dav/</code>
 source-form-help-radicale = <strong>Radicale</strong> — Use the server root URL.<br> Typically: <code>https://cal.example.com/</code>
+source-form-help-baikal = <strong>Baikal</strong>: Use the DAV endpoint of your Baikal server.<br> Typically: <code>https://cal.example.com/dav.php/</code>
+source-form-help-kerio = <strong>Kerio Connect</strong>: Use the CalDAV endpoint of your Kerio Connect server.<br> Typically: <code>https://mail.example.com/caldav/</code><br> Kerio lists every calendar you subscribe to. After adding the source, pick the ones to sync with the <em>Calendars</em> button.
 source-form-help-exchange = <strong>Microsoft Exchange (EWS)</strong>. Use the SOAP endpoint:<br> <code>https://mail.example.com/EWS/Exchange.asmx</code><br> Username is the mailbox email; password must accept HTTP Basic over TLS (enable on a service mailbox if your tenant disabled Basic).<br> Make sure to also pick <strong>Microsoft Exchange (EWS)</strong> in the Backend dropdown above.
 source-form-help-google = <strong>Google Calendar</strong>: Connect via OAuth2. No password needed.<br>
 source-form-help-other = Enter your CalDAV server's <strong>DAV root URL</strong> — not a specific calendar or public link.<br> calrs will auto-discover your calendars via PROPFIND (RFC 4791).
@@ -828,7 +1098,7 @@ team-form-submit = Create team
 # Team settings (templates/team_settings.html)
 
 team-settings-page-title = Settings
-team-settings-subtitle = Team settings — team admins can edit these.
+team-settings-subtitle = Team settings: team admins can edit these.
 team-settings-public-url = Public URL
 team-settings-public-url-help = Anyone can book via this link.
 team-settings-invite-link = Invite link
@@ -839,6 +1109,7 @@ team-settings-description-placeholder = Tell people about this team...
 team-settings-description-help = Shown on the team's public booking page. Supports **bold**, *italic*, and [links](url).
 team-settings-visibility-help = Public teams are listed on the team profile page. Private teams require an invite link to access.
 team-settings-members-help = Manage who belongs to this team. Add individual users or link OIDC groups for automatic sync.
+team-settings-time-off-help = Members' planned time off, shown in your time zone, { $timezone }. Their notes stay private.
 team-settings-role-member = Member
 team-settings-role-admin = Admin
 team-settings-oidc-group = OIDC group
@@ -853,6 +1124,7 @@ team-settings-delete-confirm = Delete team '{ $name }'? This cannot be undone.
 
 etf-heading-edit = Edit event type
 etf-heading-new = New event type
+etf-disabled-banner = This event type is disabled, so nobody can book it yet.
 etf-team = Team
 etf-team-hint = (optional — leave empty for personal event type)
 etf-team-personal = Personal
@@ -925,7 +1197,7 @@ etf-view-week-short = week
 etf-view-column-short = column
 etf-default-view-help = The view guests see by default. They can switch views anytime.
 etf-conflict-calendars = Conflict calendars
-etf-conflict-calendars-help = Select which calendars to check for conflicts. If none selected, all calendars are used.
+etf-conflict-calendars-help = Select which calendars to check for conflicts. If none is selected, your busy calendars are checked, which leaves out calendars colleagues shared with you: select every calendar that should block, shared ones included.
 etf-no-resources = No shared resources configured yet. Add one (demo lab, meeting room) in the { $link } to require it here.
 etf-section-access = Access & notifications
 etf-visibility-public = Public — visible on your profile
@@ -936,6 +1208,9 @@ etf-vis-internal = Internal
 etf-reminder = Booking reminder
 etf-reminder-none = No reminder
 etf-reminder-help = Send a reminder email to both you and your guest before the meeting.
+etf-guest-footer = Email footer
+etf-guest-footer-placeholder = e.g. Questions? Phone: +1 555 0100
+etf-guest-footer-help = Added at the end of every email the guest receives about this booking, in every language. Replaces the default footer set by the admin. Bold, italic and links only.
 etf-dynamic-group = Dynamic Group Link
 etf-dynamic-group-help = Create an ad-hoc meeting link that checks availability for you and other users.
 etf-dynamic-group-search = Search for a user to add...
@@ -943,6 +1218,8 @@ etf-dynamic-group-note = Only users who allow dynamic group links are shown.
 etf-dynamic-group-url = Group link URL
 etf-watcher-teams = Watcher teams
 etf-watcher-teams-help = Selected teams will be notified when bookings are made. Members can claim bookings to join as an attendee.
+etf-watcher-team-locked = Not one of your teams, so it stays attached
+etf-watcher-team-private = A private team
 etf-save = Save changes
 etf-create = Create event type
 etf-js-loading = Loading...
@@ -956,7 +1233,6 @@ etf-period-month = Per month
 etf-period-year = Per year
 
 # Event type form: runtime summary hints (templates/event_type_form.html)
-
 
 # %1 and %2 are substituted client-side; the values are only known once a field is edited.
 
@@ -1017,15 +1293,27 @@ etf-webhook-hint = Per-booking meeting URL is fetched from the webhook configure
 # Admin panel (templates/admin.html)
 
 admin-page-title = Admin
-admin-heading = Admin dashboard
 admin-action-refused = Action refused:
 admin-error-last-admin = This is the last enabled admin. Promote or enable another admin first.
 admin-logo = Company logo
-admin-logo-help = Displayed on public booking pages. Recommended: PNG or SVG, max 2 MB.
+admin-logo-help = Displayed on public booking pages. PNG, JPEG, GIF or WebP, max 2 MB.
+admin-logo-light = Light theme
+admin-logo-dark = Dark theme
+admin-logo-dark-help = Optional. Shown when the visitor uses the dark theme; without it the light logo is used in both themes.
+admin-logo-refused = The logo was not saved. Upload a PNG, JPEG, GIF or WebP image of at most 2 MB.
+admin-favicon = Favicon
+admin-favicon-help = Shown in browser tabs and bookmarks. Recommended: a square PNG of at least 32×32 pixels, max 512 KB. Without one, the calrs crab is shown.
+admin-favicon-saved = Favicon saved.
+admin-favicon-refused = The favicon was not saved. Upload a PNG, JPEG, GIF or WebP image of at most 512 KB.
+admin-upload-save-failed = The file could not be written to the server's data directory. The server log has the details.
+
+# User and team avatar uploads (#307)
+avatar-upload-refused = The picture was not saved. Upload a PNG, JPEG, GIF or WebP image of at most 2 MB.
+avatar-upload-save-failed = The picture could not be saved on the server. Try again later, or ask your administrator to check the server log.
 admin-company-link = Company link
 admin-company-link-help = Logo links to this URL on public booking pages. Leave empty for no link.
 admin-theme = Theme
-admin-theme-help = Choose a color theme for all pages. The dark/light toggle is separate — themes adapt to both modes.
+admin-theme-help = Choose a color theme for all pages. The dark/light toggle is separate; themes adapt to both modes.
 admin-theme-default = Default
 admin-theme-default-desc = Clean blue
 admin-theme-nord-desc = Arctic frost
@@ -1042,7 +1330,7 @@ admin-color-bg = Background
 admin-color-surface = Surface
 admin-color-text = Text
 admin-save-theme = Save theme
-admin-users = Users ({ $count })
+admin-users = Users
 admin-user-filter = Filter by name or email…
 admin-badge-admin = admin
 admin-badge-disabled = disabled
@@ -1054,7 +1342,7 @@ admin-enable = Enable
 admin-delete = Delete
 admin-no-users-match = No users match your filter.
 admin-no-users = No users yet.
-admin-groups = Groups ({ $count })
+admin-groups = Groups
 admin-group-filter = Filter by group name…
 admin-group-name = Group name
 admin-weight = weight:
@@ -1070,6 +1358,14 @@ admin-base-url = Base URL
 admin-base-url-help = Public URL of this instance. Used for OIDC redirects and links in emails (approve/decline, cancel, reminders).
 admin-private-hosts = Private-host allowlist
 admin-private-hosts-help = Comma-separated hostnames allowed to resolve to private/reserved IPs for CalDAV/EWS sources (SSRF guard opt-out). Only add hosts you control (e.g. a calendar server on the same Docker network). Leave empty to keep the guard active for all hosts.
+admin-trusted-proxies = Trusted proxies
+admin-trusted-proxies-help = Addresses or CIDR ranges of the reverse proxies whose X-Forwarded-For header is believed when telling clients apart for the rate limits. Leave empty for the default (loopback, private, unique local and link-local ranges: a proxy on the same host or Docker network). Enter none when calrs is reached directly, so a client cannot claim another address.
+admin-trusted-proxies-everyone = Trusted proxies: “{ $entry }” would trust every address, so any client could claim to be anyone. List your proxy’s address or range instead.
+admin-trusted-proxies-invalid = Trusted proxies: “{ $entry }” is not an IP address or CIDR range.
+admin-german-formal = German form of address
+admin-german-formal-du = Informal (du)
+admin-german-formal-sie = Formal (Sie)
+admin-german-formal-help = How pages and emails address visitors whose browser asks for German. Users who picked a language in Profile & Settings keep theirs.
 admin-unset-env = Unset the environment variable to edit this from here.
 admin-save-system = Save system settings
 admin-status = Status:
@@ -1088,7 +1384,7 @@ admin-issuer-url = Issuer URL
 admin-client-id-label = Client ID
 admin-client-secret = Client secret
 admin-keep-current-hint = (leave empty to keep current)
-admin-keep-current-set-hint = (leave empty to keep current — currently set)
+admin-keep-current-set-hint = (leave empty to keep current, currently set)
 admin-keep-unchanged = Leave empty to keep unchanged
 admin-oidc-auto-register = Auto-register new users from OIDC
 admin-save-oidc = Save OIDC settings
@@ -1177,6 +1473,8 @@ admin-sms-test-checked = Credentials accepted.
 admin-sms-test-error = The SMS gateway refused the request.
 admin-sms-captcha-warning = The booking form is public and the recipient number comes from the guest, so SMS without a captcha is an open relay someone else can bill you for. Configure the captcha above, and restrict destination countries in your gateway's own settings.
 admin-sms-sent-today = Sent today:
+admin-sms-segments-today = Billed segments today:
+admin-sms-unknown-today = No answer from the gateway, counted against the limit:
 admin-sms-of-cap = of { $cap }
 admin-sms-config-error = SMS configuration error:
 admin-sms-gateway = Gateway:
@@ -1189,8 +1487,8 @@ admin-sms-docs = { $provider } API documentation
 admin-sms-country = Default country code
 admin-sms-country-hint = (used when guests enter a local phone number)
 admin-sms-daily-cap = Daily limit
-admin-sms-daily-cap-hint = (messages per day for the whole instance, 0 for no limit)
-admin-sms-daily-cap-help = Past the limit calrs stops texting and keeps sending email, so bookings never fail because the SMS budget ran out.
+admin-sms-daily-cap-hint = (billed SMS segments per UTC day for the whole instance, 0 for no limit)
+admin-sms-daily-cap-help = A message of up to 160 characters is one segment, or up to 70 when it holds a character outside the GSM alphabet; a longer message is billed one segment per 153 characters (67), and test messages count too. Past the limit calrs stops texting and keeps sending email, so bookings never fail because the SMS budget ran out.
 admin-save-sms = Save SMS settings
 admin-send-test-sms = Send a test message to
 admin-send-test-sms-hint-check = (leave empty to only check the credentials)
@@ -1200,15 +1498,166 @@ admin-sms-clear-confirm = Delete the database SMS configuration?
 admin-sms-allow-all = Let any user enable SMS on their event types
 admin-sms-allow-all-help = Off by default: SMS spends credit on the account configured here, so only admins may switch an event type into an SMS mode.
 admin-save-policy = Save policy
-admin-page-of = Page %1 of %2
-admin-show-more-js = Show %1 more
-admin-show-fewer = Show fewer
+admin-guest-footer = Guest email footer
+admin-guest-footer-help = A short text added at the end of every email sent to guests and attendees: confirmations, reminders, cancellations and so on. Emails to the host, and to a team member who claimed the booking, are not changed.
+admin-guest-footer-default = Default footer
+admin-guest-footer-default-help = Used when an event type has no footer of its own. The same text is sent in every language. Bold, italic and links only.
+admin-guest-footer-allow-all = Let all users set a footer on their own event types
+admin-guest-footer-allow-all-help = Off by default: the footer goes out under this instance's name, so only admins may write one. A footer set on an event type replaces the default above.
+admin-save-guest-footer = Save footer
+
+# Admin panel: overview, section tabs, users table (templates/admin.html)
+
+admin-copy = Copy
+admin-copied = Copied
+admin-sections = Admin sections
+admin-tab-overview = Overview
+admin-tab-users = Users
+admin-tab-access = Sign-in and security
+admin-tab-notifications = Email and SMS
+admin-tab-meetings = Meeting links
+admin-tab-resources = Resources
+admin-tab-branding = Branding
+admin-tab-system = System
+admin-att-title = Needs attention
+admin-mast-users = { $count ->
+    [one] { $count } user
+   *[other] { $count } users
+}
+admin-mast-bookings = { $count ->
+    [one] { $count } booking
+   *[other] { $count } bookings
+}
+admin-mast-attention = { $count ->
+    [one] { $count } thing needs attention.
+   *[other] { $count } things need attention.
+}
+admin-mast-clear = Nothing needs attention.
+admin-sev-failing = Failing
+admin-sev-missing = Missing
+admin-sev-off = Off
+admin-sev-exposed = Exposed
+admin-sev-expiring = Expiring
+admin-sev-stale = Stale
+admin-fig-title = Key figures
+admin-chart-week-short = W{ $week }
+admin-chart-now = now
+admin-chart-ended-key = Cancelled or declined, counted under each week
+admin-pct = { $value }%
+admin-att-review = Review
+admin-att-smtp-error = The SMTP configuration from the environment is invalid: no email is sent.
+admin-att-smtp-missing = Email is not configured: guests and hosts get no confirmation, reminder or cancellation emails.
+admin-att-smtp-disabled = Email sending is turned off.
+admin-att-sources-failing = Calendar sources failing to sync
+admin-att-writeback = Upcoming bookings missing from the host's calendar
+admin-att-sms-captcha = SMS is configured without a captcha: the public booking form can be used to send paid messages.
+admin-att-resources-failing = Resource feeds failing to sync
+admin-att-pending-expiring = Pending requests expiring within 24 hours
+admin-att-sources-stale = Calendar sources not synced for over 24 hours
+admin-att-base-url = The public base URL is not set: links in emails and single sign-on redirects may not work.
+admin-kpi-bookings = Bookings, last 30 days
+admin-kpi-prev = Previous 30 days: { $count }
+admin-kpi-upcoming = Upcoming meetings
+admin-kpi-upcoming-week = Next 7 days: { $count }
+admin-kpi-pending = Pending requests
+admin-kpi-pending-expiring = Expiring within 24 hours: { $count }
+admin-kpi-pending-none = Nothing awaits approval
+admin-kpi-pending-ok = None expires within 24 hours
+admin-kpi-active = Active users
+admin-kpi-active-sub = Signed in within 30 days, out of all enabled accounts
+admin-chart-weekly = Bookings per week
+admin-chart-weekly-help = Bookings made each week over the last 12 weeks, by their current status.
+admin-series-confirmed = Confirmed
+admin-series-pending = Pending
+admin-series-ended = Cancelled or declined
+admin-chart-bar-label = Week of { $week }: { $confirmed } confirmed, { $pending } pending, { $ended } cancelled or declined
+admin-chart-table = Show as a table
+admin-chart-week = Week of
+admin-chart-total = Total
+admin-chart-empty = No booking in the last 12 weeks.
+admin-status-title = Bookings by status
+admin-status-empty = No booking yet.
+admin-st-cancelled = Cancelled
+admin-st-declined = Declined
+admin-svc-title = Services
+admin-svc-email = Email (SMTP)
+admin-svc-sms = SMS
+admin-svc-oidc = Single sign-on (OIDC)
+admin-svc-google = Google Calendar
+admin-svc-microsoft = Microsoft 365 / Outlook.com
+admin-svc-registration = Self-registration
+admin-svc-jitsi = Jitsi meeting links
+admin-svc-webhook = Meeting webhook
+admin-svc-base-url = Public base URL
+admin-state-error = error
+admin-top-event-types = Most booked event types
+admin-top-hosts = Busiest hosts
+admin-top-help = Confirmed bookings made in the last 90 days.
+admin-top-empty = No confirmed booking in the last 90 days.
+admin-top-team = team
+admin-health-title = Calendar health
+admin-health-help = Sync state of every calendar source, and bookings that could not be written to a host's calendar.
+admin-health-healthy = Healthy
+admin-health-failing = Failing
+admin-health-stale = Not synced for 24 h
+admin-health-disabled = Turned off
+admin-health-writeback-count = Write-back failures
+admin-health-no-sources = No calendar source is connected yet.
+admin-health-failing-title = Sources failing to sync
+admin-health-col-source = Source
+admin-health-col-owner = Owner
+admin-health-col-error = Last error
+admin-health-col-since = Failing since
+admin-health-attempts = Failed attempts: { $count }
+admin-health-owner-hint = Availability keeps being computed from the last good sync. The owner sees the error on their Calendar sources page and is emailed when it persists.
+admin-health-writeback-title = Bookings missing from the host's calendar
+admin-health-col-booking = Booking
+admin-health-col-host = Host
+admin-health-col-retry = Retry
+admin-health-retrying = retrying
+admin-health-retry-exhausted = retries exhausted
+admin-health-resources-title = Resource feeds failing to sync
+admin-inv-title = Inventory
+admin-inv-users = User accounts
+admin-inv-users-sub = Admins: { $admins }, disabled: { $disabled }
+admin-inv-signin-sub = Password: { $local }, SSO: { $sso }
+admin-inv-new-users = New accounts, 30 days
+admin-inv-mfa-sub = Local accounts with two-factor enrolled
+admin-inv-teams = Teams
+admin-inv-groups-sub = OIDC groups: { $count }
+admin-inv-event-types = Event types
+admin-inv-event-types-sub = Enabled: { $enabled }, team: { $team }
+admin-inv-bookings = Bookings
+admin-inv-bookings-sub = Confirmed: { $count }
+admin-inv-sources = Calendar sources
+admin-inv-sources-sub = Enabled: { $count }
+admin-inv-resources-failing = Failing feeds: { $count }
+admin-inv-sms = SMS, last 30 days
+admin-inv-sms-today = today: { $count }
+admin-users-filter-label = Filter users
+admin-filter-all = All
+admin-filter-admins = Admins
+admin-filter-disabled = Disabled
+admin-filter-never = Never signed in
+admin-provider-local = Password
+admin-provider-oidc = SSO
+admin-col-user = User
+admin-col-role = Role
+admin-col-signin = Sign-in
+admin-col-last = Last sign-in
+admin-col-created = Joined
+admin-col-actions = Actions
+admin-user-actions = Actions for { $name }
+admin-role-user = member
+admin-badge-mfa = 2FA
+admin-delete-confirm-btn = Delete permanently
+admin-users-shown = %1 of %2 users
 
 # Admin panel: strings carrying markup or literal braces (templates/admin.html)
 
 admin-delete-user-confirm = Permanently delete user { $email }?{"\u000A"}{"\u000A"}This removes their user record, scheduling account, calendar sources, event types, and all data uniquely owned by them. Past bookings will be deleted with their event types.{"\u000A"}{"\u000A"}For OIDC/SSO users: if auto-register is enabled, this person will be re-created on their next login.{"\u000A"}{"\u000A"}This cannot be undone.
 admin-system-settings-help = Public URL and network-security settings. These can also be set with the environment variables <code>CALRS_BASE_URL</code> and <code>CALRS_ALLOW_PRIVATE_HOSTS</code>. When an environment variable is set it <strong>takes precedence</strong> over the value below.
-admin-set-by-env = — set by environment ({ $var }), overriding the stored value
+admin-set-by-env = set by environment ({ $var }), overriding the stored value
 admin-google-help = To enable Google Calendar integration, create OAuth2 credentials at <a href="https://console.cloud.google.com/apis/credentials" target="_blank" style="color: var(--accent);">Google Cloud Console</a>. Enable the <strong>CalDAV API</strong> (reading busy times and write-back) and the <strong>Google Calendar API</strong> (Google Meet links), then add { $redirect_uri } as an authorized redirect URI.
 admin-room-pattern-help = Available tokens: <code>{"{"}username{"}"}</code> (host), <code>{"{"}event{"}"}</code> (event type slug), <code>{"{"}date{"}"}</code> (YYYYMMDD), <code>{"{"}random{"}"}</code> (8 chars). Default: { $default }.
 admin-room-pattern-warning = Without <code>{"{"}random{"}"}</code> the room name is predictable: two guests booking the same event type on the same day end up sharing a room and can see each other's meeting. Stable rooms are allowed (e.g. one personal room per host), but only enable this if you understand the trade-off.
@@ -1222,12 +1671,6 @@ admin-sms-env-error-help = Fix the <code>CALRS_SMS_*</code> environment variable
 admin-sms-env-managed = Managed via <strong>environment variables</strong> (overrides the database). Edit the <code>CALRS_SMS_*</code> variables to change it, or unset them to manage SMS from here.
 admin-sms-env-help = Alternatively, configure via environment variables (which override this): <code>CALRS_SMS_PROVIDER</code>, <code>CALRS_SMS_API_KEY</code>, <code>CALRS_SMS_API_SECRET</code>, <code>CALRS_SMS_SENDER</code>, <code>CALRS_SMS_BASE_URL</code>, <code>CALRS_SMS_DAILY_CAP</code>, <code>CALRS_SMS_DEFAULT_COUNTRY_CODE</code>.
 admin-sms-trial-warning = <strong>Twilio trial mode is on</strong> (<code>CALRS_SMS_TWILIO_TRIAL</code>). Guests receive Twilio's predefined <code>sms_appointment_reminders</code> template, not the real message, and only numbers verified in your Twilio console will be reached. This is a testing aid for trial accounts. Unset the variable before taking bookings.
-
-admin-show-more =
-    { $count ->
-        [one] Show { $count } more
-       *[other] Show { $count } more
-    }
 
 # Calendar source form: backend picker (templates/source_form.html)
 
@@ -1254,6 +1697,8 @@ form-error-event-type-duration = The duration must be a whole number of minutes,
 form-error-event-type-number = Buffers, minimum notice, reminder and additional guests must be whole numbers, 0 or more.
 form-error-event-type-horizon = The booking horizon must be a whole number of days, 0 or more. Leave it empty for no limit.
 form-error-location-required = Location details are required (e.g. a video call link, phone number, or address).
+form-error-bookable-range-order = The end date must be on or after the start date.
+form-error-bookable-range-invalid = Enter dates as YYYY-MM-DD.
 form-error-not-team-admin = You are not a team admin of this team.
 form-error-no-account = No scheduling account found. Please contact an administrator.
 form-error-all-fields-required = All fields are required.
@@ -1292,6 +1737,7 @@ error-access-denied = Access denied.
 error-slot-unavailable = This slot is no longer available.
 error-slot-too-soon = This slot is no longer available (too soon).
 error-slot-beyond-horizon = This slot is beyond the booking window.
+error-slot-not-yet-bookable = This slot is not open for booking yet.
 error-invite-required = This event type requires an invite link.
 error-invite-invalid = Invalid invite link.
 error-invite-expired = This invite link has expired.
@@ -1305,8 +1751,6 @@ error-too-many-requests = Too many requests. Please try again later.
 error-no-members-available = No team members are available for this slot.
 error-dynamic-group-public-only = Dynamic group links are only available for public event types.
 error-user-not-found = User not found.
-error-title-not-found = Not found
-error-title-too-many-attempts = Too many attempts
 
 # Booking action error page: titles (templates/booking_action_error.html)
 
@@ -1349,6 +1793,7 @@ validate-email-length = Email must be between 1 and 255 characters.
 validate-email-invalid = Please enter a valid email address.
 validate-notes-length = Notes must be 5000 characters or less.
 validate-date-too-far = Cannot book more than one year in advance.
+validate-guest-footer-too-long = The email footer must be 500 characters or less.
 
 # Additional guests and dynamic group links (src/web/mod.rs)
 
@@ -1372,8 +1817,16 @@ email-pending-expired-status = Request expired
 email-pending-expired-headline = Your booking request has expired: the host did not respond in time. Please pick another time.
 email-pending-expired-action = Pick another time
 bae-body-host-busy = The host (or a required team member) is no longer free at this time. Ask the guest to pick another slot.
+bae-body-host-not-synced = A host's Microsoft calendar has not finished its first sync, so calrs cannot tell whether this time is free. Try again in a minute, or check the source's sync error under Calendar sources.
 bookings-error-generic = Something went wrong.
+bookings-error-no-bookable-dates = This event type has no bookable dates left, so the guest could not pick a new time. Extend its date range first.
+bookings-error-reschedule-pending = The guest was already asked to pick a new time and has not answered yet.
+bookings-error-reschedule-resend-too-soon = The request was emailed to the guest less than an hour ago. Try again later.
+bookings-resend-reschedule = Resend request
+bookings-resend-reschedule-hint = Email the guest the same link again (once an hour at most)
 troubleshoot-detail-pending-request = { $title } (pending request)
+troubleshoot-detail-claimed-booking = { $title } (claimed booking)
+troubleshoot-detail-unsupported-recurrence = { $calendar } (a repeat rule calrs cannot read, counted as busy from its start)
 etf-pending-blocks-slot = Pending requests block the time slot
 etf-pending-blocks-slot-help = While a request waits for your answer, nobody else can book that time, on this event type or any of your others.
 etf-pending-expiry = Request expiry
@@ -1389,12 +1842,10 @@ etf-pending-expiry-hours =
 # Host, watcher and remaining guest emails (src/email.rs, #209)
 
 email-footer-sent-by = Sent by
-email-footer-note = Automated scheduling notification. Manage your bookings from your Cascade dashboard.
 # Sender display name of guest emails: the host, then the instance name (#221).
 email-sender-via = { $host } via { $instance }
 email-date-at-time = { $date } at { $time }
 email-detail-phone = Phone:
-email-detail-firm = Firm:
 email-detail-expires = Expires:
 email-detail-new-date = New date:
 email-detail-new-time = New time:
@@ -1420,16 +1871,16 @@ email-host-confirmed-message = You approved the booking with { $guest }.
 email-host-confirmed-footer = The event has been added to your calendar.
 email-host-sync-failure-subject = Action needed: calendar not updated for { $event } ({ $date })
 email-host-sync-failure-heading = Your calendar was not updated
-email-host-sync-failure-intro = This booking moved, but Cascade could not update the event on your Google Calendar. The guest has the new time; your calendar still shows the old one.
+email-host-sync-failure-intro = This booking moved, but calrs could not update the event on your Google Calendar. The guest has the new time; your calendar still shows the old one.
 email-host-sync-failure-action = Open the event in Google Calendar and move it to the time above. Move the existing event rather than recreating it, or the Google Meet link the guest already has stops working.
 email-writeback-failure-subject = Action needed: { $event } ({ $date }) is not on your calendar
 email-writeback-failure-heading = A booking is missing from your calendar
-email-writeback-failure-intro = Cascade could not add this booking to your calendar, even after several attempts. The booking is confirmed and the guest has the invitation.
-email-writeback-failure-action = Add the event to your calendar yourself so you do not miss it, and check the calendar source in Cascade. Cascade keeps retrying for a few more hours; you will not get this email again for this booking.
+email-writeback-failure-intro = calrs could not add this booking to your calendar, even after several attempts. The booking is confirmed and the guest has the invitation.
+email-writeback-failure-action = Add the event to your calendar yourself so you do not miss it, and check the calendar source in calrs. calrs keeps retrying for a few more hours; you will not get this email again for this booking.
 email-detail-error = Error:
 email-source-failure-subject = Action needed: calendar source "{ $source }" is not syncing
 email-source-failure-heading = A calendar source stopped syncing
-email-source-failure-intro = Cascade has not been able to sync this calendar source for over an hour. Your booking pages still offer slots, but they are based on the last successful sync, so events added or moved since then are not taken into account.
+email-source-failure-intro = calrs has not been able to sync this calendar source for over an hour. Your booking pages still offer slots, but they are based on the last successful sync, so events added or moved since then are not taken into account.
 email-source-failure-action = Check the source on the Calendar sources page: an expired password or revoked access is the usual cause. You will only hear about this source again if it recovers and then fails again.
 email-detail-source = Calendar source:
 email-detail-failing-since = Failing since:
@@ -1477,3 +1928,577 @@ email-invite-message = { $host } has invited you to book: { $event }
 email-invite-link = Click the link below to choose a time:
 email-invite-action = Choose a time
 email-cancel-reason-calendar-deleted = The calendar event was deleted by the host.
+
+# Embed snippet generator (templates/embed.html)
+embed-page-title = Embed — { $title }
+embed-heading = Embed: { $title }
+embed-subtitle = Generate a snippet to embed this event type on your own website.
+embed-warn-internal = Heads up: this event type is <strong>internal</strong>. Embedded visitors will need a valid invite link to book — the generated snippet won't carry one. Consider switching visibility to public for direct embedding.
+embed-warn-private = Heads up: this event type is <strong>private</strong>. Embedded visitors will need a valid invite link to book — the generated snippet won't carry one. Consider switching visibility to public for direct embedding.
+embed-warn-private-team = Heads up: this team is <strong>private</strong>. Embedded visitors can't book without the team invite link — the generated snippet won't carry one. Consider switching the team to public for direct embedding.
+embed-need-username = You need to set a <strong>username</strong> before you can embed this event type — the embed link is { $path }. { $link } and come back.
+embed-need-username-link = Set a username in settings
+embed-username-placeholder = username
+embed-tab-inline = Inline
+embed-tab-floating = Floating button
+embed-tab-element = Element click
+embed-layout = Layout
+embed-theme = Theme
+embed-theme-auto = Auto (follow visitor)
+embed-brand-color = Brand color
+embed-use-org-color = Use organization color
+embed-fix-time-format = Fixed time format (hides the 12h/24h switch)
+embed-fixed-tz = Show times in the event's timezone (hides the timezone picker)
+embed-fixed-tz-hint = Best for in-person appointments. Visitors see the event's local time, with the timezone named.
+embed-button-text = Button text
+embed-button-default = Book a meeting
+embed-button-position = Button position
+embed-pos-bottom-right = Bottom right
+embed-pos-bottom-left = Bottom left
+embed-pos-top-right = Top right
+embed-pos-top-left = Top left
+embed-button-colors = Button colors
+embed-button-fg-placeholder = text
+embed-button-colors-hint = Background / text
+embed-show-icon = Show calendar icon
+embed-element-help = Drop the snippet into your site once, then add the data attributes shown to any clickable element (button, link, div) you want to trigger the modal.
+embed-snippet = Snippet
+embed-loading = Loading…
+embed-preview = Live preview
+embed-preview-back = back to preview
+embed-preview-floating-hint = Click the button to simulate the modal
+embed-preview-element-hint = Demo triggers — on your site, add the data attributes from the snippet to any element. Click either one to try the modal:
+embed-preview-text-link = or click this text link
+embed-snippet-attr-comment = Add these attributes to any clickable element on your page:
+
+# Leftovers in partly translated pages (host reschedule, impersonation banner, slots, team settings)
+host-resched-when = { $date } at { $start } – { $end }
+base-impersonating = You are impersonating { $name }
+slots-rescheduling-banner = Rescheduling: { $title } (currently { $date } at { $time })
+slots-invite-required-title = Booking requires an invite link
+team-settings-slug-url = Used in the team URL: { $url }
+team-event-type-no-teams = No teams exist yet.
+team-event-type-not-team-admin = You are not a team admin of any teams.
+
+# Google Calendar connection errors (src/web/sources.rs)
+google-error-not-configured = Google Calendar integration is not configured. Ask your administrator to set up Google OAuth2 credentials in the admin panel.
+google-error-no-base-url = The public base URL is not configured. Set it via the CALRS_BASE_URL environment variable or in the admin panel under System settings before using OAuth2 flows.
+google-error-authorization = Google authorization failed: { $error }
+google-error-token-exchange = Token exchange failed: { $error }
+google-error-account-email = Failed to fetch Google account email: { $error }
+
+# Admin panel notices (src/web/admin.rs)
+admin-resource-feed-invalid = Invalid feed URL: { $error }
+admin-resource-feed-check-failed = Feed check failed: { $error }
+admin-resource-caldav-invalid = Invalid CalDAV URL: { $error }
+admin-resource-credentials-failed = Could not store credentials: { $error }
+admin-resource-added = Resource "{ $name }" added. Cached events: { $count }.
+admin-resource-updated = Resource updated. Cached events: { $count }.
+admin-resource-deleted = Resource deleted.
+admin-resource-not-found = Resource not found.
+admin-resource-synced = Feed synced. Cached events: { $count }.
+admin-resource-sync-error = Sync failed: { $error }
+admin-resource-no-caldav-url = No CalDAV URL configured and none could be derived from the feed URL.
+admin-resource-no-write-credentials = No write credentials available (no service account, and no opted-in member has a matching calendar source).
+admin-resource-write-passed = Write test passed with { $user } (created: { $created }, cleaned up: { $cleaned }).
+admin-resource-write-verified = verified
+admin-resource-write-unverified = unverified
+admin-resource-write-check-calendar = check the resource calendar
+admin-resource-write-failed = Write test failed. Last error: { $error }
+admin-base-url-invalid = Base URL must be an absolute http(s) URL, e.g. https://cal.example.com
+admin-company-link-invalid = Company link must start with http:// or https://
+admin-smtp-host-required = SMTP host is required.
+admin-smtp-from-invalid = Please enter a valid "from" email address.
+admin-smtp-port-invalid = SMTP port must be a number between 1 and 65535.
+admin-smtp-tls-invalid = TLS mode must be "starttls", "tls" or "none".
+admin-smtp-password-required = A password is required when configuring SMTP for the first time.
+admin-sms-switch-needs-secret = Switching SMS gateway requires entering that gateway's credential.
+admin-sms-settings-invalid = SMS settings: { $error }.
+admin-sms-sender-format = A numeric SMS sender must be in international format, e.g. +15551234567.
+admin-sms-not-configured = SMS is not configured.
+admin-sms-load-failed = Could not load the SMS configuration.
+admin-sms-check-accepted = Credentials accepted by the gateway.
+admin-sms-bad-number = That is not a usable phone number.
+admin-sms-test-body = calrs test message. Your SMS gateway works.
+admin-sms-test-accepted = Test message accepted by the gateway.
+admin-sms-test-over-cap = Today's SMS limit is reached, so the test message was not sent. Test messages count against the daily limit like any other.
+admin-sms-test-ledger-failed = The SMS usage could not be recorded, so the test message was not sent.
+
+## Local multi-factor authentication
+
+mfa-title = Two-factor authentication
+mfa-invalid = Verification failed. Check your password or code. Codes can only be used once; wait for a new code if needed. After too many attempts, wait 15 minutes. If setup expired, start again.
+mfa-restart = Back to login
+mfa-manage = Manage two-factor authentication
+mfa-recovery-help = Save these recovery codes somewhere safe. They are shown only once. Each code replaces an authenticator code for one use. New recovery codes replace all previous codes.
+mfa-continue = Continue to dashboard
+mfa-continue-consent = Continue to the approval page
+mfa-enabled = Two-factor authentication is enabled.
+mfa-disabled = Two-factor authentication is disabled.
+mfa-required-help = Your administrator requires two-factor authentication for local accounts. You cannot disable it.
+mfa-code = Authenticator code or recovery code
+mfa-regenerate = Generate new recovery codes
+mfa-disable = Disable two-factor authentication
+mfa-enable = Set up two-factor authentication
+mfa-changes-help = Changes require your password. Disabling two-factor authentication or replacing recovery codes also requires a code and signs out your other sessions.
+mfa-back = Back to settings
+mfa-setup-help = Scan this QR code with your authenticator app, or enter the key below manually. Enter a six-digit code to finish setup. Setup expires after 10 minutes.
+mfa-qr-alt = Authenticator setup QR code
+mfa-login-help = Enter a code from your authenticator app, or use one of your saved recovery codes. This login expires after 10 minutes.
+mfa-totp-code = Six-digit authenticator code
+mfa-verify = Verify
+mfa-policy-help = This policy applies to local accounts. SSO uses the identity provider’s MFA. Local admins must set up MFA before changing this policy. Requiring MFA signs out local sessions that have not passed MFA and requires enrollment at the next login.
+mfa-policy = Local account MFA policy
+mfa-optional = Optional
+mfa-required = Required
+mfa-save-policy = Save MFA policy
+
+# First day of the week (#330)
+week-start-label = First day of the week
+week-start-inherit-site = Use site default
+week-start-inherit-owner = Use owner’s default
+
+## Booking directory and personal favorites
+
+directory-title = Booking directory
+directory-help = Find a colleague’s or team’s meeting link. Star the meetings you share often to keep them on your dashboard.
+directory-search = Search by person, team or meeting title
+directory-find = Search
+directory-favorites-only = Favorites only
+directory-favorites = Favorite meetings
+directory-browse = Browse directory
+directory-generate = Generate invite link
+directory-invite-help = Single-use invite, valid for 7 days.
+directory-add = Add { $title } to favorites
+directory-remove = Remove { $title } from favorites
+directory-added = Added to favorites.
+directory-removed = Removed from favorites.
+directory-error = This action could not be completed. Refresh the page and try again.
+directory-manual-copy = Copy this link manually:
+directory-empty = No meetings found. Try another search.
+directory-favorites-empty = No favorites found. Star meetings in the directory to see them here.
+directory-with-hosts = With { $names }
+
+## Microsoft Graph calendar connection (independent of SSO)
+microsoft-calendar-title = Microsoft 365 / Outlook.com calendar
+microsoft-calendar-help = Connect your Microsoft calendar with delegated consent. Your Microsoft account can differ from your calrs sign-in account. For on-premises Exchange, use the EWS backend below.
+microsoft-calendar-connect = Connect a Microsoft calendar
+microsoft-calendar-unconfigured = An administrator must configure the Microsoft application before calendars can be connected.
+microsoft-admin-help = Register a Web application with this exact redirect URI. Request delegated Calendars.ReadWrite, User.Read and offline_access permissions (not application permissions). Each user connects their own account. No implicit grant or public-client flow is needed.
+microsoft-tenant-label = Microsoft tenant
+microsoft-tenant-help = common deliberately permits work/school and personal accounts if the app registration supports both. Use organizations for work/school only, consumers for personal only, or a tenant UUID / verified domain to restrict access.
+microsoft-admin-save = Save Microsoft settings
+microsoft-error-impersonation = A Microsoft calendar cannot be connected while impersonating another user.
+microsoft-error-start = Unable to start Microsoft authorization. Check the app configuration and HTTPS public base URL, and ensure this source belongs to your account.
+microsoft-error-state = Invalid, expired or already-used Microsoft authorization state, or your session changed. Start the connection again.
+microsoft-error-consent = Microsoft authorization was not completed. Start again and consent to calendar read/write, profile and offline access.
+microsoft-error-connect = The Microsoft calendar could not be connected. Verify the app settings and permissions. To reconnect, choose the original Microsoft account; to use another account, add a new source.
+microsoft-error-sync = Microsoft was connected, but calendar sync failed. Check that the account has an Exchange Online or Outlook.com calendar. Return to calendar sources to sync again or reconnect.
+microsoft-error-selection = Microsoft was connected, but the calendar selection could not be loaded. Return to calendar sources.
+microsoft-error-settings = Microsoft settings were not saved. Check the client UUID, tenant and database access. A blank secret retains the existing secret.
+microsoft-error-heading = Microsoft calendar not connected
+microsoft-error-settings-heading = Microsoft settings not saved
+microsoft-error-back-admin = Back to the admin panel
+source-test-microsoft-ok = Microsoft calendar connection OK.
+source-test-microsoft-failed = Microsoft calendar connection failed. Check calendar access or reconnect.
+source-test-microsoft-credentials = Microsoft calendar credentials could not be loaded. Reconnect your account.
+microsoft-callback-needs-https = Set the public base URL to an HTTPS origin, with no path, to see the callback URL to register.
+source-form-backend-ews = Microsoft Exchange on-premises (EWS)
+
+# Global Exchange (EWS) impersonation: admin card and managed sources
+sources-admin-managed = Admin-managed
+sources-admin-managed-title = Provisioned by the administrator
+sources-locked-notice = Your administrator manages Exchange centrally. Adding additional calendar sources is disabled.
+sources-locked-by-admin = Adding personal calendar sources is disabled by the administrator. Your Exchange calendar is managed centrally.
+sources-managed-no-edit = This calendar source is provisioned by the administrator and cannot be edited.
+sources-managed-no-remove = This calendar source is provisioned by the administrator and cannot be removed.
+sources-managed-global-disabled = This source is admin-managed, but global Exchange is disabled.
+admin-ews-title = Exchange (EWS): global impersonation
+admin-ews-help = Configure a single Exchange Web Services endpoint and a service account holding the <code>ApplicationImpersonation</code> RBAC role. Each user's calendar is then read through impersonation, so they enter no credentials. PowerShell on Exchange: <code>New-ManagementRoleAssignment -Name CalrsImpersonation -Role ApplicationImpersonation -User svc-calrs@yourdomain</code>.
+admin-ews-endpoint = Endpoint
+admin-ews-managed-count = Managed sources:
+admin-ews-enable = Enable global Exchange via impersonation
+admin-ews-url = EWS endpoint URL
+admin-ews-username = Service account username
+admin-ews-password = Service account password
+admin-ews-password-keep = (leave empty to keep current)
+admin-ews-password-unchanged = (unchanged)
+admin-ews-password-placeholder = service-account password
+admin-ews-domain = Mailbox domain
+admin-ews-optional = (optional)
+admin-ews-domain-help = Fill in both when the addresses calrs knows (AD UPN, OIDC email) are on another domain than the Exchange mailboxes. Only an address in exactly the users' domain is rewritten, keeping its local part: <code>alice@example.local</code> → <code>alice@example.com</code>. Addresses in any other domain are used as they are. Leave both empty to impersonate each user's calrs address as it is.
+admin-ews-auto = Auto-provision for all users (existing + future)
+admin-ews-auto-help = When checked, every enabled user whose address is trusted gets a managed Exchange source: accounts created with calrs user create, SSO accounts whose email the identity provider verified, and addresses confirmed below. Saving here runs the batch immediately.
+admin-ews-lock = Prevent regular users from adding their own calendar sources
+admin-ews-lock-help = Admins bypass this lock. Existing user-added sources stay until you delete them.
+admin-ews-disable-note = While the feature is off, managed sources are kept but not synced, and no booking is written to them. Switching it on again resumes them.
+admin-ews-remove = Remove managed sources and clear the service password
+admin-ews-remove-confirm = Delete every managed Exchange source, with the calendars and busy times calrs cached from it, and the stored service password? Global Exchange is switched off. Bookings already written into the mailboxes stay there.
+admin-ews-notice-removed = Managed sources removed: { $count }. The service password is cleared and global Exchange is off. Bookings already written into the mailboxes stay there.
+admin-ews-notice-https-required = The EWS endpoint must use https://: the service account password is sent with every request. Nothing was saved.
+admin-ews-notice-password-cleared = Settings saved. The endpoint or the service account changed, so the stored password was cleared: it must be entered again before global Exchange works.
+admin-ews-notice-source-removed = Managed source removed, with its cached calendars and busy times.
+admin-ews-row-remove = Remove
+admin-ews-row-remove-confirm = Remove the managed Exchange source of { $email }, with its cached calendars and busy times? Auto-provisioning creates it again at the next save, confirmation or SSO login; suspending the account keeps it off.
+admin-ews-trust-no-mailbox = none (the address names no mailbox)
+admin-ews-notice-selections-reset = The mailbox some managed sources read changed, so their calendars are rediscovered. Event types whose calendar selection was reset: { $count } (listed in the server log).
+admin-ews-notice-reconfirm = The domain override now maps some confirmed addresses to another mailbox. Addresses to confirm again: { $count } (see the list below).
+admin-ews-row-taken-over = Taken over from { $user } on { $when }
+admin-ews-notice-trust-changed = Nothing confirmed: this account's address, or the mailbox it opens, changed since the page was shown. Review the list again.
+sources-managed-user-untrusted = This source is admin-managed, but the account's address is not confirmed yet, so it is not synced.
+sources-managed-user-suspended = This source is admin-managed, but the account is disabled, so it is not synced.
+admin-ews-save = Save EWS settings
+admin-ews-save-provision = Save &amp; provision all users now
+admin-ews-status-title = Per-user sync status
+admin-ews-status-summary = { $ok } of { $total } managed mailboxes syncing. A user with no Exchange mailbox (e.g. a local admin account) will always show an error. That is expected.
+admin-ews-col-user = User
+admin-ews-col-mailbox = Mailbox
+admin-ews-col-last-sync = Last sync
+admin-ews-col-status = Status
+admin-ews-row-disabled = disabled
+admin-ews-row-synced = Synced
+admin-ews-row-never = Never synced
+admin-ews-row-no-mailbox = No Exchange mailbox
+admin-ews-notice-saved = Exchange settings saved.
+admin-ews-notice-provisioned = Exchange settings saved. Managed sources created: { $count }.
+admin-ews-notice-invalid-url = The EWS endpoint URL is not valid (http(s) only, no private address unless allowlisted). Nothing was saved.
+admin-ews-notice-incomplete = To switch global Exchange on, fill in the endpoint URL, the service account and its password. Nothing was saved.
+admin-ews-notice-provision-failed = Settings saved, but provisioning the managed sources failed. See the server log.
+admin-ews-registration-warning = Self-registration is open. Accounts created that way never get a managed Exchange source, not even with "provision all users now": nothing proves they own their address. To give one of them a mailbox, confirm the address below, or run calrs user trust-email, once you know it belongs to that person.
+admin-ews-from-domain = Users' domain
+admin-ews-notice-override-domains = The mailbox domain override needs both domains, each a plain domain such as example.com: the domain your users sign in with and the domain of their mailboxes. Nothing was saved.
+admin-ews-notice-trusted = Address confirmed. While global Exchange is on, the user's managed source is created now: see the status table.
+admin-ews-row-suspended = Account disabled: not synced
+admin-ews-row-untrusted = Address not confirmed: not synced
+admin-ews-row-conflict = Not provisioned: another user's source already reads this mailbox
+admin-ews-trust-title = Addresses to confirm
+admin-ews-trust-help = These enabled accounts in the allowed email domains have an address nobody vouched for (self-registered, or created before this check existed), so they get no managed Exchange source. Confirm one only when you know the address belongs to that person: confirming lets calrs read that mailbox's calendar for them.
+admin-ews-trust-confirm = Confirm
+admin-ews-search = Search by user or mailbox
+admin-ews-no-match = No managed mailbox or address to confirm matches this search.
+admin-ews-conflicts-more = Mailbox already used by another user: showing { $shown } of { $total }.
+admin-ews-http-warning = The endpoint uses http://: the service account password is sent unencrypted. Prefer https://.
+# Time off (templates/time_off.html, src/web/time_off.rs, troubleshoot view)
+
+nav-time-off = Time off
+time-off-page-title = Time off
+time-off-heading = Time off
+time-off-subtitle = Periods when you take no bookings. Every event type you host follows them, personal and team. Guests only see that those times are not available.
+time-off-upcoming = Planned
+time-off-empty = No time off planned.
+time-off-kept-notice = Bookings already made in a period are kept: adding time off cancels nothing. Cancel or reschedule them from Bookings if you need to.
+time-off-pending-notice = Requests waiting for your approval inside a period can no longer be approved: decline them, or delete the time off first.
+time-off-in-progress = In progress
+time-off-entered-in = Entered in { $timezone }
+time-off-delete = Delete
+time-off-delete-confirm = Delete this time off? Its times become bookable again.
+time-off-add-heading = Add time off
+time-off-from = From
+time-off-to = To
+time-off-time-optional = Time (optional)
+time-off-times-help = Leave the times empty to block whole days, both dates included. Times are in your time zone, { $timezone }.
+time-off-label = Note (optional)
+time-off-label-help = Only you see it, here and in Troubleshoot. Guests and teammates never do.
+time-off-team-admins-notice = The admins of your teams and the instance admins see the dates and times of your time off, never the note.
+time-off-add-submit = Add time off
+time-off-added = Time off added.
+time-off-deleted = Time off deleted.
+time-off-range = { $start } to { $end }
+time-off-at = { $date }, { $time }
+time-off-same-day = { $date }, { $start } to { $end }
+time-off-from-time = { $date }, from { $time }
+time-off-until-time = { $date }, until { $time }
+time-off-impersonating = You are viewing this page as { $name }. Time off is read-only for you here, and the notes are hidden.
+time-off-error-date = Enter the dates as YYYY-MM-DD and the times as HH:MM.
+time-off-error-order = The end must be after the start.
+time-off-error-too-long = A period can be at most a year long.
+time-off-error-past = This period has already ended.
+time-off-error-label = The note can be at most 200 characters.
+time-off-error-too-many = You already have 100 periods planned. Delete some before adding more.
+time-off-hint = To block dates on every event type at once, use { $link }.
+troubleshoot-label-time-off = Time off
+troubleshoot-legend-time-off = Time off
+
+directory-all-favorites = All favorites
+pager-label = Pages
+pager-range = { $from } to { $to } of { $total }
+pager-previous = Previous
+pager-next = Next
+admin-users-search = Search
+admin-figures-cached = Booking figures computed { $seconds } s ago.
+
+# Connected apps (templates/dashboard_apps.html, admin user menu)
+
+apps-page-title = Connected apps
+apps-heading = Connected apps
+apps-subtitle = Applications you allowed to act as you, such as AI assistants connected over MCP. Revoking one ends its access at once.
+apps-approved = Approved on { $date }
+apps-last-used = Last used on { $date }
+apps-never-used = Not used yet
+apps-revoke = Revoke
+apps-revoke-confirm = Revoke access for { $name }? The application has to be approved again to reconnect.
+apps-revoked = Access revoked.
+apps-empty = No application is connected. An MCP client asks for your approval the first time it connects.
+oauth-slots = Read the bookable times of event types you manage
+oauth-bookings-read = Read the bookings you host, with guest details
+oauth-bookings-write = Book, cancel and reschedule bookings on event types you manage, emailing the guests
+oauth-api-closed = This application asks to use the REST API, which only administrators can use on this instance. It cannot be approved.
+api-tokens-page-title = API tokens
+api-tokens-heading = API tokens
+api-tokens-subtitle = Tokens your own scripts use to call the calrs REST API as you. A token works until it expires or you revoke it.
+api-tokens-not-allowed = Only administrators can create API tokens on this instance.
+api-tokens-new = New token
+api-tokens-name = Name
+api-tokens-name-hint = What it is for, such as CRM sync
+api-tokens-scopes = Permissions
+api-tokens-expiry = Expires
+api-tokens-expiry-7 = In 7 days
+api-tokens-expiry-30 = In 30 days
+api-tokens-expiry-90 = In 90 days
+api-tokens-expiry-365 = In a year
+api-tokens-expiry-never = Never
+api-tokens-create = Create token
+api-tokens-created = Copy this token now: it is shown only once.
+api-tokens-created-on = Created on { $date }
+api-tokens-expires-on = Expires on { $date }
+api-tokens-never-expires = Never expires
+api-tokens-revoke-confirm = Revoke { $name }? Scripts using it stop working at once.
+api-tokens-revoked = Token revoked.
+api-tokens-empty = No API token yet.
+api-tokens-error-name = Give the token a name of at most 100 characters.
+api-tokens-error-scope = Choose at least one permission.
+api-tokens-error-limit = You already have 20 tokens. Revoke one first.
+api-tokens-docs = How to use a token is described in the REST API chapter of the calrs documentation.
+api-docs-title = API reference
+api-docs-subtitle = Every endpoint of the calrs REST API, described by this instance itself.
+api-docs-closed = On this instance only administrators can use the REST API.
+api-docs-try = To try a request, choose Authorize and paste a personal access token. This page never sends your session to the API.
+api-docs-tokens = API tokens
+api-docs-spec = OpenAPI document (JSON)
+api-docs-guide = REST API guide
+api-docs-noscript = The interactive reference needs JavaScript. The OpenAPI document describes the same API.
+admin-api-tokens = API tokens
+admin-api-tokens-allow-all = Let all users use the REST API
+admin-api-tokens-allow-all-help = Off by default: only administrators can create personal access tokens or connect applications to the REST API through OAuth, since both read guest data. Turning this off stops the tokens and API applications of other users until it is turned on again. MCP clients are not affected.
+admin-revoke-apps = Revoke connected apps ({ $count })
+
+# Write destination per event type (#47)
+etf-write-destination = Write confirmed bookings to
+etf-write-destination-default = Default (source setting)
+etf-write-destination-help = For this event type only. The default writes them to the write calendar of each of your sources. On a team event type, this covers only the bookings you host.
+etf-write-destination-team = Each member chooses where the bookings they host are written, under { $link }.
+sources-destinations-heading = Bookings by event type
+sources-destinations-help = Choose the calendar each event type's confirmed bookings are written to. On a team event type this covers the bookings you host; the other members choose their own. Bookings already written move at their next write: a reschedule, an approval, a retry or a claim.
+sources-destinations-saved = Saved. New bookings go to the calendars chosen here.
+write-destination-not-yours = Nothing was saved: choose one of your own calendars, for an event type you host.
+write-destination-unavailable = { $name } (unavailable)
+write-destination-refused = This calendar refused the last booking ({ $error }), which went to the source setting instead. The next booking tries it again.
+# Booking webhooks (templates/webhooks.html, admin card, #168)
+webhooks-title = Webhooks
+webhooks-back = Back to event types
+webhooks-subtitle = calrs sends a signed JSON message to these addresses when a booking is made, requested, approved, declined, expires, is cancelled or moves.
+webhooks-not-allowed = Webhooks are limited to administrators on this instance.
+webhooks-endpoints = Endpoints
+webhooks-empty = No webhooks yet. Add one below to have calrs notify another system of your bookings.
+webhooks-scope = Send events for
+webhooks-scope-personal = All my personal event types
+webhooks-scope-event-type = Event type: { $title }
+webhooks-scope-team-event-type = Event type: { $title } ({ $team })
+webhooks-added-by = Added by { $name }
+webhooks-state-off = Switched off
+webhooks-never-sent = Nothing sent yet
+webhooks-state-ok = Last delivery succeeded
+webhooks-state-failing = Last delivery failed
+webhooks-queued =
+    { $count ->
+        [one] 1 delivery waiting for a retry
+       *[other] { $count } deliveries waiting for a retry
+    }
+webhooks-gave-up =
+    { $count ->
+        [one] 1 delivery given up after every retry
+       *[other] { $count } deliveries given up after every retry
+    }
+webhooks-send-test = Send test
+webhooks-enable = Switch on
+webhooks-disable = Switch off
+webhooks-delete = Remove
+webhooks-delete-confirm = Remove this webhook? Deliveries still waiting for it are dropped.
+webhooks-edit = Edit
+webhooks-url = URL
+webhooks-url-hint = (https)
+webhooks-secret = Signing secret
+webhooks-secret-hint = (at least { $min } characters, signs every request, never shown again)
+webhooks-save = Save
+webhooks-add = Add a webhook
+webhooks-add-submit = Add webhook
+webhooks-privacy-note = Each message contains the guest's name, email, phone number and notes. Only send it to a system you trust with that data.
+webhooks-notice-created = Webhook added. Use "Send test" to check that it arrives.
+webhooks-notice-updated = Webhook saved.
+webhooks-notice-deleted = Webhook removed.
+webhooks-notice-enabled = Webhook switched on.
+webhooks-notice-disabled = Webhook switched off. Deliveries still waiting for it were dropped.
+webhooks-notice-test-ok = Test delivered: the endpoint answered with a 2xx status.
+webhooks-error-url = Enter a full URL, such as https://hooks.example.com/calrs.
+webhooks-error-https = The URL must start with https://. Plain http only works for a host on the private-host allowlist.
+webhooks-error-credentials = Remove the user name and password from the URL: the signing secret authenticates calrs.
+webhooks-error-secret = The signing secret must be 16 to 256 characters long.
+webhooks-error-scope = You cannot add a webhook to that event type.
+webhooks-error-limit = This scope already has the maximum of 10 webhooks.
+webhooks-error-test = The test was not delivered. The reason is shown with the webhook.
+admin-webhooks = Booking webhooks
+admin-webhooks-help =
+    { $count ->
+        [one] 1 webhook is configured on this instance.
+       *[other] { $count } webhooks are configured on this instance.
+    }
+admin-webhooks-allow-all = Let any user add webhooks
+admin-webhooks-allow-all-help = Off by default: a webhook sends guest names, emails and phone numbers to an address of the user's choosing, so only admins may add one. Turning this off stops the webhooks other users added.
+admin-webhooks-manage = Manage your webhooks
+webhooks-events = Events
+webhooks-events-all = All events
+webhooks-event-created = Booked (confirmed)
+webhooks-event-requested = Requested (waiting for approval)
+webhooks-event-confirmed = Approved
+webhooks-event-declined = Declined
+webhooks-event-expired = Expired unanswered
+webhooks-event-cancelled = Cancelled
+webhooks-event-rescheduled = Rescheduled
+webhooks-error-events = Pick at least one event.
+webhooks-error-test-limit = Too many tests in a short time. Wait a few minutes and try again.
+webhooks-added-by-former = Added by a former member
+webhooks-signature-help = Each request is signed: <code>X-Calrs-Signature: sha256=&lt;hex&gt;</code> is an HMAC-SHA256 of the raw body, keyed with the signing secret. The body and the checks a receiver should make are described on the Webhooks page of the calrs documentation.
+webhooks-state-suspended = Suspended: the person who added it can no longer manage this event type. Take it over to resume it.
+webhooks-adopt = Take over
+webhooks-notice-adopted = Webhook taken over and resumed.
+webhooks-event-claimed = Claimed by a watcher
+webhooks-error-address = This address cannot be used: calrs only sends to public internet addresses, unless the host is on the private-host allowlist.
+webhooks-adopt-help = Taking it over makes it yours and resumes it. Confirm the address it sends to and set a new signing secret: the previous one may be known to the person who added it. Deliveries still waiting are dropped.
+webhooks-error-not-suspended = Only a suspended webhook can be taken over.
+webhooks-error-new-secret = The URL now points to another host: enter a new signing secret too.
+webhooks-url-masked-hint = (only the person who added it sees the full URL: enter it again to save)
+
+# Booking questions (#210): booking form, answers, event type editor
+
+book-question-choose = Choose one
+book-question-pick-one = Tick at least one box.
+book-question-read-policy = Read the policy
+book-question-new-tab = (opens in a new tab)
+answer-yes = Yes
+answer-no = No
+answer-agreed = Agreed
+answer-not-agreed = Not agreed
+answer-you-agreed = You agreed
+answer-you-did-not-agree = You did not agree
+answer-agreed-recorded-by = Agreed, recorded by { $name }
+answer-recorded-for-you-by = Recorded on your behalf by { $name }
+bookings-answers = Answers
+validate-notes-required = Please add a note for the host.
+validate-question-required = Please answer "{ $question }".
+validate-question-too-long = The answer to "{ $question }" is too long.
+validate-question-unknown-option = The answer to "{ $question }" is not one of the choices offered.
+validate-questions-invalid = The booking questions could not be read. Reload the page and try again.
+validate-questions-too-many = An event type can ask at most { $max } booking questions.
+validate-question-kind = Question { $position }: this kind of question is not available.
+validate-question-kind-change = Question { $position }: a saved question keeps its kind. Remove it and add a new one instead.
+validate-question-label-empty = Question { $position }: the question is empty.
+validate-question-label-too-long = Question { $position }: the question is too long (200 characters, 1000 for a checkbox).
+validate-question-help-too-long = Question { $position }: the help text is too long (500 characters at most).
+validate-question-options-few = Question { $position }: give at least two choices.
+validate-question-options-many = Question { $position }: 30 choices at most.
+validate-question-option-empty = Question { $position }: a choice is empty.
+validate-question-option-too-long = Question { $position }: a choice is too long (200 characters at most).
+validate-question-option-duplicate = Question { $position }: two choices have the same text.
+validate-question-link = Question { $position }: the policy link must be a full address starting with https:// or http://.
+etf-section-booking-form = Booking form
+etf-booking-form-help = Guests always give their name and email. Add the questions this event type needs: guests answer them when they book, and the answers reach you with the booking.
+etf-notes-mode = Notes field
+etf-notes-mode-off = Hidden
+etf-notes-mode-optional = Optional
+etf-notes-mode-required = Required
+etf-q-empty = No questions yet.
+etf-q-add = Add a question
+etf-q-kind = Kind
+etf-q-kind-short-text = Short text
+etf-q-kind-long-text = Long text
+etf-q-kind-single-choice = One choice
+etf-q-kind-multiple-choice = Several choices
+etf-q-kind-checkbox = Checkbox
+etf-q-label = Question
+etf-q-help = Help text
+etf-q-required = Required
+etf-q-options = Choices
+etf-q-option = Choice %1
+etf-q-add-option = Add a choice
+etf-q-remove-option = Remove this choice
+etf-q-consent = This box records consent (a privacy policy, a recording)
+etf-q-link = Policy link
+etf-q-link-help = Optional. Shown under the box, opens in a new tab.
+etf-q-in-calendar = Write the answer into the calendar event
+etf-q-in-calendar-help = Turn off for sensitive answers: whoever can read your calendar would see them.
+etf-q-not-in-calendar = Not in the calendar event
+etf-q-consent-word = Consent
+etf-q-edit = Edit
+etf-q-done = Done
+etf-q-move-up = Move up
+etf-q-move-down = Move down
+etf-q-remove = Remove
+etf-q-untitled = Untitled question
+etf-q-kind-locked = A saved question keeps its kind.
+etf-q-limit = At most %1 questions.
+etf-q-preview = Preview the booking page
+etf-q-key = Key for webhooks: %1
+etf-hint-questions-one = 1 question
+etf-hint-questions-other = %1 questions
+etf-hint-no-questions = No questions
+
+# Language names, for the languages a host speaks (landing.rs).
+language-name-en = English
+language-name-fr = French
+language-name-de = German
+language-name-es = Spanish
+language-name-it = Italian
+language-name-pt = Portuguese
+language-name-nl = Dutch
+language-name-pl = Polish
+language-name-et = Estonian
+language-name-ar = Arabic
+language-name-zh = Chinese
+language-name-ja = Japanese
+language-name-ko = Korean
+language-name-ru = Russian
+language-name-uk = Ukrainian
+language-name-sv = Swedish
+language-name-da = Danish
+language-name-nb = Norwegian
+language-name-fi = Finnish
+language-name-cs = Czech
+language-name-ro = Romanian
+language-name-el = Greek
+language-name-tr = Turkish
+language-name-hi = Hindi
+language-name-he = Hebrew
+language-name-hu = Hungarian
+
+# Sections and order of the landing pages (landing.rs, event type form, settings).
+etf-section = Section
+etf-section-placeholder = Getting started
+etf-section-help = Meetings with the same section are grouped under it on the public page, shown as written.
+etf-section-order-link = Change the order
+settings-based-in = Based in
+settings-based-in-placeholder = Paris, France
+settings-based-in-help = A city or region, shown under your name on your public page.
+settings-speaks = Languages you speak
+settings-speaks-help = Shown under your name on your public page, in each visitor's language.
+page-order-heading = Order of your page
+page-order-team-heading = Order of the { $team } page
+page-order-subtitle = Sections and meetings appear on the public page in this order. A meeting's section is set in its settings.
+page-order-back = Back
+page-order-empty = No meetings yet.
+page-order-up = Move up
+page-order-down = Move down
+page-order-section-up = Move { $section } up
+page-order-section-down = Move { $section } down
+page-order-type-up = Move { $title } up
+page-order-type-down = Move { $title } down
+page-order-not-listed = Not on the public page (disabled, internal or private)

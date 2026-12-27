@@ -8,6 +8,13 @@ This page documents calrs's security measures and known limitations.
 - **Sessions** — 32-byte random tokens (cryptographically secure via `OsRng`), stored server-side in SQLite with 30-day TTL.
 - **Cookie flags** — All session cookies use `HttpOnly; Secure; SameSite=Lax`. The `Secure` flag ensures cookies are only sent over HTTPS.
 - **OIDC** — Authorization code flow with PKCE, state validation, and nonce verification. Tested with Keycloak.
+- **Local MFA** — Optional TOTP, enforceable by the administrator for local accounts. A ten-minute challenge grants no session access until verification or required enrollment succeeds. Secrets are encrypted with AES-256-GCM; recovery codes contain 128 random bits and are stored as SHA-256 hashes. Code consumption and session creation are transactional to prevent replay under concurrent requests. Setup and recovery pages use `Cache-Control: no-store`.
+
+MFA code verification and management also have a persistent account-wide limit
+of ten attempts per 15 minutes. TOTP accepts the current 30-second interval and
+one neighboring interval in either direction. Previously accepted intervals
+cannot be reused. TOTP protects against a stolen password alone; it is not
+phishing-resistant. See [MFA setup and recovery](authentication.md#two-factor-authentication-totp).
 
 ## Rate limiting
 
@@ -23,7 +30,11 @@ The same rule identifies the client for every per-address limit (sign-in, two-fa
 
 calrs believes `X-Forwarded-For` only from a **trusted proxy**. It joins every `X-Forwarded-For` line in the order they arrived (HAProxy adds a line of its own rather than extending the client's) and reads the list right to left, skipping the hops that are themselves trusted proxies; the first address that is not one is the client. A port on a hop (`198.51.100.7:5678`, `[2001:db8::1]:443`) is dropped. A hop that is not an address at all stops the walk, and every such request shares one bucket of its own, never the proxy's. A peer that is not trusted is the client itself, and whatever `X-Forwarded-For` it sends is ignored, so a client cannot claim a fresh address on every attempt. `X-Real-IP` and `Forwarded` (RFC 7239) are ignored: configure your proxy to set `X-Forwarded-For`.
 
-The trusted list is `CALRS_TRUSTED_PROXIES` when set: a comma or space separated list of addresses and CIDR ranges (`127.0.0.1, 10.0.0.0/8, fd00::/8`), or `none` to trust no peer. A `/0` range (`0.0.0.0/0`, `::/0`) is refused, since it would trust every peer. An unusable or refused value trusts no peer and logs an error. When it is unset, the default is loopback (`127.0.0.0/8`, `::1`), private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), unique local (`fc00::/7`) and link-local (`169.254.0.0/16`, `fe80::/10`). `calrs serve` logs the list in force when it starts.
+The trusted list is, in order of precedence:
+
+1. `CALRS_TRUSTED_PROXIES`: a comma or space separated list of addresses and CIDR ranges (`127.0.0.1, 10.0.0.0/8, fd00::/8`), or `none` to trust no peer. A `/0` range (`0.0.0.0/0`, `::/0`) is refused, since it would trust every peer. An unusable or refused value trusts no peer and logs an error.
+2. **Trusted proxies** in the admin panel (System settings), same format. Empty means the default.
+3. The default: loopback (`127.0.0.0/8`, `::1`), private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), unique local (`fc00::/7`) and link-local (`169.254.0.0/16`, `fe80::/10`).
 
 What this means for common setups:
 
@@ -51,6 +62,10 @@ Booking submissions are rate-limited per IP address:
 
 - **10 attempts** per **5-minute window**
 - Applies to all booking handlers (user, team, and legacy)
+- The client is identified as for sign-in (see [Trusted proxies](#trusted-proxies))
+- The counts are also stored in the database (`rate_limit_counters`) and read back at startup, so restarting calrs does not reset them; closed windows are pruned every 5 minutes
+
+Login and the other limits are kept in memory and start over when calrs restarts.
 
 ## CSRF protection
 
@@ -61,7 +76,7 @@ All POST forms are protected against cross-site request forgery using the **doub
 - On submission, the server verifies that the cookie value matches the form field
 - Mismatches return a `403 Forbidden` response
 
-This protects all 31 POST endpoints including booking submissions, settings changes, admin actions, and authentication forms. Multipart forms (avatar/logo upload) pass the token via query parameter.
+This protects browser form submissions, including bookings, settings, admin actions and authentication. Multipart forms (avatar/logo/favicon upload) pass the token via query parameter.
 
 The cookie uses `SameSite=Lax` and is intentionally NOT `HttpOnly` so the client-side script can read it.
 
@@ -69,7 +84,7 @@ The cookie uses `SameSite=Lax` and is intentionally NOT `HttpOnly` so the client
 
 All user-submitted data is validated server-side:
 
-- **Booking forms** — name (1–255 chars), email (format + length), notes (max 5,000 chars), date (max 365 days in the future)
+- **Booking forms** — name (1–255 chars), email (format + length), notes (max 5,000 chars), date and booking-window constraints
 - **Registration** — name (1–255 chars), email format and length validation
 - **Settings** — name length, booking email format validation
 - **Avatar upload** — strict content-type whitelist (JPEG, PNG, GIF, WebP only)
@@ -86,23 +101,25 @@ This prevents attackers from injecting arbitrary iCalendar properties (e.g., ext
 
 ## SQL injection
 
-All database queries use parameterized bindings via `sqlx`. No SQL is constructed through string concatenation.
+User-supplied values are passed through parameterized `sqlx` bindings. Dynamically selected ordering and query fragments come from controlled code paths rather than raw user input.
 
 ## XSS (cross-site scripting)
 
-All HTML output is rendered through Minijinja, which **auto-escapes** all template variables by default. No `|safe` or `|raw` filters are used.
+Minijinja auto-escapes ordinary template values. Rich descriptions use a restricted Markdown renderer before their HTML is marked safe; links are limited to supported schemes. Uploaded images are restricted by type and size, and pages have a Content Security Policy.
 
 ## Double-booking prevention
 
-A SQLite partial unique index prevents two bookings for the same event type and time slot:
+A SQLite partial unique index prevents duplicate starts for the same event type and assigned member. A round-robin slot can therefore serve different members:
 
 ```sql
 CREATE UNIQUE INDEX idx_bookings_no_overlap
-ON bookings(event_type_id, start_at)
+ON bookings(event_type_id, start_at, COALESCE(assigned_user_id, ''))
 WHERE status IN ('confirmed', 'pending');
 ```
 
-Additionally, all booking handlers wrap the availability check and INSERT in a database transaction (`BEGIN IMMEDIATE`), preventing race conditions between concurrent requests.
+Every new booking, guest reschedule and approval also runs its availability checks and the write that claims the time under one process-wide lock (`resources::booking_lock()`), so concurrent requests are checked one after the other and each sees the bookings committed before it, including bookings of the host's other event types, which the index does not cover. The database transaction only wraps the writes and is opened after the checks, so no request waits for a pool connection while holding one. Nothing under the lock touches the network: resource feeds and calendars are refreshed before it is taken, and the checks under it read cached data. The lock lives in the server process: `calrs booking create`, run from another process, relies on the unique index and the database checks only.
+
+At booking time an availability read that fails (calendar events, bookings, time off, working hours, shared resources) refuses the request with an internal error instead of treating the host as free. Slot pages degrade softly: they log the error and show what they could read.
 
 ## Error handling
 
@@ -115,7 +132,7 @@ Certain actions can be performed without authentication, using single-use-like t
 - **Cancel token** — allows guests to cancel their booking via a link in the confirmation email
 - **Confirm token** — allows hosts to approve or decline pending bookings via links in the approval request email
 
-Tokens are UUID v4 (128-bit random), stored with unique indexes in the database. They are not invalidated after use (the booking status check prevents replay — a token for an already-confirmed booking shows "already approved"). These links should be treated as sensitive — anyone with the link can perform the action.
+Tokens are UUID v4 (122 random bits), stored with unique indexes in the database. They are not invalidated after use (the booking status check prevents replay: a token for an already-confirmed booking shows "already approved"). Treat these links as sensitive: anyone with the link can perform the action.
 
 ## Known limitations
 
@@ -123,9 +140,11 @@ Tokens are UUID v4 (128-bit random), stored with unique indexes in the database.
 
 CalDAV and SMTP passwords are encrypted at rest using **AES-256-GCM**. The encryption key is auto-generated at `$DATA_DIR/secret.key` on first run, or can be provided via the `CALRS_SECRET_KEY` environment variable. Legacy hex-encoded passwords (from pre-v0.10.0) are auto-migrated to encrypted format on startup. Protect your `secret.key` file with filesystem permissions.
 
-### No brute-force account lockout
+In memory, the key and the decrypted credentials calrs holds are kept in buffers that are wiped when released (`zeroize`): the key and its long-lived copies, the plaintext returned by every decryption, the CalDAV, EWS and SMTP passwords and SMS gateway secrets in calrs's own configuration and client structures, OAuth access tokens, and the captcha, meeting webhook and EWS service-account secrets the server keeps for its whole life; the AES key schedule is wiped too. This narrows what a core dump or a later memory disclosure could reveal. It does not reach the copies that libraries make while using a credential (the HTTP client's request headers, the SMTP client's credentials, the OpenID Connect client secret) or the `CALRS_SECRET_KEY` value in the process environment, which the operating system keeps for the life of the process.
 
-Rate limiting is per-IP, not per-account. A distributed attack from many IPs would not be rate-limited. Consider using fail2ban or your reverse proxy's rate limiting for additional protection.
+### Password login limits
+
+Password login rate limiting is per-IP rather than a permanent account lockout. A distributed password attack can evade a single IP bucket. Local TOTP additionally has a per-account escalating delay; see [MFA](./authentication.md#two-factor-authentication-totp). Consider using fail2ban or your reverse proxy's rate limiting for additional protection.
 
 ### SSRF (server-side request forgery)
 
@@ -135,9 +154,8 @@ The requests themselves do not rely on that first lookup. Every client that fetc
 
 #### Behind an outbound proxy
 
-Calendar requests honour `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (lowercase forms too), since many deployments, on-prem Exchange ones especially, reach the outside only through one. A request that goes through the proxy cannot be pinned by calrs: the proxy resolves the host name, not calrs. For those requests the URL is still checked when it is saved, server-supplied IP literals and redirects are still checked, and calrs only resolves the proxy's own host (exempt from the check, since you configured it); **filtering private addresses is then the proxy's job**, so configure it to refuse internal destinations. calrs logs this when it starts, for every command. Hosts that `NO_PROXY` sends direct get the full check and pinning. A URL, server-supplied href or redirect that names a proxy's own host (on any port) is refused unless that host is on the private-host allowlist, since calendar URLs never need to target the proxy itself. This build has no SOCKS support: a `socks5://` proxy setting is ignored, logged at startup, and the requests it would have carried go direct, checked and pinned.
-
-Left out on purpose: the fixed Google endpoints (constants, not configuration), and the admin-configured captcha server, meeting webhook, SMS gateway and OIDC issuer, which were never under the private-host policy because pointing them at a service on the local network is their usual setup. The captcha verification, the meeting webhook and the SMS gateways follow no redirects. An egress firewall that keeps calrs away from internal ranges remains good practice.
+Calendar requests honour `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` (lowercase forms too), since many deployments, on-prem Exchange ones especially, reach the outside only through one. A request that goes through the proxy cannot be pinned by calrs: the proxy resolves the host name, not calrs. For those requests the URL is still checked when it is saved, server-supplied IP literals and redirects are still checked, and calrs only resolves the proxy's own host (exempt from the check, since you configured it); **filtering private addresses is then the proxy's job**, so configure it to refuse internal destinations. calrs logs this when it starts, for every command. Hosts that `NO_PROXY` sends direct get the full check and pinning. A URL, server-supplied href or redirect that names a proxy's own host (on any port) is refused unless that host is on the private-host allowlist, since calendar URLs never need to target the proxy itself. Only `http://` and `https://` proxies are used (a setting without a scheme counts as `http://`). This build has no SOCKS support: a `socks5://` proxy setting is ignored, logged at startup, and the requests it would have carried go direct, checked and pinned.
+Left out on purpose: the fixed Google and Microsoft endpoints (constants, not configuration), and the admin-configured captcha server, meeting webhook, SMS gateway and OIDC issuer, which were never under the private-host policy because pointing them at a service on the local network is their usual setup. They take the same proxy settings as calendar requests (only `http://` and `https://` proxies, `NO_PROXY` honoured). An egress firewall that keeps calrs away from internal ranges remains good practice.
 
 #### Allowing private CalDAV hosts (self-hosting)
 

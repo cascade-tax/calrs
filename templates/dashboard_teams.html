@@ -1,72 +1,85 @@
 {% extends "dashboard_base.html" %}
-{% block title %}{{ t("teams-page-title") }} — Cascade{% endblock %}
+{% block title %}{{ t("teams-page-title") }}, Cascade{% endblock %}
+{% block main_class %}has-cards{% endblock %}
 {% block dashboard_content %}
-<div class="page-head">
-  <div class="page-head-text">
-    <h1>Teams</h1>
-    <p>Groups that share event types, round-robin assignment and booking links.</p>
+{% import "partials/icons.html" as ic %}
+{% import "partials/card_list.html" as cl %}
+<style>
+  /* The team's face stays beside its name when the row stacks. */
+  .tm-who { display: flex; align-items: center; gap: 0.75rem; flex: 1; min-width: 0; }
+</style>
+<header class="page-header">
+  <div class="page-header-text">
+    <h1 class="page-title">{{ t("teams-heading") }}</h1>
+    <p class="page-subtitle">{{ t("teams-subtitle") }}</p>
   </div>
   {% if is_admin %}
-  <div class="page-head-actions">
-    <a href="/dashboard/teams/new" class="btn">
-      <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg> New team
-    </a>
+  <div class="page-actions">
+    <a href="/dashboard/teams/new" class="ui-btn ui-btn--primary" data-shortcut="new">{{ t("teams-new") }}</a>
   </div>
   {% endif %}
-</div>
+</header>
 
-<div class="card">
-  {% if teams %}
+<section class="card">
+  {% if teams or q %}
+  <div class="card-head is-tools">
+    {#- Searches every page on the server (Enter); typing narrows the rows
+        on this page at once. #}
+    <form method="get" action="/dashboard/teams" role="search">
+      {{ cl.search(t("teams-search-placeholder"), name="q", value=q, maxlength=search_max, filter=true) }}
+    </form>
+  </div>
+  <div class="ui-list card-body" data-filter-list>
     {% for team in teams %}
-    <div class="et-row">
-      <div class="et-info" style="display: flex; align-items: center; gap: 0.75rem;">
-        <div class="avatar-circle" style="width: 34px; height: 34px;">
-          {% if team.has_avatar %}
-            <img src="/team-avatar/{{ team.id }}" alt="">
+    <div class="ui-row et-row" data-filter-text="{{ team.name }} {{ team.slug }}">
+      <div class="tm-who">
+      <div class="avatar-circle" style="width: 32px; height: 32px; font-size: 0.72rem; border-radius: var(--r-control);">
+        {% if team.has_avatar %}
+          <img src="/team-avatar/{{ team.id }}" alt="">
+        {% else %}
+          {{ team.initials }}
+        {% endif %}
+      </div>
+      <div class="ui-row-main et-info">
+        <div class="ui-row-title">
+          <span>{{ team.name }}</span>
+          {% if team.visibility == "public" %}
+            <span class="badge badge-success">{{ t("teams-badge-public") }}</span>
           {% else %}
-            {{ team.initials }}
+            <span class="badge badge-muted">{{ t("teams-badge-private") }}</span>
           {% endif %}
         </div>
-        <div style="min-width: 0;">
-          <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 0.375rem;">
-            <strong>{{ team.name }}</strong>
-            {% if team.visibility == "public" %}
-              <span class="badge badge-success">public</span>
-            {% else %}
-              <span class="badge badge-muted">private</span>
-            {% endif %}
-          </div>
-          <div style="color: var(--text-muted); font-size: 0.8125rem;">{{ team.member_count }} member{% if team.member_count != 1 %}s{% endif %}{% if team.slug %} &middot; <span class="mono">/team/{{ team.slug }}</span>{% endif %}</div>
+        <div class="ui-row-meta">
+          <span>{{ t("teams-member-count", count=team.member_count) }}</span>
+          {% if team.slug %}<span style="color: var(--text-muted);">/team/{{ team.slug }}</span>{% endif %}
         </div>
       </div>
-      <div class="et-actions">
-        {% if is_admin or team.is_team_admin %}
-        <a href="/dashboard/teams/{{ team.id }}/settings" class="btn btn-sm btn-ghost">Settings</a>
-        {% endif %}
+      </div>
+      <div class="ui-row-actions et-actions">
         {% if team.slug %}
           {% if team.visibility == "public" %}
-            <a href="/team/{{ team.slug }}" class="btn btn-sm btn-ghost">View</a>
+            <button type="button" class="ui-btn ui-btn--sm ui-btn--icon" data-copy-path="/team/{{ team.slug }}" title="{{ t('dashboard-event-types-copy-title') }}" aria-label="{{ t('dashboard-event-types-copy-title') }}: {{ team.name }}">{{ ic.icon("copy", 14) }}</button>
+            <a href="/team/{{ team.slug }}" class="ui-btn ui-btn--sm" target="_blank" rel="noopener">{{ t("teams-view") }}{{ ic.icon("external", 13) }}</a>
           {% elif team.invite_token %}
-            <a href="/team/{{ team.slug }}?invite={{ team.invite_token }}" class="btn btn-sm btn-ghost">View</a>
+            <button type="button" class="ui-btn ui-btn--sm ui-btn--icon" data-copy-path="/team/{{ team.slug }}?invite={{ team.invite_token }}" title="{{ t('dashboard-event-types-copy-title') }}" aria-label="{{ t('dashboard-event-types-copy-title') }}: {{ team.name }}">{{ ic.icon("copy", 14) }}</button>
+            <a href="/team/{{ team.slug }}?invite={{ team.invite_token }}" class="ui-btn ui-btn--sm" target="_blank" rel="noopener">{{ t("teams-view") }}{{ ic.icon("external", 13) }}</a>
           {% endif %}
+        {% endif %}
+        {% if is_admin or team.is_team_admin %}
+        <a href="/dashboard/teams/{{ team.id }}/settings" class="ui-btn ui-btn--sm">{{ t("teams-settings") }}</a>
         {% endif %}
       </div>
     </div>
     {% endfor %}
+    <p class="ui-filter-empty" data-filter-empty{% if teams %} hidden{% endif %}>{{ t("dash-no-matches") }}</p>
+  </div>
+  {% if pager %}<div class="card-foot">{% include "partials/pager.html" %}</div>{% endif %}
   {% else %}
-    <div class="empty">
-      <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-users"/></svg></div>
-      {% if is_admin %}
-      <div class="empty-text">No teams yet. Create one to share event types with colleagues.</div>
-      <div class="btn-row" style="justify-content: center; margin-top: 1rem;">
-        <a href="/dashboard/teams/new" class="btn btn-sm">
-          <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg> New team
-        </a>
-      </div>
-      {% else %}
-      <div class="empty-text">No teams yet. Teams are created by administrators — ask yours to create one and add you as a member.</div>
-      {% endif %}
-    </div>
+    {% if is_admin %}
+    <p class="empty-line">{{ t("teams-empty") }} {{ t("teams-empty-admin", link='<a href="/dashboard/teams/new">' ~ (t("teams-empty-admin-link-label") | escape) ~ '</a>') | safe }}</p>
+    {% else %}
+    <p class="empty-line">{{ t("teams-empty") }} {{ t("teams-empty-member") }}</p>
+    {% endif %}
   {% endif %}
-</div>
+</section>
 {% endblock %}

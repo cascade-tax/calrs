@@ -1040,6 +1040,62 @@ async fn host_reschedule_post_sets_flag() {
     assert_eq!(flag, 1, "reschedule_by_host should be set");
 }
 
+/// With the event type's date range over, the guest would land on a slot
+/// page with nothing to pick: the host is told instead, and nothing changes.
+#[tokio::test]
+async fn host_reschedule_is_refused_when_nothing_is_bookable() {
+    let (app, pool, session, et_id) = setup_test_app().await;
+    sqlx::query("UPDATE event_types SET bookable_until = '2020-01-31' WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let booking_id = uuid::Uuid::new_v4().to_string();
+    let resched_tok = uuid::Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO bookings (id, event_type_id, uid, guest_name, guest_email, guest_timezone, start_at, end_at, status, cancel_token, reschedule_token) VALUES (?, ?, 'uid-hresched3', 'Guest', 'guest@test.com', 'UTC', '2026-07-11T10:00:00', '2026-07-11T10:30:00', 'confirmed', ?, ?)")
+        .bind(&booking_id)
+        .bind(&et_id)
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&resched_tok)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let csrf = "test-csrf-hresched3";
+    let response = app
+        .clone()
+        .oneshot(post_form(
+            &format!("/dashboard/bookings/{}/reschedule", booking_id),
+            &session,
+            csrf,
+            &format!("_csrf={}", csrf),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["location"],
+        "/dashboard/bookings?error=no-bookable-dates"
+    );
+    let (flag, token): (i32, String) =
+        sqlx::query_as("SELECT reschedule_by_host, reschedule_token FROM bookings WHERE id = ?")
+            .bind(&booking_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((flag, token.as_str()), (0, resched_tok.as_str()));
+
+    let page = body_string(
+        app.oneshot(get_authed(
+            "/dashboard/bookings?error=no-bookable-dates",
+            &session,
+        ))
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert!(page.contains("has no bookable dates left"));
+}
+
 // --- Guest reschedule flow ---
 
 #[tokio::test]
@@ -1525,4 +1581,71 @@ async fn guest_cancel_reports_the_status_it_actually_left() {
         .unwrap();
     assert_eq!(cancel_from_status(&pool, &moved, "pending").await, None);
     assert_eq!(booking_status(&pool, &moved).await, "declined");
+}
+
+// --- A claimed booking's reschedule checks the claimant (#374) ---
+
+/// A watcher claimed the booking and has a booking of their own at 11:00:
+/// the guest cannot move the claimed booking onto it, can move it to a time
+/// the claimant is free, and the claim is kept.
+#[tokio::test]
+async fn a_guest_reschedule_cannot_move_a_claimed_booking_onto_the_claimants_time() {
+    let (app, pool, _, et_id) = setup_test_app().await;
+    let bob = insert_role_user(&pool, "bob@resched374.test", "user").await;
+    let bob_et = insert_personal_et(&pool, &bob, "resched374-bob").await;
+    let day = far_future_monday();
+    let (booking_id, resched_tok, _) = insert_test_booking(
+        &pool,
+        &et_id,
+        &format!("{day}T10:00:00"),
+        &format!("{day}T10:30:00"),
+        "confirmed",
+    )
+    .await;
+    sqlx::query("UPDATE bookings SET claimed_by_user_id = ? WHERE id = ?")
+        .bind(&bob)
+        .bind(&booking_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    insert_test_booking(
+        &pool,
+        &bob_et,
+        &format!("{day}T11:00:00"),
+        &format!("{day}T11:30:00"),
+        "confirmed",
+    )
+    .await;
+    let start_of = || async {
+        sqlx::query_scalar::<_, String>("SELECT start_at FROM bookings WHERE id = ?")
+            .bind(&booking_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let original = start_of().await;
+
+    let csrf = "csrf-resched-claim";
+    let post = |time: &str| {
+        post_form_unauthed(
+            &format!("/booking/reschedule/{resched_tok}"),
+            csrf,
+            &format!("_csrf={csrf}&date={day}&time={time}&tz=UTC"),
+        )
+    };
+    let response = app.clone().oneshot(post("11%3A00")).await.unwrap();
+    // Cascade: a refusal is a styled page with a truthful status.
+    assert_eq!(response.status(), 409);
+    assert_eq!(start_of().await, original, "the claimant is busy at 11:00");
+
+    let response = app.oneshot(post("13%3A00")).await.unwrap();
+    assert!(response.status().is_success() || response.status().is_redirection());
+    assert_ne!(start_of().await, original, "13:00 is free for everyone");
+    let claimant: Option<String> =
+        sqlx::query_scalar("SELECT claimed_by_user_id FROM bookings WHERE id = ?")
+            .bind(&booking_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(claimant.as_deref(), Some(bob.as_str()), "the claim is kept");
 }

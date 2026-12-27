@@ -4,47 +4,74 @@ use super::*;
 
 // --- Dashboard: Teams ---
 
+type TeamListRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
 pub(super) async fn dashboard_teams(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
+    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let user = &auth_user.user;
     let is_admin = user.role == "admin";
 
-    // For non-admin users, also fetch which teams they admin
-    let teams: Vec<(
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        Option<String>,
-        Option<String>,
-        i64,
-    )> = if is_admin {
-        sqlx::query_as(
-            "SELECT t.id, t.name, t.slug, t.description, t.visibility, t.avatar_path, t.invite_token,
-                    (SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id) as member_count
-             FROM teams t
-             ORDER BY t.name",
-        )
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default()
-    } else {
-        sqlx::query_as(
-            "SELECT t.id, t.name, t.slug, t.description, t.visibility, t.avatar_path, t.invite_token,
-                    (SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id) as member_count
-             FROM teams t
-             JOIN team_members tm2 ON tm2.team_id = t.id
-             WHERE tm2.user_id = ?
-             ORDER BY t.name",
-        )
-        .bind(&user.id)
-        .fetch_all(&state.pool)
-        .await
-        .unwrap_or_default()
+    // Searched on the server: the name and the link.
+    let q = listing::bounded_search(query.get("q").map(String::as_str).unwrap_or_default());
+    // Admins list every team, anyone else the teams they belong to.
+    let scope = |head: &'static str| {
+        let mut qb = sqlx::QueryBuilder::new(head);
+        qb.push(" FROM teams t");
+        if !is_admin {
+            qb.push(" JOIN team_members tm2 ON tm2.team_id = t.id AND tm2.user_id = ");
+            qb.push_bind(user.id.clone());
+        }
+        if !q.is_empty() {
+            let pattern = listing::ci_glob(&q);
+            qb.push(" WHERE (t.name GLOB ");
+            qb.push_bind(pattern.clone());
+            qb.push(" OR t.slug GLOB ");
+            qb.push_bind(pattern);
+            qb.push(")");
+        }
+        qb
     };
+    let listed = match listing::paged::<TeamListRow>(
+        &state.pool,
+        scope("SELECT COUNT(*)"),
+        scope(
+            "SELECT t.id, t.name, t.slug, t.description, t.visibility, t.avatar_path,
+                    t.invite_token,
+                    (SELECT COUNT(*) FROM team_members tm WHERE tm.team_id = t.id)",
+        ),
+        "t.name, t.id",
+        PageParams::from_query(&query, "page"),
+        |n| {
+            let search = if q.is_empty() {
+                String::new()
+            } else {
+                format!("q={}", urlencoding::encode(&q))
+            };
+            listing::href(
+                "/dashboard/teams",
+                &[search, listing::page_part("page", n)],
+                "",
+            )
+        },
+    )
+    .await
+    {
+        Ok(page) => page,
+        Err(e) => return internal_error_response("load teams", &e),
+    };
+    let teams = &listed.rows;
 
     let member_team_ids: std::collections::HashSet<String> = if is_admin {
         // Global admins can manage all teams
@@ -61,7 +88,7 @@ pub(super) async fn dashboard_teams(
 
     let tmpl = match state.templates.get_template("dashboard_teams.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("template render", &e),
+        Err(e) => return internal_error_response("template render", &e),
     };
 
     let teams_ctx: Vec<minijinja::Value> = teams
@@ -98,12 +125,16 @@ pub(super) async fn dashboard_teams(
             sidebar => sidebar_context(&auth_user, "teams"),
             lang => auth_user.lang,
             teams => teams_ctx,
+            pager => listed.pager,
+            q => q,
+            search_max => listing::MAX_SEARCH_CHARS,
             is_admin => is_admin,
             impersonating => impersonating,
             impersonating_name => impersonating_name,
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
+    .into_response()
 }
 
 // --- Team creation form ---
@@ -172,7 +203,7 @@ pub(super) async fn show_team_form(
 
     let tmpl = match state.templates.get_template("team_form.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("template render", &e),
+        Err(e) => return internal_error_response("template render", &e),
     };
 
     Html(
@@ -188,6 +219,7 @@ pub(super) async fn show_team_form(
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
+    .into_response()
 }
 
 pub(super) async fn create_team(
@@ -380,7 +412,7 @@ async fn render_team_form_error(
     lang: &str,
     error: &str,
     form: &TeamForm,
-) -> Html<String> {
+) -> Response {
     let all_users: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
         "SELECT id, name, email, avatar_path FROM users WHERE enabled = 1 ORDER BY name",
     )
@@ -416,7 +448,7 @@ async fn render_team_form_error(
 
     let tmpl = match state.templates.get_template("team_form.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("template render", &e),
+        Err(e) => return internal_error_response("template render", &e),
     };
 
     Html(
@@ -433,6 +465,7 @@ async fn render_team_form_error(
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
+    .into_response()
 }
 
 // --- Team settings & avatar ---
@@ -486,11 +519,12 @@ pub(super) async fn team_settings_page(
     let user = &auth_user.user;
     let is_admin = user.role == "admin";
     if !is_admin && !is_team_admin(&state.pool, &user.id, &team_id).await {
-        return render_error_page_no_headers(
+        return render_error_page_keys_in(
             &state,
+            auth_user.lang,
             axum::http::StatusCode::NOT_FOUND,
-            "Team not found",
-            "Team not found or you are not a team admin.",
+            "error-title-not-found",
+            "error-team-not-found-or-not-admin",
         );
     }
 
@@ -505,25 +539,67 @@ pub(super) async fn team_settings_page(
     {
         Some(t) => t,
         None => {
-            return render_error_page_no_headers(
+            return render_error_page_keys_in(
                 &state,
+                auth_user.lang,
                 axum::http::StatusCode::NOT_FOUND,
-                "Team not found",
-                "Team not found.",
+                "error-title-not-found",
+                "error-team-not-found",
             )
         }
     };
 
-    let members: Vec<(String, String, Option<String>, String, String)> = sqlx::query_as(
-        "SELECT u.id, u.name, u.avatar_path, tm.role, tm.source FROM users u \
-         JOIN team_members tm ON tm.user_id = u.id \
-         WHERE tm.team_id = ? AND u.enabled = 1 \
-         ORDER BY u.name",
+    // The save form posts the whole membership, so the page carries every
+    // member's id and role; only one page of member rows is drawn.
+    let roster: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT u.id, tm.role, tm.source FROM users u
+         JOIN team_members tm ON tm.user_id = u.id
+         WHERE tm.team_id = ? AND u.enabled = 1",
     )
     .bind(&tid)
     .fetch_all(&state.pool)
     .await
     .unwrap_or_default();
+    let direct_ids: Vec<&str> = roster
+        .iter()
+        .filter(|(_, _, source)| source != "group")
+        .map(|(id, _, _)| id.as_str())
+        .collect();
+    let admin_ids: Vec<&str> = roster
+        .iter()
+        .filter(|(_, role, _)| role == "admin")
+        .map(|(id, _, _)| id.as_str())
+        .collect();
+
+    let scope = |head: &'static str| {
+        let mut qb = sqlx::QueryBuilder::new(head);
+        qb.push(
+            " FROM users u JOIN team_members tm ON tm.user_id = u.id
+             WHERE u.enabled = 1 AND tm.team_id = ",
+        );
+        qb.push_bind(tid.clone());
+        qb
+    };
+    let members_page = match listing::paged::<(String, String, Option<String>, String, String)>(
+        &state.pool,
+        scope("SELECT COUNT(*)"),
+        scope("SELECT u.id, u.name, u.avatar_path, tm.role, tm.source"),
+        "u.name, u.id",
+        PageParams::from_query(&query, "mp"),
+        |n| {
+            listing::href(
+                &format!("/dashboard/teams/{}/settings", urlencoding::encode(&tid)),
+                &[listing::page_part("mp", n)],
+                "members",
+            )
+        },
+    )
+    .await
+    {
+        Ok(page) => page,
+        Err(e) => return internal_error_response("load team members", &e),
+    };
+    let members = &members_page.rows;
 
     let members_ctx: Vec<minijinja::Value> = members
         .iter()
@@ -539,6 +615,31 @@ pub(super) async fn team_settings_page(
         })
         .collect();
 
+    // Upcoming time off of the members (#46), in the viewer's zone, without
+    // the private labels. Read-only, so a failed read only hides it.
+    let viewer_tz: Tz = user.timezone.parse().unwrap_or(Tz::UTC);
+    let now = Utc::now();
+    let time_off = crate::time_off::upcoming_for_team(&state.pool, &tid, now)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(team_id = %tid, error = %e, "cannot read the members' time off");
+            Vec::new()
+        });
+    let time_off_ctx: Vec<minijinja::Value> = time_off
+        .into_iter()
+        .map(|(name, period)| {
+            let shown = crate::time_off::Period {
+                tz: viewer_tz,
+                ..period
+            };
+            context! {
+                name => name,
+                range => super::time_off::period_range_label(&shown, auth_user.lang),
+                in_progress => shown.in_progress(now),
+            }
+        })
+        .collect();
+
     // All enabled users for the member picker
     let all_users: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
         "SELECT id, name, email, avatar_path FROM users WHERE enabled = 1 ORDER BY name",
@@ -548,7 +649,7 @@ pub(super) async fn team_settings_page(
     .unwrap_or_default();
 
     let member_ids: std::collections::HashSet<&str> =
-        members.iter().map(|(id, _, _, _, _)| id.as_str()).collect();
+        roster.iter().map(|(id, _, _)| id.as_str()).collect();
 
     let all_users_ctx: Vec<minijinja::Value> = all_users
         .iter()
@@ -611,13 +712,21 @@ pub(super) async fn team_settings_page(
             team_slug => team_slug,
             team_description => description.unwrap_or_default(),
             team_has_avatar => avatar_path.is_some(),
+            upload_error => avatar_upload_error(&query),
+            avatar_max_bytes => AVATAR_MAX_BYTES,
             team_initials => compute_initials(&team_name),
             visibility => visibility,
             invite_token => invite_token,
             members => members_ctx,
+            members_total => members_page.total,
+            members_pager => members_page.pager,
+            direct_member_ids => direct_ids,
+            admin_member_ids => admin_ids,
             all_users => all_users_ctx,
             oidc_groups => if groups_ctx.is_empty() { None } else { Some(groups_ctx) },
             linked_groups => linked_groups_ctx,
+            time_off => time_off_ctx,
+            viewer_timezone => viewer_tz.name(),
             success => query
                 .get("success")
                 .map(|_| crate::i18n::translate(auth_user.lang, "settings-saved", None)),
@@ -858,53 +967,60 @@ pub(super) async fn upload_team_avatar(
         return Redirect::to("/dashboard/event-types").into_response();
     }
     let redirect_url = format!("/dashboard/teams/{}/settings", team_id);
+    let refused = |reason: &str| {
+        Redirect::to(&format!("{redirect_url}?upload_error={reason}")).into_response()
+    };
+    // A body over the size limit makes the multipart reader fail, which ends
+    // this loop and lands on the refusal below like any other bad upload.
     while let Ok(Some(field)) = multipart.next_field().await {
-        if field.name() == Some("avatar") {
-            let content_type = field.content_type().unwrap_or("").to_string();
-            if !content_type.starts_with("image/") {
-                return Redirect::to(&redirect_url).into_response();
-            }
-            if let Ok(bytes) = field.bytes().await {
-                if bytes.len() > 2 * 1024 * 1024 {
-                    return Redirect::to(&redirect_url).into_response();
-                }
-                // Trust magic bytes, not the multipart Content-Type header.
-                let ext = match detect_image_ext(&bytes) {
-                    Some(e) => e,
-                    None => return Redirect::to(&redirect_url).into_response(),
-                };
-                let avatars_dir = state.data_dir.join("avatars");
-                let _ = tokio::fs::create_dir_all(&avatars_dir).await;
-                let filename = format!("team_{}.{}", team_id, ext);
-                let avatar_path = avatars_dir.join(&filename);
-
-                // Remove old avatar if different extension
-                let old: Option<(String,)> = sqlx::query_as(
-                    "SELECT avatar_path FROM teams WHERE id = ? AND avatar_path IS NOT NULL",
-                )
-                .bind(&team_id)
-                .fetch_optional(&state.pool)
-                .await
-                .unwrap_or(None);
-                if let Some((old_name,)) = old {
-                    let old_full = avatars_dir.join(&old_name);
-                    if old_full != avatar_path {
-                        let _ = tokio::fs::remove_file(&old_full).await;
-                    }
-                }
-
-                if tokio::fs::write(&avatar_path, &bytes).await.is_ok() {
-                    let _ = sqlx::query("UPDATE teams SET avatar_path = ? WHERE id = ?")
-                        .bind(&filename)
-                        .bind(&team_id)
-                        .execute(&state.pool)
-                        .await;
-                    tracing::info!(team_id = %team_id, user_id = %user.id, "team avatar uploaded");
-                }
+        if field.name() != Some("avatar") {
+            continue;
+        }
+        let Ok(bytes) = field.bytes().await else {
+            return refused("avatar");
+        };
+        if bytes.len() > AVATAR_MAX_BYTES {
+            return refused("avatar");
+        }
+        // Trust magic bytes, not the multipart Content-Type header.
+        let Some(ext) = detect_image_ext(&bytes) else {
+            return refused("avatar");
+        };
+        let avatars_dir = state.data_dir.join("avatars");
+        let filename = format!("team_{}.{}", team_id, ext);
+        let avatar_path = avatars_dir.join(&filename);
+        let old: Option<(String,)> = sqlx::query_as(
+            "SELECT avatar_path FROM teams WHERE id = ? AND avatar_path IS NOT NULL",
+        )
+        .bind(&team_id)
+        .fetch_optional(&state.pool)
+        .await
+        .unwrap_or(None);
+        if let Err(e) = write_avatar(&avatars_dir, &avatar_path, &bytes).await {
+            tracing::error!(error = %e, team_id = %team_id, "failed to save the team avatar");
+            return refused("avatar-save");
+        }
+        if let Err(e) = sqlx::query("UPDATE teams SET avatar_path = ? WHERE id = ?")
+            .bind(&filename)
+            .bind(&team_id)
+            .execute(&state.pool)
+            .await
+        {
+            tracing::error!(error = %e, team_id = %team_id, "failed to record the team avatar");
+            return refused("avatar-save");
+        }
+        // Remove the old avatar once the new one is recorded, if its
+        // extension differs (the same one was just overwritten).
+        if let Some((old_name,)) = old {
+            let old_full = avatars_dir.join(&old_name);
+            if old_full != avatar_path {
+                let _ = tokio::fs::remove_file(&old_full).await;
             }
         }
+        tracing::info!(team_id = %team_id, user_id = %user.id, "team avatar uploaded");
+        return Redirect::to(&redirect_url).into_response();
     }
-    Redirect::to(&redirect_url).into_response()
+    refused("avatar")
 }
 
 pub(super) async fn delete_team_avatar(

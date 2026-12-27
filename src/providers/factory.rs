@@ -13,7 +13,8 @@ use super::CalendarProvider;
 pub mod kinds {
     pub const CALDAV: &str = "caldav";
     pub const EWS: &str = "ews";
-    pub const MICROSOFT_GRAPH: &str = "microsoft_graph";
+    pub const MICROSOFT: &str = "microsoft";
+    /// A private iCalendar feed (`super::super::published_ics`), read-only.
     pub const PUBLISHED_ICS: &str = "published_ics";
 }
 
@@ -36,9 +37,6 @@ pub fn build_provider(
         kinds::EWS => Ok(Box::new(crate::ews::EwsProvider::new(
             url, username, password,
         ))),
-        kinds::MICROSOFT_GRAPH => Ok(Box::new(crate::microsoft_graph::GraphProvider::new(
-            password,
-        ))),
         kinds::PUBLISHED_ICS => Ok(Box::new(super::published_ics::PublishedIcsProvider::new(
             password,
         ))),
@@ -46,67 +44,28 @@ pub fn build_provider(
     }
 }
 
-/// Build any persisted source, decrypting its credential and refreshing an
-/// OAuth2 token when required. This keeps sync, test, and write-back paths on
-/// the same authentication behavior.
-#[allow(clippy::too_many_arguments)]
-pub async fn build_provider_for_source(
+/// Build the provider of a stored source that syncs through snapshots
+/// ([`crate::commands::sync::sync_provider_source`]): Microsoft 365, with its
+/// token refreshed as needed, or a published feed, whose URL is its secret.
+/// `None` for the kinds with a sync of their own (CalDAV, EWS).
+pub async fn snapshot_provider(
     pool: &SqlitePool,
     key: &[u8; 32],
     source_id: &str,
     provider_type: &str,
-    url: &str,
-    username: &str,
     password_enc: Option<&str>,
-    auth_type: &str,
-    access_token_enc: Option<&str>,
-    token_expires_at: Option<&str>,
-) -> Result<Box<dyn CalendarProvider>> {
+) -> Option<Result<Box<dyn CalendarProvider>>> {
     match provider_type {
-        kinds::CALDAV => {
-            let client = crate::oauth2_caldav::build_client_for_source(
-                pool,
-                key,
-                source_id,
-                url,
-                auth_type,
-                username,
-                password_enc,
-                access_token_enc,
-                token_expires_at,
-            )
-            .await?;
-            Ok(Box::new(super::caldav::CaldavProvider::from_client(client)))
+        kinds::MICROSOFT => {
+            Some(crate::microsoft_oauth::build_provider_for_source(pool, key, source_id).await)
         }
-        kinds::EWS => {
-            let encrypted =
-                password_enc.ok_or_else(|| anyhow::anyhow!("Exchange source missing password"))?;
-            let password = crate::crypto::decrypt_password(key, encrypted)?;
-            build_provider(provider_type, url, username, &password)
-        }
-        kinds::MICROSOFT_GRAPH => {
-            if auth_type != "oauth2" {
-                bail!("Microsoft 365 source is missing OAuth2 authentication");
-            }
-            let encrypted = access_token_enc
-                .ok_or_else(|| anyhow::anyhow!("Microsoft 365 source missing access token"))?;
-            let access_token = crate::oauth2_caldav::get_valid_access_token(
-                pool,
-                key,
-                source_id,
-                encrypted,
-                token_expires_at,
-            )
-            .await?;
-            build_provider(provider_type, url, username, &access_token)
-        }
-        kinds::PUBLISHED_ICS => {
-            let encrypted = password_enc
-                .ok_or_else(|| anyhow::anyhow!("Published calendar source is missing its URL"))?;
-            let feed_url = crate::crypto::decrypt_password(key, encrypted)?;
-            build_provider(provider_type, url, username, &feed_url)
-        }
-        other => bail!("Unknown calendar provider type: '{}'", other),
+        kinds::PUBLISHED_ICS => Some(
+            password_enc
+                .ok_or_else(|| anyhow::anyhow!("Published calendar source is missing its URL"))
+                .and_then(|encrypted| crate::crypto::decrypt_password(key, encrypted))
+                .and_then(|feed_url| build_provider(provider_type, "", "", &feed_url)),
+        ),
+        _ => None,
     }
 }
 
@@ -116,8 +75,6 @@ pub fn validate_url(provider_type: &str, url: &str) -> Result<()> {
     match provider_type {
         kinds::CALDAV | kinds::EWS => crate::caldav::validate_caldav_url(url),
         kinds::PUBLISHED_ICS => super::published_ics::validate_subscription_url(url).map(|_| ()),
-        kinds::MICROSOFT_GRAPH if url == crate::microsoft_graph::API_BASE => Ok(()),
-        kinds::MICROSOFT_GRAPH => bail!("Microsoft Graph API URL is not configurable"),
         other => bail!("Unknown calendar provider type: '{}'", other),
     }
 }
@@ -127,30 +84,49 @@ pub fn label(provider_type: &str) -> &'static str {
     match provider_type {
         kinds::CALDAV => "CalDAV",
         kinds::EWS => "Microsoft Exchange (EWS)",
-        kinds::MICROSOFT_GRAPH => "Microsoft 365",
-        kinds::PUBLISHED_ICS => "Published ICS",
+        kinds::MICROSOFT => "Microsoft 365 / Outlook",
+        kinds::PUBLISHED_ICS => "Published calendar (ICS)",
         _ => "Unknown",
     }
 }
 
-/// Whether a source can be selected as a booking write-back target.
+/// Whether bookings may be written to a source of this kind.
 ///
-/// Microsoft Graph is intentionally read-only: its OAuth grant requests
-/// `Calendars.Read`, so exposing a write target would create a configuration
-/// that can never succeed.
+/// Microsoft 365 is connected with `Calendars.Read` and a published feed is a
+/// download, so neither can hold a booking: they are never offered or used as
+/// a write target, and a sync of one never looks up, verifies or cancels a
+/// booking. A kind this build does not know is read-only.
 pub fn supports_write_back(provider_type: &str) -> bool {
-    !matches!(provider_type, kinds::MICROSOFT_GRAPH | kinds::PUBLISHED_ICS)
+    matches!(provider_type, kinds::CALDAV | kinds::EWS)
 }
+
+/// [`supports_write_back`] as a condition on a `caldav_sources cs` row.
+pub const WRITABLE_SOURCE_SQL: &str = "cs.provider_type IN ('caldav', 'ews')";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn microsoft_graph_is_read_only() {
-        assert!(!supports_write_back(kinds::MICROSOFT_GRAPH));
-        assert!(!supports_write_back(kinds::PUBLISHED_ICS));
-        assert!(supports_write_back(kinds::CALDAV));
-        assert!(supports_write_back(kinds::EWS));
+    #[tokio::test]
+    async fn only_caldav_and_exchange_take_bookings() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        for (kind, writable) in [
+            (kinds::CALDAV, true),
+            (kinds::EWS, true),
+            (kinds::MICROSOFT, false),
+            (kinds::PUBLISHED_ICS, false),
+            ("microsoft_graph", false),
+            ("something-new", false),
+        ] {
+            assert_eq!(supports_write_back(kind), writable, "{kind}");
+            let sql: bool = sqlx::query_scalar(&format!(
+                "SELECT {WRITABLE_SOURCE_SQL} FROM (SELECT ? AS provider_type) cs"
+            ))
+            .bind(kind)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(sql, writable, "{kind} in SQL");
+        }
     }
 }

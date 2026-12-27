@@ -1,290 +1,129 @@
 {% extends "dashboard_base.html" %}
-{% block title %}{{ t("troubleshoot-page-title") }} — Cascade{% endblock %}
+{% block title %}{{ t("troubleshoot-page-title") }}, Cascade{% endblock %}
 
+{% block main_class %}has-cards{% endblock %}
 {% block dashboard_content %}
-
-{% if no_event_types %}
-<div class="page-head">
-  <div class="page-head-text">
-    <h1>Troubleshoot availability</h1>
-    <p>Inspect why a given day offers the slots it does.</p>
-  </div>
-</div>
-<div class="card">
-  <div class="empty">
-    <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></div>
-    {% if has_round_robin_event_types %}
-    <p class="empty-text">Troubleshooting currently supports personal and collective team event types. Round-robin event types are not listed yet.</p>
-    {% else %}
-    <p class="empty-text">No event types yet. <a href="/dashboard/event-types/new">Create one</a> to start troubleshooting availability.</p>
-    {% endif %}
-  </div>
-</div>
-{% else %}
 <style>
-  /* ══════════════════════════════════════════════════════════════════
-     Availability timeline — categorical palette
-     Six categories, derived from Cascade tokens so both themes track the
-     rest of the product. Hue alone never carries a category: lightness
-     and texture separate the three that read as "blocked".
-
-       available    lightest fill, no texture
-       outside      recessed neutral, no texture
-       buffer       45° hatch            (texture)
-       resource     amber + vertical rule (texture)
-       busy         coral, solid          — the attention category
-       booking      accent, solid         — darkest in light, lightest in dark
-     ══════════════════════════════════════════════════════════════════ */
-  .tl {
-    --tl-available: color-mix(in srgb, var(--success) 34%, var(--surface));
-    --tl-outside: color-mix(in srgb, var(--text-muted) 11%, var(--surface));
-    --tl-hatch: var(--text-muted);
-    --tl-busy: var(--coral);
-    --tl-booking: var(--accent);
-    --tl-resource: var(--warning);
-    --tl-resource-rule: color-mix(in srgb, var(--warning) 45%, var(--surface));
-  }
-
-  /* ── Controls ────────────────────────────────────────────────────── */
-  .tl-controls {
-    display: flex;
-    gap: 0.5rem;
-    align-items: center;
-    flex-wrap: wrap;
-    margin-bottom: 1.25rem;
-  }
-  .tl-controls select[name="event_type"] { min-width: 13rem; }
-  .tl-date { display: flex; align-items: center; gap: 0.375rem; }
-  .tl-step {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 2.25rem;
-    height: 2.25rem;
-    padding: 0;
-    flex: none;
-  }
-
-  .tl-day {
-    font-family: var(--font-display);
-    font-size: 0.9375rem;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    color: var(--heading);
-    margin-bottom: 0.75rem;
-  }
-
-  /* ── Legend ──────────────────────────────────────────────────────── */
-  .tl-legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.375rem 1rem;
-    margin-bottom: 0.75rem;
-    font-size: 0.8125rem;
-    color: var(--text-secondary);
-  }
-  .tl-legend span { display: inline-flex; align-items: center; gap: 0.4375rem; }
-
-  .tl-swatch {
-    display: inline-block;
-    width: 14px;
-    height: 14px;
-    flex: none;
-    border-radius: 3px;
-    border: 1px solid var(--border-strong);
-    background-color: var(--tl-outside);
-  }
-  .tl-dot {
-    display: inline-block;
-    width: 9px;
-    height: 9px;
-    flex: none;
-    border-radius: 2px;
-    background-color: var(--tl-outside);
-  }
-
-  /* Category fills — shared by legend swatches, timeline blocks and the
-     breakdown dots, so a colour is never defined twice. */
-  .tl-available { background-color: var(--tl-available); }
-  .tl-outside { background-color: var(--tl-outside); }
-  .tl-busy_event { background-color: var(--tl-busy); }
-  .tl-booking { background-color: var(--tl-booking); }
-  .tl-resource_busy {
-    background-color: var(--tl-resource);
-    background-image: repeating-linear-gradient(90deg, transparent 0 3px, var(--tl-resource-rule) 3px 5px);
-  }
-  .tl-buffer, .tl-min_notice {
-    background-color: var(--tl-outside);
-    background-image: repeating-linear-gradient(45deg, var(--tl-hatch) 0 2px, transparent 2px 5px);
-  }
-  .tl-working_hours {
-    background-color: var(--tl-outside);
-    background-image: repeating-linear-gradient(135deg, var(--tl-hatch) 0 2px, transparent 2px 5px);
-  }
-
-  /* ── Timeline ────────────────────────────────────────────────────── */
-  .tl-track {
-    position: relative;
-    height: 48px;
-    background: var(--surface-sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    overflow: hidden;
-    margin-bottom: 0.25rem;
-  }
-  .tl-block {
-    position: absolute;
-    top: 0;
-    height: 100%;
-    box-shadow: inset -1px 0 0 var(--surface);
-  }
-
-  .tl-hours {
-    position: relative;
-    height: 20px;
-    margin-bottom: 1.5rem;
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    letter-spacing: 0.03em;
-    color: var(--text-muted);
-  }
-  .tl-hours span {
-    position: absolute;
-    transform: translateX(-50%);
-    white-space: nowrap;
-  }
-
-  /* ── Breakdown ───────────────────────────────────────────────────── */
-  .tl-row {
-    display: flex;
-    align-items: baseline;
-    gap: 0.625rem;
-    padding: 0.4375rem 0;
-    font-size: 0.875rem;
-  }
-  .tl-row + .tl-row { border-top: 1px solid var(--border); }
-  .tl-row time {
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
-    color: var(--text-muted);
-    white-space: nowrap;
-    min-width: 9.25rem;
-    font-variant-numeric: tabular-nums;
-  }
-  .tl-row .tl-dot { align-self: center; }
-  /* A 9px hatch reads as noise — the breakdown dots go solid, keyed to the
-     same variables so they still match the legend by colour. */
-  .tl-dot.tl-buffer, .tl-dot.tl-min_notice { background-image: none; background-color: var(--tl-hatch); }
-  .tl-dot.tl-resource_busy { background-image: none; }
-  .tl-row .tl-reason { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .tl-row .tl-detail { color: var(--text-muted); font-size: 0.8125rem; }
-
-  @media (max-width: 640px) {
-    .tl-controls select[name="event_type"] { min-width: 0; flex: 1 1 100%; }
-    .tl-date { flex: 1 1 auto; }
-    .tl-date input[type="date"] { flex: 1; min-width: 0; }
-    /* Twelve hour labels will not fit 390px — thin them out rather than
-       letting them collide. */
-    .tl-hours span:nth-child(even) { display: none; }
-    .tl-row { flex-wrap: wrap; row-gap: 0.125rem; }
-    .tl-row time { min-width: 100%; }
-  }
+  /* The day ruler, compressed: same marks as the overview. */
+  .ts-form { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin: 0 0 1.25rem; }
+  .ts-form select, .ts-form input { height: 2rem; padding: 0 0.6rem; border: 1px solid var(--border-hover); border-radius: var(--r-control); font: inherit; font-size: 13.5px; background: var(--paper); color: var(--ink); }
+  .ts-date { font-size: 15px; font-weight: 640; margin: 0 0 0.6rem; }
+  .ts-track { position: relative; height: 44px; border-top: 1px solid var(--rule-strong); border-bottom: 1px solid var(--rule); margin-bottom: 0.25rem; }
+  .ts-blk { position: absolute; top: 6px; bottom: 6px; }
+  .ts-available { background: color-mix(in srgb, var(--success) 52%, var(--surface)); top: 0; bottom: 0; }
+  .ts-busy_event { background: color-mix(in srgb, var(--error-text) 55%, var(--surface)); }
+  .ts-time_off { background: var(--data-busy); box-shadow: inset 0 0 0 1px var(--data); }
+  .ts-booking { background: var(--data); }
+  .ts-working_hours { background: var(--info-bg); box-shadow: inset 0 0 0 1px var(--info); }
+  .ts-resource_busy { background: var(--paper) var(--hatch); box-shadow: inset 0 0 0 1px var(--data); }
+  .ts-buffer, .ts-min_notice { background: repeating-linear-gradient(135deg, var(--data-busy) 0 1.5px, transparent 1.5px 4px); }
+  .ts-beyond_horizon, .ts-outside_date_range { box-shadow: inset 0 0 0 1px var(--data); }
+  .ts-hours { position: relative; height: 20px; font-size: 11px; color: var(--text-muted); margin-bottom: 1.75rem; font-variant-numeric: tabular-nums; }
+  .ts-hours span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  @media (max-width: 700px) { .ts-hours span:nth-child(even) { display: none; } }
+  .ts-key .g.ts-available { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 78%, var(--surface)); }
+  .ts-key .g.ts-buffer { box-shadow: inset 0 0 0 1px var(--rule); }
+  .ts-key { margin-bottom: 0.75rem; }
+  .ts-row { display: grid; grid-template-columns: 9.5rem 0.7rem minmax(0, 1fr); gap: 0.75rem; align-items: baseline; padding: 0.45rem 0; border-bottom: 1px solid var(--rule); font-size: 13.5px; }
+  .ts-row time { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+  .ts-row .g { align-self: center; }
+  .ts-row .m { color: var(--text-muted); }
+  .ts-note { font-size: 13.5px; color: var(--text-secondary); }
+  .ts-note.is-bad { color: var(--error-text); }
 </style>
 
-<div class="page-head">
-  <div class="page-head-text">
-    <h1>Troubleshoot availability</h1>
-    <p class="subtitle">See why time slots are available or blocked for <strong>{{ et_title }}</strong>{% if is_collective %} on {{ team_name }} (collective, {{ active_member_count }} active member{% if active_member_count != 1 %}s{% endif %}){% endif %} ({{ duration }}min{% if buf_before %}, {{ buf_before }}min buffer before{% endif %}{% if buf_after %}, {{ buf_after }}min buffer after{% endif %}{% if min_notice %}, {{ min_notice }}min notice{% endif %}).</p>
+{% if no_event_types %}
+<header class="page-header">
+  <div class="page-header-text">
+    <h1 class="page-title">{{ t("troubleshoot-heading") }}</h1>
   </div>
-</div>
+</header>
+{% if has_round_robin_event_types %}
+<p class="empty-line">{{ t("troubleshoot-empty-team-only") }}</p>
+{% else %}
+<p class="empty-line">{{ t("troubleshoot-empty", link='<a href="/dashboard/event-types/new">' ~ (t("troubleshoot-empty-link-label") | escape) ~ '</a>') | safe }}</p>
+{% endif %}
+{% else %}
+<header class="page-header">
+  <div class="page-header-text">
+    <h1 class="page-title">{{ t("troubleshoot-heading") }}</h1>
+    <p class="page-subtitle">{{ t("troubleshoot-subtitle", title='<strong>' ~ (et_title | escape) ~ '</strong>') | safe }}{% if is_collective %} {{ team_name }}, {{ t("event-types-mode-collective") }}, {{ t("teams-member-count", count=active_member_count) }}{% endif %} ({{ duration_label(duration) }}{% if buf_before %}, {{ t("troubleshoot-buffer-before", duration=duration_label(buf_before)) }}{% endif %}{% if buf_after %}, {{ t("troubleshoot-buffer-after", duration=duration_label(buf_after)) }}{% endif %}{% if min_notice %}, {{ t("troubleshoot-min-notice", duration=duration_label(min_notice)) }}{% endif %}).</p>
+  </div>
+</header>
 
-<div class="card tl">
-  <form id="troubleshoot-form" method="get" action="/dashboard/troubleshoot" class="tl-controls">
-    <select name="event_type" aria-label="Event type">
-      {% for et in event_types %}
-        <option value="{{ et.id }}" {% if et.selected %}selected{% endif %}>{{ et.title }}</option>
-      {% endfor %}
-    </select>
-    <div class="tl-date">
-      <a href="/dashboard/troubleshoot?date={{ prev_date }}&event_type={{ selected_event_type }}" class="btn btn-secondary btn-sm tl-step" aria-label="Previous day"><svg class="ic" aria-hidden="true"><use href="#i-arrow-left"/></svg></a>
-      <input type="date" name="date" value="{{ selected_date }}" aria-label="Date">
-      <a href="/dashboard/troubleshoot?date={{ next_date }}&event_type={{ selected_event_type }}" class="btn btn-secondary btn-sm tl-step" aria-label="Next day"><svg class="ic" aria-hidden="true"><use href="#i-arrow-right"/></svg></a>
-    </div>
-  </form>
+<form id="troubleshoot-form" method="get" action="/dashboard/troubleshoot" class="ts-form">
+  <select name="event_type" aria-label="{{ t('nav-event-types') }}">
+    {% for et in event_types %}
+      <option value="{{ et.id }}" {% if et.selected %}selected{% endif %}>{{ et.title }}</option>
+    {% endfor %}
+  </select>
+  <div style="display: flex; align-items: center; gap: 0.35rem;">
+    <a href="/dashboard/troubleshoot?date={{ prev_date }}&event_type={{ selected_event_type }}" class="ui-btn ui-btn--icon" aria-label="{{ t('troubleshoot-previous-day') }}">&larr;</a>
+    <input type="date" name="date" value="{{ selected_date }}">
+    <a href="/dashboard/troubleshoot?date={{ next_date }}&event_type={{ selected_event_type }}" class="ui-btn ui-btn--icon" aria-label="{{ t('troubleshoot-next-day') }}">&rarr;</a>
+  </div>
+</form>
 
-  <div id="troubleshoot-content">
-  <p class="tl-day">{{ date_label }}</p>
+<section class="card" id="troubleshoot-content" aria-labelledby="ts-date">
+  <div class="card-head"><h2 id="ts-date" class="ts-date">{{ date_label }}</h2></div>
+  <div class="card-body">
+
+  {% if calendar_not_ready %}
+  <p class="notice notice--error">{{ t("troubleshoot-microsoft-not-ready") }}</p>
+  {% endif %}
 
   {% if date_is_blocked is defined and date_is_blocked %}
-  <div class="notice notice-error">
-    <svg class="ic" aria-hidden="true"><use href="#i-ban"/></svg>
-    <span>Blocked by date override — this day is marked off.</span>
-  </div>
+  <p class="notice notice--error">{{ t("troubleshoot-blocked-override") }}</p>
   {% elif has_custom_hours is defined and has_custom_hours %}
-  <div class="notice notice-info">
-    <svg class="ic" aria-hidden="true"><use href="#i-info"/></svg>
-    <span>Custom hours override active — it replaces the weekly rules for this date.</span>
-  </div>
+  <p class="notice">{{ t("troubleshoot-custom-hours-active") }}</p>
   {% endif %}
 
-  {# Legend #}
-  <div class="tl-legend">
-    <span><i class="tl-swatch tl-available"></i> Available</span>
-    <span><i class="tl-swatch tl-busy_event"></i> Calendar event</span>
-    <span><i class="tl-swatch tl-booking"></i> Booking</span>
-    {% if is_collective %}<span><i class="tl-swatch tl-working_hours"></i> Member working hours</span>{% endif %}
-    <span><i class="tl-swatch tl-resource_busy"></i> Resource busy</span>
-    <span><i class="tl-swatch tl-buffer"></i> Buffer / min. notice</span>
-    <span><i class="tl-swatch tl-outside"></i> Outside hours</span>
+  <div class="key ts-key">
+    <span><i class="g ts-available"></i>{{ t("troubleshoot-legend-available") }}</span>
+    <span><i class="g ts-busy_event"></i>{{ t("troubleshoot-legend-calendar-event") }}</span>
+    <span><i class="g ts-booking"></i>{{ t("troubleshoot-legend-booking") }}</span>
+    <span><i class="g ts-time_off"></i>{{ t("troubleshoot-legend-time-off") }}</span>
+    {% if is_collective %}<span><i class="g ts-working_hours"></i>{{ t("troubleshoot-legend-working-hours") }}</span>{% endif %}
+    <span><i class="g ts-resource_busy"></i>{{ t("troubleshoot-legend-resource") }}</span>
+    <span><i class="g" style="box-shadow: inset 0 0 0 1px var(--rule);"></i>{{ t("troubleshoot-legend-outside") }}</span>
+    <span><i class="g ts-buffer"></i>{{ t("troubleshoot-legend-buffer") }}</span>
   </div>
 
-  {# Timeline #}
-  <div class="tl-track">
+  <div class="ts-track">
     {% for block in blocks %}
-    <div class="tl-block {% if block.status == 'available' %}tl-available{% elif block.status == 'busy_event' %}tl-busy_event{% elif block.status == 'booking' %}tl-booking{% elif block.status == 'working_hours' %}tl-working_hours{% elif block.status == 'resource_busy' %}tl-resource_busy{% elif block.status == 'buffer' or block.status == 'min_notice' %}tl-buffer{% else %}tl-outside{% endif %}"
-         title="{{ block.start }} – {{ block.end }}: {{ block.label }}{% if block.detail %} ({{ block.detail }}){% endif %}"
-         style="left: {{ block.left_pct }}%; width: {{ block.width_pct }}%;"></div>
+    {% if block.status != 'outside' %}<div class="ts-blk ts-{{ block.status }}" style="left: {{ block.left_pct }}%; width: {{ block.width_pct }}%;" title="{{ block.start | time12h }}&ndash;{{ block.end | time12h }}: {{ block.label }}{% if block.detail %} ({{ block.detail }}){% endif %}"></div>{% endif %}
     {% endfor %}
   </div>
-
-  {# Hour labels #}
-  <div class="tl-hours">
-    {% for marker in hour_markers %}
-    <span style="left: {{ marker.left_pct }}%;">{{ marker.label }}</span>
-    {% endfor %}
+  <div class="ts-hours" aria-hidden="true">
+    {% for marker in hour_markers %}<span style="left: {{ marker.left_pct }}%;">{{ marker.label | time12h | replace(":00", "") }}</span>{% endfor %}
   </div>
 
-  {# Breakdown #}
   {% if breakdown %}
-  <h3>Blocked slots</h3>
-  <div style="margin-top: 0.375rem;">
+  <section class="card-part" aria-labelledby="ts-blocked">
+  <div class="card-subhead"><h3 id="ts-blocked">{{ t("troubleshoot-blocked-slots") }}</h3></div>
+  <div>
     {% for item in breakdown %}
-    <div class="tl-row">
-      <time>{{ item.start }} – {{ item.end }}</time>
-      <i class="tl-dot {% if item.status == 'busy_event' %}tl-busy_event{% elif item.status == 'booking' %}tl-booking{% elif item.status == 'working_hours' %}tl-working_hours{% elif item.status == 'resource_busy' %}tl-resource_busy{% elif item.status == 'buffer' or item.status == 'min_notice' %}tl-buffer{% else %}tl-outside{% endif %}"></i>
-      <span class="tl-reason">{{ item.reason }}{% if item.detail %} <span class="tl-detail">({{ item.detail }})</span>{% endif %}</span>
+    <div class="ts-row">
+      <time>{{ item.start | time12h }}&ndash;{{ item.end | time12h }}</time>
+      <i class="g ts-{{ item.status }}"></i>
+      <span>{{ item.reason }}{% if item.detail %} <span class="m">({{ item.detail }})</span>{% endif %}</span>
     </div>
     {% endfor %}
   </div>
+  </section>
   {% else %}
-  <div class="empty">
     {% if date_is_blocked is defined and date_is_blocked %}
-    <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-calendar-x"/></svg></div>
-    <p class="empty-text">This date is blocked by an availability override. No slots are offered.</p>
+  <p class="ts-note is-bad">{{ t("troubleshoot-none-date-blocked") }}</p>
     {% elif has_custom_hours is defined and has_custom_hours and not has_rules %}
-    <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg></div>
-    <p class="empty-text">A custom hours override is active but matches no window. Check the override settings.</p>
+  <p class="ts-note">{{ t("troubleshoot-none-custom-hours") }}</p>
     {% elif not has_rules %}
-    <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-calendar-x"/></svg></div>
-    <p class="empty-text">No availability rules for this weekday, so this event type is not bookable on {{ date_label }}.</p>
+  <p class="ts-note">{{ t("troubleshoot-none-no-rules", date=date_label) }}</p>
     {% else %}
-    <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-circle-check"/></svg></div>
-    <p class="empty-text">Nothing blocked during availability hours — every time in range is bookable.</p>
+  <p class="ts-note">{{ t("troubleshoot-none-all-bookable") }}</p>
     {% endif %}
-  </div>
   {% endif %}
-  </div>{# troubleshoot-content #}
-</div>
+  </div>
+</section>
 
 <script>
 (function() {
@@ -306,16 +145,16 @@
       var newForm = doc.getElementById('troubleshoot-form');
       if (newForm) {
         // Update prev/next links
-        var links = document.querySelectorAll('#troubleshoot-form .tl-step[href]');
-        var newLinks = newForm.querySelectorAll('.tl-step[href]');
+        var links = document.querySelectorAll('#troubleshoot-form a.ui-btn[href]');
+        var newLinks = newForm.querySelectorAll('a.ui-btn[href]');
         links.forEach(function(l, i) { if (newLinks[i]) l.href = newLinks[i].href; });
         // Update date input
         var dateInput = document.querySelector('input[name="date"]');
         var newDate = newForm.querySelector('input[name="date"]');
         if (dateInput && newDate) dateInput.value = newDate.value;
         // Update subtitle
-        var subtitle = document.querySelector('.subtitle');
-        var newSub = doc.querySelector('.subtitle');
+        var subtitle = document.querySelector('.page-subtitle');
+        var newSub = doc.querySelector('.page-subtitle');
         if (subtitle && newSub) subtitle.innerHTML = newSub.innerHTML;
       }
       history.pushState(null, '', url);
@@ -326,7 +165,7 @@
 
   // Intercept prev/next links
   document.addEventListener('click', function(e) {
-    var link = e.target.closest('a.tl-step');
+    var link = e.target.closest('a.ui-btn');
     if (link && link.closest('#troubleshoot-form')) {
       e.preventDefault();
       loadPage(link.href);

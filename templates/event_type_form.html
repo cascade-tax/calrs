@@ -1,398 +1,64 @@
 {% extends "dashboard_base.html" %}
 
-{% block title %}{% if editing %}Edit{% else %}New{% endif %} event type — Cascade{% endblock %}
+{% block title %}{% if editing %}{{ t("etf-heading-edit") }}{% else %}{{ t("etf-heading-new") }}{% endif %}, Cascade{% endblock %}
 
+{% block main_class %}has-cards{% endblock %}
 {% block dashboard_content %}
-
-<style>
-  /* ── Page rhythm ─────────────────────────────────────────────────── */
-  .page-slug {
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
-    color: var(--text-muted);
-    overflow-wrap: anywhere;
-  }
-  .field-hint { display: block; margin-top: 0.375rem; }
-  .section-desc {
-    color: var(--text-secondary);
-    font-size: 0.8125rem;
-    line-height: 1.55;
-    margin: -0.625rem 0 1.125rem;
-  }
-
-  /* A number + unit pair ("2" + "hours"). Grid, because the global
-     `.form-group select { width: 100% }` rule collapses the numeric
-     field to nothing inside a plain flex row. */
-  .unit-row {
-    display: grid;
-    grid-template-columns: 7rem minmax(0, 1fr);
-    gap: 0.5rem;
-    align-items: center;
-    max-width: 24rem;
-  }
-  .unit-row input, .unit-row select { width: 100%; }
-
-  /* ── Collapsible sections ────────────────────────────────────────── */
-  .collapsible-section { overflow: visible; }
-  .collapsible-section > .collapsible-header {
-    display: flex;
-    align-items: center;
-    cursor: pointer;
-    list-style: none;
-    padding: 0;
-    gap: 0.75rem;
-    user-select: none;
-  }
-  .collapsible-section > .collapsible-header::-webkit-details-marker { display: none; }
-  .collapsible-section > .collapsible-header h2 {
-    margin: 0;
-    flex-shrink: 0;
-    transition: color 0.15s var(--ease);
-  }
-  .collapsible-section > .collapsible-header:hover h2 { color: var(--accent); }
-  .collapsible-section > .collapsible-header .collapsible-hint {
-    flex: 1;
-    text-align: right;
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    letter-spacing: 0.03em;
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-    transition: opacity 0.2s var(--ease);
-  }
-  .collapsible-section[open] > .collapsible-header .collapsible-hint { opacity: 0.45; }
-  .collapsible-section > .collapsible-header .collapsible-chevron {
-    flex-shrink: 0;
-    width: 1.125rem;
-    height: 1.125rem;
-    color: var(--text-muted);
-    transition: transform 0.25s var(--ease), color 0.15s var(--ease);
-  }
-  .collapsible-section[open] > .collapsible-header .collapsible-chevron { transform: rotate(180deg); }
-  .collapsible-section > .collapsible-header:hover .collapsible-chevron { color: var(--accent); }
-  .collapsible-section > .collapsible-body {
-    padding-top: 1.125rem;
-    margin-top: 1.125rem;
-    border-top: 1px solid var(--border);
-  }
-  /* Animation styles — only applied via JS class during transitions */
-  .collapsible-section.animating > .collapsible-body {
-    overflow: hidden;
-    transition: max-height 0.25s var(--ease), opacity 0.2s var(--ease);
-  }
-  .subsection {
-    border-top: 1px solid var(--border);
-    padding-top: 1.125rem;
-    margin-top: 1.125rem;
-  }
-
-  /* ── Option rows: a real hit area around every checkbox / radio ──── */
-  .check-list { display: flex; flex-direction: column; gap: 0.5rem; }
-  .check-option {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    padding: 0.625rem 0.8125rem;
-    min-height: 2.5rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    font-size: 0.875rem;
-    color: var(--text);
-    cursor: pointer;
-    transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
-  }
-  .check-option:hover { border-color: var(--border-hover); background: var(--surface-hover); }
-  .check-option:has(input:checked) { border-color: var(--accent); background: var(--accent-subtle); }
-  .check-option input { flex: none; width: 1.0625rem; height: 1.0625rem; cursor: pointer; }
-  .check-option strong { display: block; font-size: 0.875rem; font-weight: 600; }
-  .check-option-desc { color: var(--text-muted); font-size: 0.8125rem; line-height: 1.5; }
-
-  /* ── Switch ──────────────────────────────────────────────────────── */
-  .switch-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 1rem;
-    padding: 0.8125rem 0.875rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-  }
-  .switch-row + .switch-row { margin-top: 0.5rem; }
-  .switch-row strong { display: block; font-size: 0.875rem; font-weight: 600; }
-  .switch-desc { color: var(--text-muted); font-size: 0.8125rem; line-height: 1.5; }
-  .switch { position: relative; display: inline-block; width: 44px; height: 24px; flex: none; }
-  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
-  .switch-track {
-    position: absolute;
-    inset: 0;
-    cursor: pointer;
-    background: var(--border-strong);
-    border-radius: var(--radius-pill);
-    transition: background 0.2s var(--ease);
-  }
-  .switch-knob {
-    position: absolute;
-    height: 18px;
-    width: 18px;
-    left: 3px;
-    bottom: 3px;
-    background: var(--surface);
-    border-radius: 50%;
-    box-shadow: var(--shadow);
-    transition: transform 0.2s var(--ease);
-  }
-  .switch input:checked + .switch-track { background: var(--accent); }
-  .switch input:checked + .switch-track .switch-knob { transform: translateX(20px); }
-  .switch input:focus-visible + .switch-track { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-
-  /* ── Member rows & round-robin priority segmented control ────────── */
-  .member-row {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    padding: 0.625rem 0;
-  }
-  .member-row + .member-row { border-top: 1px solid var(--border); }
-  .member-row > input[type="checkbox"] { width: 1rem; height: 1rem; flex: none; cursor: pointer; }
-  .member-identity {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex: 1;
-    min-width: 0;
-    transition: opacity 0.15s var(--ease);
-  }
-  .member-name { font-weight: 600; font-size: 0.875rem; }
-  .member-tz { font-family: var(--font-mono); font-size: 0.6875rem; color: var(--text-muted); }
-  .priority-group {
-    display: inline-flex;
-    flex: none;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface-sunken);
-    overflow: hidden;
-  }
-  .priority-btn {
-    padding: 0.375rem 0.625rem;
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    font-weight: 500;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    line-height: 1.4;
-    border: 0;
-    border-left: 1px solid var(--border);
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: background 0.15s var(--ease), color 0.15s var(--ease);
-  }
-  .priority-btn:first-child { border-left: 0; }
-  .priority-btn:hover { background: var(--surface-hover); color: var(--text); }
-  .priority-btn.active-high { background: var(--accent); color: var(--text-inverse); }
-  .priority-btn.active-medium { background: var(--accent-subtle); color: var(--accent); }
-  .priority-btn.active-low { background: var(--surface); color: var(--text-secondary); }
-
-  /* ── Weekly availability grid ────────────────────────────────────── */
-  .day-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 0.5rem 0.75rem;
-    padding: 0.4375rem 0;
-  }
-  .day-row + .day-row { border-top: 1px solid var(--border); }
-  .day-row > input[type="checkbox"] {
-    width: 1rem;
-    height: 1rem;
-    flex: none;
-    margin-top: 0.5rem;
-    cursor: pointer;
-  }
-  .day-name {
-    width: 2.5rem;
-    flex: none;
-    padding-top: 0.5rem;
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    font-weight: 500;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    color: var(--text-secondary);
-  }
-  .day-row.is-off .day-name { color: var(--text-muted); }
-  .day-windows {
-    flex: 1 1 15rem;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.375rem;
-  }
-  .day-window { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; }
-  .day-window select {
-    min-width: 6.25rem;
-    padding-top: 0.375rem;
-    padding-bottom: 0.375rem;
-    font-size: 0.8125rem;
-    font-variant-numeric: tabular-nums;
-  }
-  .day-window .dash { color: var(--text-muted); font-size: 0.8125rem; }
-
-  /* ── Small icon-only action button ───────────────────────────────── */
-  .icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 1.875rem;
-    height: 1.875rem;
-    flex: none;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: border-color 0.15s var(--ease), color 0.15s var(--ease), background 0.15s var(--ease);
-  }
-  .icon-btn .ic { width: 0.875rem; height: 0.875rem; }
-  .icon-btn:hover { border-color: var(--border-hover); background: var(--surface-hover); color: var(--text); }
-  .icon-btn-danger:hover { border-color: var(--error-border); background: var(--error-bg); color: var(--error-text); }
-  .icon-btn-bare { border-color: transparent; }
-
-  /* ── Markdown editor shell ───────────────────────────────────────── */
-  .md-shell { border: 1px solid var(--border-hover); border-radius: var(--radius); overflow: hidden; }
-  .md-shell:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-subtle); }
-  .md-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 0.3125rem 0.4375rem;
-    background: var(--surface-sunken);
-    border-bottom: 1px solid var(--border);
-  }
-  .md-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 1.75rem;
-    height: 1.75rem;
-    padding: 0 0.4375rem;
-    background: none;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    color: var(--text-secondary);
-    font-family: inherit;
-    font-size: 0.75rem;
-    line-height: 1;
-    cursor: pointer;
-  }
-  .md-preview-toggle {
-    margin-left: auto;
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    color: var(--text-muted);
-  }
-  .md-shell textarea, .md-shell .md-preview {
-    display: block;
-    width: 100%;
-    border: 0;
-    border-radius: 0;
-    padding: 0.625rem 0.8125rem;
-    font-size: 0.875rem;
-    background: var(--surface);
-    color: var(--text);
-  }
-  .md-shell textarea:focus { box-shadow: none; }
-  .md-shell .md-preview { min-height: 4.5rem; }
-
-  /* ── Machine text: generated links & member picker ───────────────── */
-  .link-out { display: flex; gap: 0.5rem; align-items: center; }
-  .link-out input {
-    flex: 1;
-    min-width: 0;
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
-  }
-  .dg-tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-    padding: 0.1875rem 0.5rem 0.1875rem 0.1875rem;
-    background: var(--surface-sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-pill);
-    font-size: 0.8125rem;
-  }
-  .dg-tag .avatar-circle { width: 22px; height: 22px; font-size: 0.5625rem; }
-  .dg-result { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; cursor: pointer; }
-  .dg-result:hover { background: var(--surface-hover); }
-  .dg-result .avatar-circle { width: 26px; height: 26px; font-size: 0.5625rem; }
-  .dg-result-name { font-size: 0.875rem; }
-  .dg-result-handle { font-family: var(--font-mono); font-size: 0.6875rem; color: var(--text-muted); }
-
-  @media (max-width: 560px) {
-    .unit-row { grid-template-columns: 5.5rem minmax(0, 1fr); }
-    .member-row { flex-wrap: wrap; }
-    .priority-group { margin-left: auto; }
-    .day-windows { flex-basis: 100%; }
-  }
-</style>
-
-<div class="page-head">
-  <div class="page-head-text">
-    <h1>{% if editing %}Edit event type{% else %}New event type{% endif %}</h1>
-    {% if editing and form_slug %}<p class="page-slug">/{{ form_slug }}</p>{% endif %}
-  </div>
-  <div class="page-head-actions">
-    <a href="/dashboard/event-types" class="btn btn-sm btn-ghost">
-      <svg class="ic" aria-hidden="true"><use href="#i-arrow-left"/></svg> Event types
-    </a>
-  </div>
-</div>
+{% import "partials/icons.html" as ic %}
+<a href="/dashboard/event-types" class="page-back">{{ ic.icon("arrow-left", 14) }}{{ t("event-types-heading") }}</a>
 
 {% if error %}
-  <div class="notice notice-error">
-    <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
-    <span>{{ error }}</span>
+  <div class="notice notice--error" role="alert">{{ ic.icon("alert") }}<span>{{ error }}</span></div>
+{% endif %}
+{% if saved is defined and saved %}
+  <div class="notice notice--success" data-flash="success">{{ t("event-type-form-saved") }}</div>
+{% endif %}
+{% if booking_window_warnings is defined and booking_window_warnings %}
+  <div class="notice notice--warning">
+    {{ ic.icon("alert") }}
+    <div>
+    {% for w in booking_window_warnings %}
+      <div>{{ w.text }}{% if w.link %} <a href="{{ w.link }}" style="color: var(--ink);">{{ t("event-type-form-bookable-range-bookings-link") }}</a>{% endif %}</div>
+    {% endfor %}
+    </div>
   </div>
 {% endif %}
 
-<form method="POST">
+{% if editing and form_enabled is defined and not form_enabled %}
+<div class="notice notice--info" style="align-items: center; justify-content: space-between; flex-wrap: wrap;">
+  <span style="display: flex; gap: 0.625rem; align-items: center;">{{ ic.icon("alert") }}{{ t("etf-disabled-banner") }}</span>
+  <form method="post" action="{{ toggle_url }}" style="margin: 0;">
+    <input type="hidden" name="then" value="edit">
+    <button type="submit" class="ui-btn ui-btn--sm ui-btn--primary">{{ t("event-types-enable") }}</button>
+  </form>
+</div>
+{% endif %}
+
+<form method="POST" data-dirty-guard>
+<h1 class="page-title" style="margin-bottom: 1rem;">{% if editing %}{{ t("etf-heading-edit") }}{% else %}{{ t("etf-heading-new") }}{% endif %}</h1>
 
 {% if preset is defined and preset %}
-<div class="notice notice-info">
+<div style="padding: 0.75rem 1rem; border-radius: var(--radius); background: var(--accent-subtle); border: 1px solid var(--accent-border); font-size: 0.875rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem;">
   {% if preset == "public" %}
-    <svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg>
-    <span>Creating a <strong>public</strong> event type &mdash; anyone with the link can book.</span>
+    <span>&#127760;</span> {{ t("etf-preset-public") | safe }}
   {% elif preset == "private" %}
-    <svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>
-    <span>Creating a <strong>private</strong> event type &mdash; only people you invite can book.</span>
+    <span>&#128274;</span> {{ t("etf-preset-private") | safe }}
   {% elif preset == "internal" %}
-    <svg class="ic" aria-hidden="true"><use href="#i-building"/></svg>
-    <span>Creating an <strong>internal</strong> event type &mdash; any colleague can share the booking link.</span>
+    <span>&#127970;</span> {{ t("etf-preset-internal") | safe }}
   {% elif preset == "team" %}
-    <svg class="ic" aria-hidden="true"><use href="#i-users"/></svg>
-    <span>Creating a <strong>team</strong> event type &mdash; bookings are distributed across team members.</span>
+    <span>&#128101;</span> {{ t("etf-preset-team") | safe }}
   {% endif %}
 </div>
 {% endif %}
 
 <!-- Card 1: Basics -->
 <div class="card">
-  <h2>Basics</h2>
 
   {% if not editing and teams is defined and teams %}
   <div class="form-group">
-    <label for="team_id">Team <span class="hint">(optional — leave empty for personal event type)</span></label>
-    <select id="team_id" name="team_id">
-      <option value="">Personal</option>
+    <label for="team_id">{{ t("etf-team") }} <span class="hint">{{ t("etf-team-hint") }}</span></label>
+    <select id="team_id" name="team_id" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+      <option value="">{{ t("etf-team-personal") }}</option>
       {% for t in teams %}
       <option value="{{ t.id }}" {% if form_team_id is defined and form_team_id == t.id %}selected{% endif %}>{{ t.name }}</option>
       {% endfor %}
@@ -401,12 +67,12 @@
   {% endif %}
 
   <div class="form-group" id="scheduling-mode-group" style="{% if not (is_group is defined and is_group) %}display:none;{% endif %}">
-    <label for="scheduling_mode">Scheduling mode</label>
-    <select id="scheduling_mode" name="scheduling_mode">
-      <option value="round_robin" {% if form_scheduling_mode is defined and form_scheduling_mode == "round_robin" %}selected{% endif %}>Round Robin — assign to one available member</option>
-      <option value="collective" {% if form_scheduling_mode is defined and form_scheduling_mode == "collective" %}selected{% endif %}>Collective — all members must be available</option>
+    <label for="scheduling_mode">{{ t("etf-scheduling-mode") }}</label>
+    <select id="scheduling_mode" name="scheduling_mode" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+      <option value="round_robin" {% if form_scheduling_mode is defined and form_scheduling_mode == "round_robin" %}selected{% endif %}>{{ t("etf-mode-round-robin") }}</option>
+      <option value="collective" {% if form_scheduling_mode is defined and form_scheduling_mode == "collective" %}selected{% endif %}>{{ t("etf-mode-collective") }}</option>
     </select>
-    <span class="field-hint">Round Robin assigns to one available member (least busy first). Collective requires all members to be free at the same time.</span>
+    <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-scheduling-mode-help") }}</span>
   </div>
 
   <div class="form-group">
@@ -420,52 +86,68 @@
   </div>
 
   <div class="form-group">
-    <label for="description">Description <span class="hint">(optional)</span></label>
-    <div class="md-shell">
-      <div class="md-toolbar" data-target="description">
-        <button type="button" class="md-btn" data-action="bold" title="Bold" aria-label="Bold">
-          <svg class="ic" aria-hidden="true"><use href="#i-bold"/></svg>
-        </button>
-        <button type="button" class="md-btn" data-action="italic" title="Italic" aria-label="Italic">
-          <svg class="ic" aria-hidden="true"><use href="#i-italic"/></svg>
-        </button>
-        <button type="button" class="md-btn" data-action="link" title="Insert link" aria-label="Insert link">
-          <svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>
-        </button>
-        <button type="button" class="md-btn md-preview-toggle" title="Toggle preview">Preview</button>
+    <label for="description">{{ t("team-form-description") }} <span class="hint">{{ t("team-form-optional") }}</span></label>
+    <div style="border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;">
+      <div class="md-toolbar" data-target="description" style="display: flex; gap: 0.25rem; padding: 0.375rem 0.5rem; background: var(--surface-hover); border-bottom: 1px solid var(--border);">
+        <button type="button" data-action="bold" title="{{ t('editor-bold-short') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-weight: 700; font-size: 0.85rem; color: var(--text); font-family: inherit; line-height: 1;">B</button>
+        <button type="button" data-action="italic" title="{{ t('editor-italic-short') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-style: italic; font-size: 0.85rem; color: var(--text); font-family: inherit; line-height: 1;">I</button>
+        <button type="button" data-action="link" title="{{ t('editor-link-short') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-size: 0.85rem; color: var(--text); font-family: inherit; line-height: 1;">{{ ic.icon("link", 14) }}</button>
+        <div style="flex: 1;"></div>
+        <button type="button" class="md-preview-toggle" title="{{ t('editor-toggle-preview') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-size: 0.75rem; color: var(--text-muted); font-family: inherit; line-height: 1;">{{ t("editor-preview") }}</button>
       </div>
-      <textarea id="description" name="description" placeholder="A quick introductory call to discuss...">{{ form_description }}</textarea>
-      <div id="description-preview" class="md-preview" style="display: none;"></div>
+      <textarea id="description" name="description" placeholder="{{ t('etf-description-placeholder') }}" style="border: none; border-radius: 0; width: 100%; resize: vertical; padding: 0.5rem 0.75rem; font-family: inherit; font-size: 0.9rem; background: var(--surface); color: var(--text); box-sizing: border-box;">{{ form_description }}</textarea>
+      <div id="description-preview" style="display: none; padding: 0.5rem 0.75rem; min-height: 4rem; font-size: 0.9rem; color: var(--text); background: var(--surface);"></div>
     </div>
-    <span class="field-hint">Shown on the booking page. Supports **bold**, *italic*, and [links](url).</span>
+    <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-description-help") }}</span>
   </div>
 
-  <div class="form-grid-2">
-    <div class="form-group">
-      <label for="location_type">Location</label>
-      <select id="location_type" name="location_type">
-        <option value="link" {% if form_location_type == "link" %}selected{% endif %}>Video call (static URL)</option>
-        <option value="jitsi_auto" {% if form_location_type == "jitsi_auto" %}selected{% endif %}>Jitsi (auto-generated room)</option>
-        <option value="webhook_auto" {% if form_location_type == "webhook_auto" %}selected{% endif %}>Webhook (custom provider)</option>
+  {% if section_suggestions is defined %}
+  <div class="form-group">
+    <label for="section">{{ t("etf-section") }} <span class="hint">{{ t("team-form-optional") }}</span></label>
+    <input type="text" id="section" name="section" maxlength="80" value="{{ form_section }}" list="section-suggestions" autocomplete="off" placeholder="{{ t('etf-section-placeholder') }}">
+    <datalist id="section-suggestions">{% for name in section_suggestions %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+    <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-section-help") }} <a id="section-order-link" href="{{ order_url }}"{% if not order_url %} hidden{% endif %}>{{ t("etf-section-order-link") }}</a></span>
+  </div>
+  <script>
+  // On the create forms the team picker decides whose page the meeting
+  // joins, so the order link follows it.
+  (function() {
+    var sel = document.getElementById('team_id');
+    var link = document.getElementById('section-order-link');
+    if (!sel || !link) return;
+    sel.addEventListener('change', function() {
+      link.href = sel.value ? '/dashboard/teams/' + encodeURIComponent(sel.value) + '/order' : '/dashboard/event-types/order';
+      link.hidden = false;
+    });
+  })();
+  </script>
+  {% endif %}
+
+  <div style="display: grid; grid-template-columns: auto 1fr; gap: 0.75rem; align-items: start;" class="form-grid-2">
+    <div class="form-group" style="min-width: 140px;">
+      <label for="location_type">{{ t("etf-location") }}</label>
+      <select id="location_type" name="location_type" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+        <option value="link" {% if form_location_type == "link" %}selected{% endif %}>{{ t("etf-location-link") }}</option>
+        <option value="jitsi_auto" {% if form_location_type == "jitsi_auto" %}selected{% endif %}>{{ t("etf-location-jitsi") }}</option>
+        <option value="webhook_auto" {% if form_location_type == "webhook_auto" %}selected{% endif %}>{{ t("etf-location-webhook") }}</option>
         <option value="google_meet" {% if form_location_type == "google_meet" %}selected{% endif %}>{{ t("event-type-form-location-google-meet") }}</option>
-        <option value="phone" {% if form_location_type == "phone" %}selected{% endif %}>Phone</option>
-        <option value="in_person" {% if form_location_type == "in_person" %}selected{% endif %}>In person</option>
-        <option value="custom" {% if form_location_type == "custom" %}selected{% endif %}>Custom</option>
+        <option value="phone" {% if form_location_type == "phone" %}selected{% endif %}>{{ t("etf-location-phone") }}</option>
+        <option value="in_person" {% if form_location_type == "in_person" %}selected{% endif %}>{{ t("etf-location-in-person") }}</option>
+        <option value="custom" {% if form_location_type == "custom" %}selected{% endif %}>{{ t("etf-location-custom") }}</option>
       </select>
     </div>
     <div class="form-group">
-      <label for="location_value">Details</label>
-      <input type="text" id="location_value" name="location_value" value="{{ form_location_value }}" placeholder="https://meet.example.com/my-room">
-      <input type="text" id="meeting_pattern_override" name="meeting_pattern_override" value="{{ form_meeting_pattern_override }}" placeholder="Leave empty to use the org default pattern" style="display: none; margin-top: 0.5rem;" oninput="updateMeetingPatternWarning()">
-      <span id="meeting-pattern-hint" class="field-hint" style="display: none;">
-        Optional pattern override. Tokens: <code>{username}</code>, <code>{event}</code>, <code>{date}</code>, <code>{random}</code>. Leave empty to use the organisation default configured by an admin.
+      <label for="location_value">{{ t("etf-location-details") }}</label>
+      <input type="text" id="location_value" name="location_value" value="{{ form_location_value }}" placeholder="{{ t('etf-location-details-placeholder') }}">
+      <input type="text" id="meeting_pattern_override" name="meeting_pattern_override" value="{{ form_meeting_pattern_override }}" placeholder="{{ t('etf-pattern-placeholder') }}" style="display: none; margin-top: 0.5rem;" oninput="updateMeetingPatternWarning()">
+      <span id="meeting-pattern-hint" class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: none; margin-top: 0.25rem;">
+        {{ t("etf-pattern-hint") | safe }}
       </span>
-      <span id="meeting-pattern-random-warning" class="notice notice-warning" style="display: none; margin-top: 0.5rem;">
-        <svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>
-        <span>This pattern has no <code>{random}</code> token. Two bookings of this event type on the same day will share the same room and the second guest can walk into the first guest's meeting. Use stable rooms only if that's what you want.</span>
+      <span id="meeting-pattern-random-warning" style="display: none; font-size: 0.8rem; color: var(--warning); margin-top: 0.25rem;">
+        ⚠ {{ t("etf-pattern-random-warning") | safe }}
       </span>
-      <span id="meeting-webhook-hint" class="field-hint" style="display: none;">
-        Per-booking meeting URL is fetched from the webhook configured by an admin under Admin &rarr; Meeting webhook. No URL needed here.
+      <span id="meeting-webhook-hint" class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: none; margin-top: 0.25rem;">
+        {{ t("etf-webhook-hint") | safe }}
       </span>
       <span id="meeting-google-hint" class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: none; margin-top: 0.25rem;">
         {{ t("event-type-form-location-google-meet-hint") }}
@@ -529,37 +211,111 @@
     })();
   </script>
 
-  <div class="form-grid-2">
+  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;" class="form-grid-2">
     <div class="form-group">
       <label for="duration_min">{{ t("etf-duration") }}</label>
-      <input type="number" id="duration_min" name="duration_min" required value="{{ form_duration }}" min="5" max="480" step="5">
+      <input type="number" id="duration_min" name="duration_min" required value="{{ form_duration }}" min="5" max="1440" step="5">
     </div>
     <div class="form-group">
-      <label for="slot_interval_min">Slot interval (minutes)</label>
-      <input type="number" id="slot_interval_min" name="slot_interval_min" value="{% if form_slot_interval and form_slot_interval != 0 %}{{ form_slot_interval }}{% endif %}" min="5" max="480" step="5" placeholder="Same as duration">
-      <span class="field-hint">How often slots start. Leave blank to match duration.</span>
+      <label for="slot_interval_min">{{ t("etf-slot-interval") }}</label>
+      <input type="number" id="slot_interval_min" name="slot_interval_min" value="{% if form_slot_interval and form_slot_interval != 0 %}{{ form_slot_interval }}{% endif %}" min="5" max="480" step="5" placeholder="{{ t('etf-slot-interval-placeholder') }}">
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-slot-interval-help") }}</span>
     </div>
   </div>
 </div>
 
+<style>
+  /* Collapsible sections */
+  .collapsible-section { overflow: visible; }
+  .collapsible-section > .collapsible-header {
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+    list-style: none;
+    gap: 0.75rem;
+    user-select: none;
+  }
+  .collapsible-section > .collapsible-header::-webkit-details-marker { display: none; }
+  .collapsible-section > .collapsible-header h2 { margin: 0; flex-shrink: 0; }
+  .collapsible-section > .collapsible-header .collapsible-hint {
+    flex: 1;
+    text-align: right;
+    font-size: 0.825rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .collapsible-section > .collapsible-header .collapsible-chevron {
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 0.2s ease;
+  }
+  .collapsible-section > .collapsible-header .collapsible-chevron::after {
+    content: '';
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-right: 2px solid var(--text-muted);
+    border-bottom: 2px solid var(--text-muted);
+    transform: rotate(-45deg);
+    transition: transform 0.2s ease;
+  }
+  .collapsible-section[open] > .collapsible-header .collapsible-chevron::after {
+    transform: rotate(45deg);
+  }
+  /* Animation styles, only applied via JS class during transitions */
+  .collapsible-section.animating > .collapsible-body {
+    overflow: hidden;
+    transition: max-height 0.25s ease, opacity 0.2s ease;
+  }
+  .collapsible-section > .collapsible-header .collapsible-hint {
+    transition: opacity 0.2s ease;
+  }
+  .collapsible-section[open] > .collapsible-header .collapsible-hint {
+    opacity: 0.4;
+  }
+
+  .priority-btn {
+    padding: 0.3rem 0.75rem;
+    font-size: 0.8rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+    color: var(--text-secondary);
+    transition: all 0.15s ease;
+  }
+  .priority-btn:hover { background: var(--surface-hover); }
+  .priority-btn.active-high { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .priority-btn.active-medium { background: var(--data-busy); color: var(--ink); border-color: var(--rule-strong); }
+  .priority-btn.active-low { background: var(--surface-hover); color: var(--text-secondary); border-color: var(--border); font-style: italic; }
+</style>
+
 <!-- Card 2: Members (round-robin priority OR collective inclusion) -->
 {% if priority_members is defined and priority_members %}
 {% set is_collective_card = is_collective_team is defined and is_collective_team %}
-<div class="card" id="priority-card" style="margin-top: 1rem;">
+<div class="card" id="priority-card">
   {% if is_collective_card %}
-  <h2>Required members</h2>
-  <p class="section-desc">All checked members must be free for a slot to be offered. Uncheck members you want to exclude (their availability will be ignored).</p>
+  <div class="card-head"><h2>{{ t("etf-required-members") }}</h2></div>
+  <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem;">{{ t("etf-required-members-help") }}</p>
   {% else %}
-  <h2>Member priority</h2>
-  <p class="section-desc">Higher priority members are assigned bookings first when available. Same priority is balanced by recent booking count.</p>
+  <div class="card-head"><h2>{{ t("etf-member-priority") }}</h2></div>
+  <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem;">{{ t("etf-member-priority-help") }}</p>
   {% endif %}
 
   {% for m in priority_members %}
-  <div class="member-row" data-row-uid="{{ m.user_id }}">
+  <div data-row-uid="{{ m.user_id }}" style="display: flex; align-items: center; padding: 0.5rem 0; gap: 0.75rem; {% if not loop.last %}border-bottom: 1px solid var(--rule);{% endif %}">
     <input type="checkbox" data-include="{{ m.user_id }}" {% if m.weight > 0 %}checked{% endif %}
+      style="accent-color: var(--ink); width: 1rem; height: 1rem; flex-shrink: 0; cursor: pointer;"
       onchange="toggleMember('{{ m.user_id }}', this.checked)">
-    <div class="member-identity" data-member-info="{{ m.user_id }}">
-      <div class="avatar-circle">
+    <div style="display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 0; transition: opacity 0.15s;" data-member-info="{{ m.user_id }}">
+      <div class="avatar-circle" style="width: 28px; height: 28px; font-size: 0.65rem;">
         {% if m.has_avatar %}
           <img src="/avatar/{{ m.user_id }}" alt="">
         {% else %}
@@ -567,17 +323,17 @@
         {% endif %}
       </div>
       <div style="min-width: 0;">
-        <div class="member-name">{{ m.name }}</div>
+        <div style="font-weight: 500; font-size: 0.875rem;">{{ m.name }}</div>
         {% if m.timezone %}
-        <div class="member-tz" title="Member's timezone. Their personal working hours are interpreted in this TZ.">{{ m.timezone }}</div>
+        <div style="font-size: 0.75rem; color: var(--text-muted);" title="{{ t('etf-member-timezone-title') }}">{{ m.timezone }}</div>
         {% endif %}
       </div>
     </div>
     {% if not is_collective_card %}
-    <div class="priority-group" data-priority-btns="{{ m.user_id }}">
-      <button type="button" data-priority="high" class="priority-btn {% if m.weight >= 3 %}active-high{% endif %}" onclick="setPriority(this, '{{ m.user_id }}', 'high')">High</button>
-      <button type="button" data-priority="medium" class="priority-btn {% if m.weight == 2 %}active-medium{% endif %}" onclick="setPriority(this, '{{ m.user_id }}', 'medium')">Medium</button>
-      <button type="button" data-priority="low" class="priority-btn {% if m.weight >= 1 and m.weight <= 1 %}active-low{% endif %}" onclick="setPriority(this, '{{ m.user_id }}', 'low')">Low</button>
+    <div data-priority-btns="{{ m.user_id }}" style="display: flex; gap: 0.25rem; flex-shrink: 0;">
+      <button type="button" data-priority="high" class="priority-btn {% if m.weight >= 3 %}active-high{% endif %}" onclick="setPriority(this, '{{ m.user_id }}', 'high')">{{ t("etf-priority-high") }}</button>
+      <button type="button" data-priority="medium" class="priority-btn {% if m.weight == 2 %}active-medium{% endif %}" onclick="setPriority(this, '{{ m.user_id }}', 'medium')">{{ t("etf-priority-medium") }}</button>
+      <button type="button" data-priority="low" class="priority-btn {% if m.weight >= 1 and m.weight <= 1 %}active-low{% endif %}" onclick="setPriority(this, '{{ m.user_id }}', 'low')">{{ t("etf-priority-low") }}</button>
     </div>
     {% endif %}
   </div>
@@ -586,25 +342,21 @@
 {% endif %}
 
 {% if not editing %}
-<!-- Dynamic priority card (creation flow — populated by JS when team + round-robin selected) -->
-<div id="dynamic-priority-card" class="card" style="margin-top: 1rem; display: none;">
-  <h2>Member priority</h2>
-  <p class="section-desc">Higher priority members are assigned bookings first when available. Same priority is balanced by recent booking count.</p>
+<!-- Dynamic priority card (creation flow, populated by JS when team + round-robin selected) -->
+<div id="dynamic-priority-card" class="card" style="display: none;">
+  <div class="card-head"><h2>{{ t("etf-member-priority") }}</h2></div>
+  <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem;">{{ t("etf-member-priority-help") }}</p>
   <div id="dynamic-priority-list"></div>
 </div>
 {% endif %}
 
 <!-- Collapsible: Availability -->
-<details class="card collapsible-section" style="margin-top: 1rem;" id="scheduling-section"{% if editing %} open{% endif %}>
-  <summary class="collapsible-header">
-    <h2>Availability</h2>
-    <span class="collapsible-hint" id="scheduling-hint"></span>
-    <svg class="ic collapsible-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
-  </summary>
+<details class="card collapsible-section" id="scheduling-section"{% if editing %} open{% endif %}>
+  <summary class="collapsible-header card-head"><h2>{{ t("etf-section-availability") }}</h2><span class="collapsible-hint" id="scheduling-hint"></span><span class="collapsible-chevron"></span></summary>
   <div class="collapsible-body">
     <div class="form-group" style="margin-bottom: 1rem;">
-      <label for="event_type_timezone">Timezone</label>
-      <select id="event_type_timezone" name="timezone">
+      <label for="event_type_timezone">{{ t("settings-timezone") }}</label>
+      <select id="event_type_timezone" name="timezone" style="width: 100%; padding: 0.5rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 0.9rem;">
         {% for group in tz_options %}
           <optgroup label="{{ group.label }}">
           {% for tz in group.options %}
@@ -613,82 +365,78 @@
           </optgroup>
         {% endfor %}
       </select>
-      <span class="field-hint">The hours below are interpreted in this timezone. For team event types, pick the team's working timezone (not necessarily the creator's).</span>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-timezone-help") }}</span>
     </div>
     <div id="schedule-container" style="display: flex; flex-direction: column; gap: 0.25rem;"></div>
-    <div class="btn-row" style="justify-content: flex-end; margin-top: 0.875rem;">
-      <button type="button" id="reset-to-default-btn" class="btn btn-xs btn-ghost" title="Replace these hours with your profile-default availability">
-        <svg class="ic" aria-hidden="true"><use href="#i-rotate"/></svg> Reset to my default
-      </button>
-      <button type="button" id="copy-to-all-btn" class="btn btn-xs btn-ghost" title="Copy the first enabled day's windows to all other enabled days">
-        <svg class="ic" aria-hidden="true"><use href="#i-copy"/></svg> Copy to all days
-      </button>
+    <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.5rem;">
+      <button type="button" id="reset-to-default-btn" style="padding: 0.25rem 0.625rem; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--text-muted); cursor: pointer; font-size: 0.75rem; transition: all 0.15s ease;" title="{{ t('etf-reset-default-title') }}">{{ t("etf-reset-default") }}</button>
+      <button type="button" id="copy-to-all-btn" style="padding: 0.25rem 0.625rem; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--text-muted); cursor: pointer; font-size: 0.75rem; transition: all 0.15s ease;" title="{{ t('settings-copy-to-all-title') }}">{{ t("settings-copy-to-all") }}</button>
     </div>
     <input type="hidden" name="avail_schedule" id="avail_schedule" value="{{ form_avail_schedule | default(value='') }}">
-    <span class="field-hint" style="margin-top: 0.75rem;">Pre-filled from your <a href="/dashboard/settings#availability">default availability</a>. You can override it here for this event type.</span>
+    <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.5rem;">{{ t("etf-availability-prefilled", link='<a href="/dashboard/settings#availability" style="color: var(--ink);">' ~ (t("etf-availability-prefilled-link") | escape) ~ '</a>') | safe }}</span>
   </div>
 </details>
 
 <!-- Collapsible: Buffers & notice -->
-<details class="card collapsible-section" style="margin-top: 1rem;"{% if editing and ((form_buffer_before is defined and form_buffer_before and form_buffer_before != "0") or (form_buffer_after is defined and form_buffer_after and form_buffer_after != "0") or (form_min_notice is defined and form_min_notice and form_min_notice != "0") or (form_cancel_notice_value is defined and form_cancel_notice_value and form_cancel_notice_value > 0) or (form_reschedule_notice_value is defined and form_reschedule_notice_value and form_reschedule_notice_value > 0) or (form_booking_horizon_days is defined and form_booking_horizon_days)) %} open{% endif %}>
-  <summary class="collapsible-header">
+<details class="card collapsible-section"{% if editing and ((form_buffer_before is defined and form_buffer_before and form_buffer_before != "0") or (form_buffer_after is defined and form_buffer_after and form_buffer_after != "0") or (form_min_notice is defined and form_min_notice and form_min_notice != "0") or (form_cancel_notice_value is defined and form_cancel_notice_value and form_cancel_notice_value > 0) or (form_reschedule_notice_value is defined and form_reschedule_notice_value and form_reschedule_notice_value > 0) or (form_booking_horizon_days is defined and form_booking_horizon_days) or (form_bookable_from is defined and form_bookable_from) or (form_bookable_until is defined and form_bookable_until)) %} open{% endif %}>
+  <summary class="collapsible-header card-head">
     <h2>{{ t("etf-section-buffers") }}</h2>
     <span class="collapsible-hint" id="buffers-hint"></span>
-    <svg class="ic collapsible-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    <span class="collapsible-chevron"></span>
   </summary>
   <div class="collapsible-body">
-    <div class="form-grid-2">
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;" class="form-grid-2">
       <div class="form-group">
         <label for="buffer_before">{{ t("etf-buffer-before") }}</label>
-        <input type="number" id="buffer_before" name="buffer_before" value="{{ form_buffer_before }}" min="0" max="120" step="5">
+        <input type="number" id="buffer_before" name="buffer_before" value="{{ form_buffer_before }}" min="0" max="527040" step="5">
       </div>
       <div class="form-group">
         <label for="buffer_after">{{ t("etf-buffer-after") }}</label>
-        <input type="number" id="buffer_after" name="buffer_after" value="{{ form_buffer_after }}" min="0" max="120" step="5">
+        <input type="number" id="buffer_after" name="buffer_after" value="{{ form_buffer_after }}" min="0" max="527040" step="5">
       </div>
     </div>
     <div class="form-group">
-      <label for="min_notice_value">Minimum notice</label>
-      <div class="unit-row">
-        <input type="number" id="min_notice_value" value="" min="0" step="1">
-        <select id="min_notice_unit">
-          <option value="1">minutes</option>
-          <option value="60">hours</option>
-          <option value="1440">days</option>
+      <label for="min_notice_value">{{ t("etf-min-notice") }}</label>
+      <div style="display: flex; gap: 0.5rem; align-items: center;">
+        <input type="number" id="min_notice_value" value="" min="0" step="1" style="flex: 1; max-width: 120px;">
+        <select id="min_notice_unit" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text);">
+          <option value="1">{{ t("event-type-form-notice-unit-minutes") }}</option>
+          <option value="60">{{ t("event-type-form-notice-unit-hours") }}</option>
+          <option value="1440">{{ t("event-type-form-notice-unit-days") }}</option>
         </select>
       </div>
       <input type="hidden" id="min_notice_min" name="min_notice_min" value="{{ form_min_notice }}">
-      <span class="field-hint">How far in advance someone must book.</span>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-min-notice-help") }}</span>
     </div>
 
     <div class="form-group">
       <label for="cancel_notice_value">{{ t("event-type-form-cancel-notice-label") }}</label>
-      <div class="unit-row">
+      <div style="display: flex; gap: 0.5rem; align-items: center;">
         <input type="number" min="0" step="1" id="cancel_notice_value" name="cancel_notice_value"
                value="{% if form_cancel_notice_value is defined and form_cancel_notice_value > 0 %}{{ form_cancel_notice_value }}{% endif %}"
-               placeholder="0">
-        <select name="cancel_notice_unit" id="cancel_notice_unit">
+               placeholder="0" style="flex: 1; max-width: 120px;">
+        <select name="cancel_notice_unit" id="cancel_notice_unit" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text);">
           <option value="minutes" {% if form_cancel_notice_unit is defined and form_cancel_notice_unit == "minutes" %}selected{% endif %}>{{ t("event-type-form-notice-unit-minutes") }}</option>
           <option value="hours" {% if form_cancel_notice_unit is defined and form_cancel_notice_unit == "hours" %}selected{% endif %}>{{ t("event-type-form-notice-unit-hours") }}</option>
           <option value="days" {% if form_cancel_notice_unit is defined and form_cancel_notice_unit == "days" %}selected{% endif %}>{{ t("event-type-form-notice-unit-days") }}</option>
         </select>
       </div>
-      <span class="field-hint">{{ t("event-type-form-notice-help") }}</span>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("event-type-form-notice-help") }}</span>
     </div>
 
     <div class="form-group">
       <label for="reschedule_notice_value">{{ t("event-type-form-reschedule-notice-label") }}</label>
-      <div class="unit-row">
+      <div style="display: flex; gap: 0.5rem; align-items: center;">
         <input type="number" min="0" step="1" id="reschedule_notice_value" name="reschedule_notice_value"
                value="{% if form_reschedule_notice_value is defined and form_reschedule_notice_value > 0 %}{{ form_reschedule_notice_value }}{% endif %}"
-               placeholder="0">
-        <select name="reschedule_notice_unit" id="reschedule_notice_unit">
+               placeholder="0" style="flex: 1; max-width: 120px;">
+        <select name="reschedule_notice_unit" id="reschedule_notice_unit" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text);">
           <option value="minutes" {% if form_reschedule_notice_unit is defined and form_reschedule_notice_unit == "minutes" %}selected{% endif %}>{{ t("event-type-form-notice-unit-minutes") }}</option>
           <option value="hours" {% if form_reschedule_notice_unit is defined and form_reschedule_notice_unit == "hours" %}selected{% endif %}>{{ t("event-type-form-notice-unit-hours") }}</option>
           <option value="days" {% if form_reschedule_notice_unit is defined and form_reschedule_notice_unit == "days" %}selected{% endif %}>{{ t("event-type-form-notice-unit-days") }}</option>
         </select>
       </div>
-      <span class="field-hint">{{ t("event-type-form-notice-help") }}</span>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("event-type-form-notice-help") }}</span>
     </div>
 
     <div class="form-group">
@@ -698,130 +446,148 @@
              style="max-width: 120px;">
       <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("event-type-form-booking-horizon-help") }}</span>
     </div>
+
+    <div class="form-group">
+      <label for="bookable_from">{{ t("event-type-form-bookable-range-label") }}</label>
+      <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+        <span style="font-size: 0.85rem; color: var(--text-muted);">{{ t("event-type-form-bookable-from") }}</span>
+        <input type="date" id="bookable_from" name="bookable_from"
+               value="{% if form_bookable_from is defined %}{{ form_bookable_from }}{% endif %}"
+               style="max-width: 170px;">
+        <span style="font-size: 0.85rem; color: var(--text-muted);">{{ t("event-type-form-bookable-until") }}</span>
+        <input type="date" id="bookable_until" name="bookable_until"
+               value="{% if form_bookable_until is defined %}{{ form_bookable_until }}{% endif %}"
+               data-order-error="{{ t('form-error-bookable-range-order') }}"
+               style="max-width: 170px;">
+      </div>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("event-type-form-bookable-range-help") }}{% if editing and overrides_url %} <a href="{{ overrides_url }}" style="color: var(--ink);">{{ t("event-types-overrides") }} &rarr;</a>{% endif %}</span>
+    </div>
   </div>
 </details>
 
 <!-- Collapsible: Booking limits -->
-<details class="card collapsible-section" style="margin-top: 1rem;"{% if editing and (form_first_slot_only or (form_frequency_limits is defined and form_frequency_limits)) %} open{% endif %}>
-  <summary class="collapsible-header">
+<details class="card collapsible-section"{% if editing and (form_first_slot_only or (form_frequency_limits is defined and form_frequency_limits)) %} open{% endif %}>
+  <summary class="collapsible-header card-head">
     <h2>{{ t("etf-section-limits") }}</h2>
     <span class="collapsible-hint" id="limits-hint"></span>
-    <svg class="ic collapsible-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    <span class="collapsible-chevron"></span>
   </summary>
   <div class="collapsible-body">
     <!-- One slot per day toggle -->
-    <div class="switch-row">
+    <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius);">
       <div>
-        <strong>One slot per day</strong>
-        <div class="switch-desc">Only show the earliest available time each day.</div>
+        <strong style="font-size: 0.925rem;">{{ t("etf-first-slot-only") }}</strong>
+        <div style="color: var(--text-muted); font-size: 0.825rem;">{{ t("etf-first-slot-only-help") }}</div>
       </div>
-      <label class="switch">
-        <input type="checkbox" name="first_slot_only" {% if form_first_slot_only %}checked{% endif %} autocomplete="off" id="first-slot-toggle">
-        <span class="switch-track" id="first-slot-track"><span class="switch-knob" id="first-slot-knob"></span></span>
+      <label style="position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0;">
+        <input type="checkbox" name="first_slot_only" {% if form_first_slot_only %}checked{% endif %} autocomplete="off" style="opacity: 0; width: 0; height: 0;" id="first-slot-toggle">
+        <span style="position: absolute; cursor: pointer; inset: 0; background: var(--border-hover); border-radius: var(--r-control); transition: background 0.12s;" id="first-slot-track">
+          <span style="position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px; background: var(--paper); border-radius: 2px; transition: transform 0.12s;" id="first-slot-knob"></span>
+        </span>
       </label>
     </div>
 
     <!-- Frequency limits toggle -->
-    <div class="switch-row">
+    <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); margin-top: 0.5rem;">
       <div>
-        <strong>Limit booking frequency</strong>
-        <div class="switch-desc">Limit how many times this event can be booked per period.</div>
+        <strong style="font-size: 0.925rem;">{{ t("etf-freq-limit") }}</strong>
+        <div style="color: var(--text-muted); font-size: 0.825rem;">{{ t("etf-freq-limit-help") }}</div>
       </div>
-      <label class="switch">
-        <input type="checkbox" id="freq-limit-toggle" autocomplete="off">
-        <span class="switch-track" id="freq-toggle-track"><span class="switch-knob" id="freq-toggle-knob"></span></span>
+      <label style="position: relative; display: inline-block; width: 44px; height: 24px; flex-shrink: 0;">
+        <input type="checkbox" id="freq-limit-toggle" autocomplete="off" style="opacity: 0; width: 0; height: 0;">
+        <span style="position: absolute; cursor: pointer; inset: 0; background: var(--border-hover); border-radius: var(--r-control); transition: background 0.12s;" id="freq-toggle-track">
+          <span style="position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px; background: var(--paper); border-radius: 2px; transition: transform 0.12s;" id="freq-toggle-knob"></span>
+        </span>
       </label>
     </div>
-    <div id="freq-limits-container" class="card-sunken" style="display: none; margin-top: 0.5rem;">
+    <div id="freq-limits-container" style="display: none; margin-top: 0.5rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius);">
       <div id="freq-limits-list" style="display: flex; flex-direction: column; gap: 0.5rem;"></div>
-      <button type="button" id="add-freq-limit" class="btn btn-sm btn-ghost" style="margin-top: 0.75rem;">
-        <svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg> Add limit
-      </button>
+      <button type="button" id="add-freq-limit" style="margin-top: 0.75rem; padding: 0.375rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--text-muted); cursor: pointer; font-size: 0.85rem; transition: all 0.15s ease;">+ {{ t("etf-add-limit") }}</button>
     </div>
     <input type="hidden" name="frequency_limits" id="frequency_limits" value="{{ form_frequency_limits | default(value='') }}">
   </div>
 </details>
 
 <!-- Collapsible: Booking options -->
-<details class="card collapsible-section" style="margin-top: 1rem;"{% if editing and (form_requires_confirmation or (form_max_additional_guests is defined and form_max_additional_guests and form_max_additional_guests != 0) or (form_default_calendar_view is defined and form_default_calendar_view and form_default_calendar_view != "month") or (selected_resource_ids is defined and selected_resource_ids)) %} open{% endif %}>
-  <summary class="collapsible-header">
+<details class="card collapsible-section"{% if editing and (form_requires_confirmation or (form_max_additional_guests is defined and form_max_additional_guests and form_max_additional_guests != 0) or (form_default_calendar_view is defined and form_default_calendar_view and form_default_calendar_view != "month") or (selected_resource_ids is defined and selected_resource_ids) or (write_destination is defined and write_destination and write_destination.selected)) %} open{% endif %}>
+  <summary class="collapsible-header card-head">
     <h2>{{ t("etf-section-options") }}</h2>
     <span class="collapsible-hint" id="options-hint"></span>
-    <svg class="ic collapsible-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    <span class="collapsible-chevron"></span>
   </summary>
   <div class="collapsible-body">
-    <label class="check-option">
-      <input type="checkbox" name="requires_confirmation" {% if form_requires_confirmation %}checked{% endif %}>
+    <label style="display: flex; align-items: center; gap: 0.625rem; cursor: pointer; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); transition: all 0.15s ease;">
+      <input type="checkbox" name="requires_confirmation" {% if form_requires_confirmation %}checked{% endif %} style="accent-color: var(--ink); width: 1.125rem; height: 1.125rem;">
       <div>
-        <strong>Requires confirmation</strong>
-        <div class="check-option-desc">Bookings will be pending until you approve them from the dashboard.</div>
+        <strong style="font-size: 0.925rem;">{{ t("etf-requires-confirmation") }}</strong>
+        <div style="color: var(--text-muted); font-size: 0.825rem;">{{ t("etf-requires-confirmation-help") }}</div>
       </div>
     </label>
 
-    <div id="pending-options" style="margin-top: 0.75rem;{% if not form_requires_confirmation %} display: none;{% endif %}">
-      <label class="check-option">
-        <input type="checkbox" name="pending_blocks_slot" {% if form_pending.blocks_slot %}checked{% endif %}>
+    <div id="pending-options" style="margin-top: 0.75rem; padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius);{% if not form_requires_confirmation %} display: none;{% endif %}">
+      <label style="display: flex; align-items: center; gap: 0.625rem; cursor: pointer;">
+        <input type="checkbox" name="pending_blocks_slot" {% if form_pending.blocks_slot %}checked{% endif %} style="accent-color: var(--ink); width: 1.125rem; height: 1.125rem;">
         <div>
-          <strong>{{ t("etf-pending-blocks-slot") }}</strong>
-          <div class="check-option-desc">{{ t("etf-pending-blocks-slot-help") }}</div>
+          <strong style="font-size: 0.925rem;">{{ t("etf-pending-blocks-slot") }}</strong>
+          <div style="color: var(--text-muted); font-size: 0.825rem;">{{ t("etf-pending-blocks-slot-help") }}</div>
         </div>
       </label>
       <div class="form-group" style="margin-top: 0.75rem; margin-bottom: 0;">
         <label for="pending_expiry_hours">{{ t("etf-pending-expiry") }}</label>
-        <select id="pending_expiry_hours" name="pending_expiry_hours">
+        <select id="pending_expiry_hours" name="pending_expiry_hours" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
           {% for o in form_pending.options %}
           <option value="{{ o.value }}" {% if o.value == form_pending.selected %}selected{% endif %}>{% if o.hours is none %}{{ t("etf-pending-expiry-never") }}{% else %}{{ t("etf-pending-expiry-hours", hours=o.hours) }}{% endif %}</option>
           {% endfor %}
         </select>
-        <span class="field-hint">{{ t("etf-pending-expiry-help") }}</span>
+        <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block; margin-top: 0.375rem;">{{ t("etf-pending-expiry-help") }}</span>
       </div>
     </div>
 
     {% if can_enable_sms is defined and can_enable_sms %}
     <div class="form-group" style="margin-top: 0.75rem;">
       <label for="sms_phone_mode">{{ t("etf-sms") }}</label>
-      <select id="sms_phone_mode" name="sms_phone_mode">
+      <select id="sms_phone_mode" name="sms_phone_mode" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
         <option value="off" {% if form_sms_phone_mode == "off" %}selected{% endif %}>{{ t("etf-sms-off") }}</option>
         <option value="optional" {% if form_sms_phone_mode == "optional" %}selected{% endif %}>{{ t("etf-sms-optional") }}</option>
         <option value="required" {% if form_sms_phone_mode == "required" %}selected{% endif %}>{{ t("etf-sms-required") }}</option>
       </select>
-      <span class="field-hint">
-        {{ t("etf-sms-help", link='<a href="/dashboard/admin">' ~ (t("etf-admin-panel-link") | escape) ~ '</a>') | safe }}
+      <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block; margin-top: 0.375rem;">
+        {{ t("etf-sms-help", link='<a href="/dashboard/admin" style="color: var(--ink);">' ~ (t("etf-admin-panel-link") | escape) ~ '</a>') | safe }}
       </span>
     </div>
     {% endif %}
 
     <div class="form-group" style="margin-top: 0.75rem;">
-      <label for="max_additional_guests">Additional guests</label>
-      <select id="max_additional_guests" name="max_additional_guests">
-        <option value="0" {% if form_max_additional_guests == 0 %}selected{% endif %}>Guests cannot add others</option>
-        <option value="1" {% if form_max_additional_guests == 1 %}selected{% endif %}>Up to 1 additional guest</option>
-        <option value="3" {% if form_max_additional_guests == 3 %}selected{% endif %}>Up to 3 additional guests</option>
-        <option value="5" {% if form_max_additional_guests == 5 %}selected{% endif %}>Up to 5 additional guests</option>
-        <option value="10" {% if form_max_additional_guests == 10 %}selected{% endif %}>Up to 10 additional guests</option>
+      <label for="max_additional_guests">{{ t("etf-additional-guests") }}</label>
+      <select id="max_additional_guests" name="max_additional_guests" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+        <option value="0" {% if form_max_additional_guests == 0 %}selected{% endif %}>{{ t("etf-guests-none") }}</option>
+        <option value="1" {% if form_max_additional_guests == 1 %}selected{% endif %}>{{ t("etf-guests-up-to", count=1) }}</option>
+        <option value="3" {% if form_max_additional_guests == 3 %}selected{% endif %}>{{ t("etf-guests-up-to", count=3) }}</option>
+        <option value="5" {% if form_max_additional_guests == 5 %}selected{% endif %}>{{ t("etf-guests-up-to", count=5) }}</option>
+        <option value="10" {% if form_max_additional_guests == 10 %}selected{% endif %}>{{ t("etf-guests-up-to", count=10) }}</option>
       </select>
-      <span class="field-hint">Allow the person booking to invite additional attendees who will receive the calendar invite.</span>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-additional-guests-help") }}</span>
     </div>
 
     <div class="form-group" style="margin-top: 0.75rem;">
-      <label for="default_calendar_view">Default calendar view</label>
-      <select id="default_calendar_view" name="default_calendar_view">
-        <option value="month" {% if form_default_calendar_view is not defined or form_default_calendar_view == "month" %}selected{% endif %}>Month — calendar grid with slot list</option>
-        <option value="week" {% if form_default_calendar_view == "week" %}selected{% endif %}>Week — 7-day columns with time slots</option>
-        <option value="column" {% if form_default_calendar_view == "column" %}selected{% endif %}>Column — days listed with inline slots</option>
+      <label for="default_calendar_view">{{ t("etf-default-view") }}</label>
+      <select id="default_calendar_view" name="default_calendar_view" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+        <option value="month" {% if form_default_calendar_view is not defined or form_default_calendar_view == "month" %}selected{% endif %}>{{ t("etf-view-month") }}</option>
+        <option value="week" {% if form_default_calendar_view == "week" %}selected{% endif %}>{{ t("etf-view-week") }}</option>
+        <option value="column" {% if form_default_calendar_view == "column" %}selected{% endif %}>{{ t("etf-view-column") }}</option>
       </select>
-      <span class="field-hint">The view guests see by default. They can switch views anytime.</span>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-default-view-help") }}</span>
     </div>
 
     {% if calendars is defined and calendars %}
-    <div class="subsection">
-      <div class="field-label">Conflict calendars</div>
-      <span id="conflict-calendars-hint" class="field-hint" style="margin: 0 0 0.75rem;">Select which calendars to check for conflicts. If none selected, all calendars are used.</span>
-      <div class="check-list">
+    <div style="margin-top: 1.5rem;">
+      <label style="font-weight: 600; font-size: 0.925rem; display: block; margin-bottom: 0.5rem;">{{ t("etf-conflict-calendars") }}</label>
+      <span class="hint" id="conflict-calendars-hint" style="font-size: 0.825rem; color: var(--text-muted); display: block; margin-bottom: 0.75rem;">{{ t("etf-conflict-calendars-help") }}</span>
+      <div style="display: flex; flex-direction: column; gap: 0.5rem;">
         {% set selected_padded = "," ~ selected_calendar_ids ~ "," %}
         {% for cal in calendars %}
-          <label class="check-option">
-            <input type="checkbox" class="cal-check" value="{{ cal.id }}" {% if ("," ~ cal.id ~ ",") in selected_padded %}checked{% endif %}>
+          <label style="display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.4rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; cursor: pointer; transition: all 0.15s ease;">
+            <input type="checkbox" class="cal-check" value="{{ cal.id }}" {% if ("," ~ cal.id ~ ",") in selected_padded %}checked{% endif %} style="accent-color: var(--ink);">
             {{ cal.name }}
           </label>
         {% endfor %}
@@ -830,119 +596,516 @@
     </div>
     {% endif %}
 
+    {% if write_destination is defined and write_destination %}
+    <div class="form-group" style="margin-top: 1.5rem;">
+      <label for="write_calendar_id">{{ t("etf-write-destination") }}</label>
+      <select id="write_calendar_id" name="write_calendar_id" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+        <option value="">{{ t("etf-write-destination-default") }}</option>
+        {% if write_destination.unavailable %}<option value="{{ write_destination.unavailable.id }}" selected>{{ write_destination.unavailable.name }}</option>{% endif %}
+        {% for cal in write_destination.choices %}
+        <option value="{{ cal.id }}" {% if cal.id == write_destination.selected %}selected{% endif %}>{{ cal.name }}</option>
+        {% endfor %}
+      </select>
+      <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block; margin-top: 0.375rem;">{{ t("etf-write-destination-help") }}</span>
+      {% if write_destination.refused %}<span class="hint" style="font-size: 0.825rem; color: var(--error-text); display: block; margin-top: 0.375rem; overflow-wrap: anywhere;">{{ t("write-destination-refused", error=write_destination.refused) }}</span>{% endif %}
+    </div>
+    {% elif is_group is defined and is_group %}
+    <div class="form-group" style="margin-top: 1.5rem;">
+      <label style="font-weight: 600; font-size: 0.925rem; display: block; margin-bottom: 0.5rem;">{{ t("etf-write-destination") }}</label>
+      <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block;">{{ t("etf-write-destination-team", link='<a href="/dashboard/sources#destinations" style="color: var(--ink);">' ~ (t("sources-heading") | escape) ~ '</a>') | safe }}</span>
+    </div>
+    {% endif %}
+
     {% if resources_all is defined and resources_all %}
-    <div class="subsection">
-      <div class="field-label">{{ t("event-type-form-resources-label") }}</div>
-      <span class="field-hint" style="margin: 0 0 0.75rem;">{{ t("event-type-form-resources-hint") }}</span>
-      <div class="check-list">
+    <div style="margin-top: 1.5rem;">
+      <label style="font-weight: 600; font-size: 0.925rem; display: block; margin-bottom: 0.5rem;">{{ t("event-type-form-resources-label") }}</label>
+      <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block; margin-bottom: 0.75rem;">{{ t("event-type-form-resources-hint") }}</span>
+      <div style="display: flex; flex-direction: column; gap: 0.5rem;">
         {% set selected_res_padded = "," ~ selected_resource_ids ~ "," %}
         {% for r in resources_all %}
-          <label class="check-option">
-            <input type="checkbox" class="res-check" value="{{ r.id }}" {% if ("," ~ r.id ~ ",") in selected_res_padded %}checked{% endif %}>
+          <label style="display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.4rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; cursor: pointer; transition: all 0.15s ease;">
+            <input type="checkbox" class="res-check" value="{{ r.id }}" {% if ("," ~ r.id ~ ",") in selected_res_padded %}checked{% endif %} style="accent-color: var(--ink);">
             {{ r.name }}
           </label>
         {% endfor %}
       </div>
       <input type="hidden" name="resource_ids" id="resource_ids" value="{{ selected_resource_ids }}">
-      <div class="check-list" style="margin-top: 0.625rem;">
-        <label class="check-option">
-          <input type="radio" name="resource_scheduling_mode" value="all" {% if resource_scheduling_mode is not defined or not resource_scheduling_mode or resource_scheduling_mode == "all" %}checked{% endif %}>
+      <div style="display: flex; flex-direction: column; gap: 0.375rem; margin-top: 0.75rem;">
+        <label style="display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.85rem; cursor: pointer;">
+          <input type="radio" name="resource_scheduling_mode" value="all" {% if resource_scheduling_mode is not defined or not resource_scheduling_mode or resource_scheduling_mode == "all" %}checked{% endif %} style="accent-color: var(--ink);">
           {{ t("event-type-form-resources-mode-all") }}
         </label>
-        <label class="check-option">
-          <input type="radio" name="resource_scheduling_mode" value="round_robin" {% if resource_scheduling_mode is defined and resource_scheduling_mode == "round_robin" %}checked{% endif %}>
+        <label style="display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.85rem; cursor: pointer;">
+          <input type="radio" name="resource_scheduling_mode" value="round_robin" {% if resource_scheduling_mode is defined and resource_scheduling_mode == "round_robin" %}checked{% endif %} style="accent-color: var(--ink);">
           {{ t("event-type-form-resources-mode-round-robin") }}
         </label>
       </div>
     </div>
     {% elif can_manage_resources is defined and can_manage_resources %}
-    <div class="subsection">
-      <div class="field-label">{{ t("event-type-form-resources-label") }}</div>
-      <span class="field-hint">No shared resources configured yet. Add one (demo lab, meeting room) in the <a href="/dashboard/admin">admin panel</a> to require it here.</span>
+    <div style="margin-top: 1.5rem;">
+      <label style="font-weight: 600; font-size: 0.925rem; display: block; margin-bottom: 0.5rem;">{{ t("event-type-form-resources-label") }}</label>
+      <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block;">{{ t("etf-no-resources", link='<a href="/dashboard/admin" style="color: var(--ink);">' ~ (t("etf-admin-panel-link") | escape) ~ '</a>') | safe }}</span>
     </div>
     {% endif %}
   </div>
 </details>
 
+<!-- Collapsible: Booking form, the booking questions (#210) -->
+<details class="card collapsible-section" id="booking-form-section"{% if editing and ((form_questions is defined and form_questions and form_questions != "[]") or (form_notes_mode is defined and form_notes_mode and form_notes_mode != "optional")) %} open{% endif %}>
+  <summary class="collapsible-header card-head">
+    <h2>{{ t("etf-section-booking-form") }}</h2>
+    <span class="collapsible-hint" id="questions-hint"></span>
+    <span class="collapsible-chevron"></span>
+  </summary>
+  <div class="collapsible-body">
+    <style>
+      .q-list { list-style: none; margin: 0.75rem 0 0; padding: 0; }
+      .q-row { border-top: 1px solid var(--rule, var(--border)); padding: 0.5rem 0; }
+      .q-row:last-child { border-bottom: 1px solid var(--rule, var(--border)); }
+      .q-line { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
+      .q-pos { font-variant-numeric: tabular-nums; color: var(--text-muted); min-width: 1.25rem; text-align: right; font-size: 13px; }
+      .q-text { flex: 1 1 14rem; min-width: 0; display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: baseline; }
+      .q-label { color: var(--ink, var(--text)); font-weight: 500; overflow-wrap: anywhere; }
+      .q-word { color: var(--text-muted); font-size: 12.5px; white-space: nowrap; }
+      .q-acts { display: flex; gap: 0.25rem; flex-wrap: wrap; }
+      .q-edit { border: 1px solid var(--rule, var(--border)); border-radius: 6px; padding: 0.75rem 1rem; margin: 0.5rem 0 0.25rem 2rem; min-width: 0; }
+      .q-edit .form-group { margin-bottom: 0.75rem; }
+      .q-edit select, .q-edit input[type="text"], .q-edit input[type="url"], .q-edit textarea { width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.9rem; font-family: inherit; background: var(--surface); color: var(--text); box-sizing: border-box; }
+      .q-check { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.9rem; margin: 0.5rem 0; cursor: pointer; }
+      .q-check input { accent-color: var(--ink); margin-top: 0.2rem; }
+      .q-opt { display: flex; gap: 0.375rem; align-items: center; margin-bottom: 0.375rem; }
+      .q-opt input { flex: 1; }
+      .q-sub { display: block; font-size: 0.8rem; color: var(--text-muted); margin-top: 0.25rem; }
+      .q-foot { display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap; margin-top: 0.75rem; }
+      @media (max-width: 480px) { .q-edit { margin-left: 0; } }
+    </style>
+    <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block;">{{ t("etf-booking-form-help") }}</span>
+    <ol class="q-list" id="q-list" aria-label="{{ t('etf-section-booking-form') }}"></ol>
+    <p id="q-empty" style="color: var(--text-muted); font-size: 0.875rem; margin: 0.75rem 0 0;">{{ t("etf-q-empty") }}</p>
+    <div class="q-foot">
+      <button type="button" class="ui-btn ui-btn--sm" id="q-add">{{ t("etf-q-add") }}</button>
+      <span id="q-limit" class="q-word" hidden></span>
+      {% if questions_preview_url is defined and questions_preview_url %}<a href="{{ questions_preview_url }}" target="_blank" rel="noopener noreferrer" class="sec-link">{{ t("etf-q-preview") }}</a>{% endif %}
+    </div>
+    <div class="form-group" style="margin-top: 1rem; margin-bottom: 0;">
+      <label for="notes_mode">{{ t("etf-notes-mode") }}</label>
+      <select id="notes_mode" name="notes_mode" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+        {% set nm = form_notes_mode | default("optional") %}
+        <option value="optional" {% if nm == "optional" %}selected{% endif %}>{{ t("etf-notes-mode-optional") }}</option>
+        <option value="required" {% if nm == "required" %}selected{% endif %}>{{ t("etf-notes-mode-required") }}</option>
+        <option value="off" {% if nm == "off" %}selected{% endif %}>{{ t("etf-notes-mode-off") }}</option>
+      </select>
+    </div>
+    <input type="hidden" name="questions" id="questions" value="{{ form_questions | default('[]') }}">
+  </div>
+</details>
+<script>
+// The booking questions editor (#210). The questions live in one hidden
+// field as JSON, like the weekly schedule; the server validates all of it.
+(function() {
+  var hidden = document.getElementById('questions');
+  var list = document.getElementById('q-list');
+  if (!hidden || !list) return;
+  var Q = {
+    kinds: {
+      short_text: {{ t('etf-q-kind-short-text') | tojson }},
+      long_text: {{ t('etf-q-kind-long-text') | tojson }},
+      single_choice: {{ t('etf-q-kind-single-choice') | tojson }},
+      multiple_choice: {{ t('etf-q-kind-multiple-choice') | tojson }},
+      checkbox: {{ t('etf-q-kind-checkbox') | tojson }}
+    },
+    kind: {{ t('etf-q-kind') | tojson }},
+    label: {{ t('etf-q-label') | tojson }},
+    help: {{ t('etf-q-help') | tojson }},
+    required: {{ t('etf-q-required') | tojson }},
+    options: {{ t('etf-q-options') | tojson }},
+    option: {{ t('etf-q-option') | tojson }},
+    addOption: {{ t('etf-q-add-option') | tojson }},
+    removeOption: {{ t('etf-q-remove-option') | tojson }},
+    consent: {{ t('etf-q-consent') | tojson }},
+    consentWord: {{ t('etf-q-consent-word') | tojson }},
+    link: {{ t('etf-q-link') | tojson }},
+    linkHelp: {{ t('etf-q-link-help') | tojson }},
+    inCalendar: {{ t('etf-q-in-calendar') | tojson }},
+    inCalendarHelp: {{ t('etf-q-in-calendar-help') | tojson }},
+    notInCalendar: {{ t('etf-q-not-in-calendar') | tojson }},
+    edit: {{ t('etf-q-edit') | tojson }},
+    done: {{ t('etf-q-done') | tojson }},
+    up: {{ t('etf-q-move-up') | tojson }},
+    down: {{ t('etf-q-move-down') | tojson }},
+    remove: {{ t('etf-q-remove') | tojson }},
+    untitled: {{ t('etf-q-untitled') | tojson }},
+    kindLocked: {{ t('etf-q-kind-locked') | tojson }},
+    limit: {{ t('etf-q-limit') | tojson }},
+    key: {{ t('etf-q-key') | tojson }},
+    hintOne: {{ t('etf-hint-questions-one') | tojson }},
+    hintOther: {{ t('etf-hint-questions-other') | tojson }},
+    hintNone: {{ t('etf-hint-no-questions') | tojson }}
+  };
+  var MAX = 20, MAX_OPTIONS = 30;
+  var questions = [];
+  try { questions = JSON.parse(hidden.value || '[]'); } catch (e) { questions = []; }
+  if (!Array.isArray(questions)) questions = [];
+  var open = -1;
+
+  function sub1(tpl, a) { return String(tpl).replace('%1', a); }
+  function hasOptions(kind) { return kind === 'single_choice' || kind === 'multiple_choice'; }
+  function el(tag, attrs, text) {
+    var n = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function(k) {
+      if (k === 'class') n.className = attrs[k]; else n.setAttribute(k, attrs[k]);
+    });
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function button(label, onClick, extra) {
+    var b = el('button', { type: 'button', 'class': 'ui-btn ui-btn--sm ui-btn--ghost' + (extra || '') }, label);
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function sync() {
+    hidden.value = JSON.stringify(questions.map(function(q) {
+      return {
+        id: q.id || '', kind: q.kind, label: q.label || '', help: q.help || '',
+        required: !!q.required,
+        options: hasOptions(q.kind) ? (q.options || []).map(function(o) { return { id: o.id || '', label: o.label || '' }; }) : [],
+        consent: q.kind === 'checkbox' && !!q.consent,
+        link: q.kind === 'checkbox' ? (q.link || '') : '',
+        in_calendar: q.in_calendar !== false
+      };
+    }));
+    var hint = document.getElementById('questions-hint');
+    if (hint) {
+      var n = questions.length;
+      hint.textContent = n === 0 ? Q.hintNone : n === 1 ? Q.hintOne : sub1(Q.hintOther, n);
+    }
+    hidden.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function editor(q, i) {
+    var box = el('fieldset', { 'class': 'q-edit' });
+    box.appendChild(el('legend', { 'class': 'sr-only' }, q.label || Q.untitled));
+    var id = 'q-ed-' + i;
+
+    var g = el('div', { 'class': 'form-group' });
+    g.appendChild(el('label', { 'for': id + '-kind' }, Q.kind));
+    var kind = el('select', { id: id + '-kind' });
+    Object.keys(Q.kinds).forEach(function(k) {
+      var o = el('option', { value: k }, Q.kinds[k]);
+      if (k === q.kind) o.selected = true;
+      kind.appendChild(o);
+    });
+    if (q.id) {
+      kind.disabled = true;
+      kind.setAttribute('aria-describedby', id + '-kind-note');
+      g.appendChild(kind);
+      g.appendChild(el('span', { 'class': 'q-sub', id: id + '-kind-note' }, Q.kindLocked{% if integrations_exposed %} + (q.key ? ' ' + sub1(Q.key, q.key) : ''){% endif %}));
+    } else {
+      g.appendChild(kind);
+    }
+    kind.addEventListener('change', function() {
+      q.kind = kind.value;
+      if (hasOptions(q.kind) && !(q.options && q.options.length)) q.options = [{ label: '' }, { label: '' }];
+      render(); sync();
+      var f = document.getElementById(id + '-label');
+      if (f) f.focus();
+    });
+    box.appendChild(g);
+
+    g = el('div', { 'class': 'form-group' });
+    g.appendChild(el('label', { 'for': id + '-label' }, Q.label));
+    var label = el(q.kind === 'checkbox' ? 'textarea' : 'input', { id: id + '-label', maxlength: q.kind === 'checkbox' ? '1000' : '200', rows: '2' });
+    if (q.kind !== 'checkbox') label.type = 'text';
+    label.value = q.label || '';
+    label.addEventListener('input', function() {
+      q.label = label.value;
+      var row = list.children[i];
+      var shown = row && row.querySelector('.q-label');
+      if (shown) shown.textContent = q.label || Q.untitled;
+      sync();
+    });
+    g.appendChild(label);
+    box.appendChild(g);
+
+    g = el('div', { 'class': 'form-group' });
+    g.appendChild(el('label', { 'for': id + '-help' }, Q.help));
+    var help = el('input', { type: 'text', id: id + '-help', maxlength: '500' });
+    help.value = q.help || '';
+    help.addEventListener('input', function() { q.help = help.value; sync(); });
+    g.appendChild(help);
+    box.appendChild(g);
+
+    if (hasOptions(q.kind)) {
+      var og = el('div', { 'class': 'form-group', role: 'group', 'aria-label': Q.options });
+      og.appendChild(el('span', { 'class': 'q-sub', style: 'color: var(--text); font-weight: 500; font-size: 0.875rem; margin: 0 0 0.375rem;' }, Q.options));
+      (q.options || []).forEach(function(o, j) {
+        var row = el('div', { 'class': 'q-opt' });
+        var input = el('input', { type: 'text', maxlength: '200', 'aria-label': sub1(Q.option, j + 1) });
+        input.value = o.label || '';
+        input.addEventListener('input', function() { o.label = input.value; sync(); });
+        row.appendChild(input);
+        row.appendChild(button(Q.removeOption, function() {
+          q.options.splice(j, 1); render(); sync();
+          var next = document.querySelector('#q-list .q-opt input');
+          if (next) next.focus();
+        }));
+        og.appendChild(row);
+      });
+      if ((q.options || []).length < MAX_OPTIONS) {
+        og.appendChild(button(Q.addOption, function() {
+          q.options = q.options || [];
+          q.options.push({ label: '' });
+          render(); sync();
+          var inputs = list.querySelectorAll('.q-opt input');
+          if (inputs.length) inputs[inputs.length - 1].focus();
+        }, ''));
+      }
+      box.appendChild(og);
+    }
+
+    // A toggle re-renders the row (its words change), then gives the focus
+    // back to the same box so a keyboard user stays where they were.
+    function check(name, text, value, onChange, note) {
+      var c = el('label', { 'class': 'q-check' });
+      var cb = el('input', { type: 'checkbox', id: id + '-' + name });
+      cb.checked = !!value;
+      cb.addEventListener('change', function() {
+        onChange(cb.checked);
+        render(); sync();
+        var again = document.getElementById(id + '-' + name);
+        if (again) again.focus();
+      });
+      c.appendChild(cb);
+      var span = el('span', null, text);
+      if (note) span.appendChild(el('span', { 'class': 'q-sub' }, note));
+      c.appendChild(span);
+      return c;
+    }
+    box.appendChild(check('required', Q.required, q.required, function(v) { q.required = v; }));
+    if (q.kind === 'checkbox') {
+      box.appendChild(check('consent', Q.consent, q.consent, function(v) { q.consent = v; }));
+      g = el('div', { 'class': 'form-group' });
+      g.appendChild(el('label', { 'for': id + '-link' }, Q.link));
+      var link = el('input', { type: 'url', id: id + '-link', maxlength: '2000', placeholder: 'https://', 'aria-describedby': id + '-link-help' });
+      link.value = q.link || '';
+      link.addEventListener('input', function() { q.link = link.value; sync(); });
+      g.appendChild(link);
+      g.appendChild(el('span', { 'class': 'q-sub', id: id + '-link-help' }, Q.linkHelp));
+      box.appendChild(g);
+    }
+    box.appendChild(check('calendar', Q.inCalendar, q.in_calendar !== false, function(v) { q.in_calendar = v; }, Q.inCalendarHelp));
+    var done = button(Q.done, function() { open = -1; render(); focusRow(i, '.q-edit-btn'); });
+    done.className = 'ui-btn ui-btn--sm';
+    box.appendChild(done);
+    return box;
+  }
+
+  function focusRow(i, selector) {
+    var row = list.children[i];
+    var b = row && row.querySelector(selector);
+    if (b) b.focus();
+  }
+
+  function render() {
+    list.innerHTML = '';
+    questions.forEach(function(q, i) {
+      var li = el('li', { 'class': 'q-row' });
+      var line = el('div', { 'class': 'q-line' });
+      line.appendChild(el('span', { 'class': 'q-pos' }, String(i + 1)));
+      var text = el('span', { 'class': 'q-text' });
+      text.appendChild(el('span', { 'class': 'q-label' }, q.label || Q.untitled));
+      text.appendChild(el('span', { 'class': 'q-word' }, Q.kinds[q.kind] || q.kind));
+      if (q.required) text.appendChild(el('span', { 'class': 'q-word' }, Q.required));
+      if (q.kind === 'checkbox' && q.consent) text.appendChild(el('span', { 'class': 'q-word' }, Q.consentWord));
+      if (q.in_calendar === false) text.appendChild(el('span', { 'class': 'q-word' }, Q.notInCalendar));
+      line.appendChild(text);
+      var acts = el('span', { 'class': 'q-acts' });
+      var editBtn = button(open === i ? Q.done : Q.edit, function() {
+        open = open === i ? -1 : i; render();
+        if (open === i) { var f = document.getElementById('q-ed-' + i + '-label'); if (f) f.focus(); }
+        else focusRow(i, '.q-edit-btn');
+      }, ' q-edit-btn');
+      editBtn.setAttribute('aria-expanded', open === i ? 'true' : 'false');
+      acts.appendChild(editBtn);
+      var up = button(Q.up, function() {
+        var m = questions.splice(i, 1)[0]; questions.splice(i - 1, 0, m);
+        if (open === i) open = i - 1; else if (open === i - 1) open = i;
+        render(); sync(); focusRow(i - 1, i - 1 === 0 ? '.q-down' : '.q-up');
+      }, ' q-up');
+      up.disabled = i === 0;
+      acts.appendChild(up);
+      var down = button(Q.down, function() {
+        var m = questions.splice(i, 1)[0]; questions.splice(i + 1, 0, m);
+        if (open === i) open = i + 1; else if (open === i + 1) open = i;
+        render(); sync(); focusRow(i + 1, i + 1 === questions.length - 1 ? '.q-up' : '.q-down');
+      }, ' q-down');
+      down.disabled = i === questions.length - 1;
+      acts.appendChild(down);
+      acts.appendChild(button(Q.remove, function() {
+        questions.splice(i, 1);
+        if (open === i) open = -1; else if (open > i) open -= 1;
+        render(); sync();
+        var add = document.getElementById('q-add');
+        if (questions.length) focusRow(Math.min(i, questions.length - 1), '.q-edit-btn'); else if (add) add.focus();
+      }, ' ui-btn--danger'));
+      line.appendChild(acts);
+      li.appendChild(line);
+      if (open === i) li.appendChild(editor(q, i));
+      list.appendChild(li);
+    });
+    document.getElementById('q-empty').hidden = questions.length > 0;
+    var add = document.getElementById('q-add');
+    var limit = document.getElementById('q-limit');
+    add.disabled = questions.length >= MAX;
+    limit.hidden = questions.length < MAX;
+    limit.textContent = sub1(Q.limit, MAX);
+  }
+
+  document.getElementById('q-add').addEventListener('click', function() {
+    if (questions.length >= MAX) return;
+    questions.push({ id: '', kind: 'short_text', label: '', help: '', required: false, options: [], consent: false, link: '', in_calendar: true });
+    open = questions.length - 1;
+    render(); sync();
+    var f = document.getElementById('q-ed-' + open + '-kind');
+    if (f) f.focus();
+  });
+
+  render();
+  sync();
+})();
+</script>
+
 <!-- Collapsible: Access & notifications -->
-<details class="card collapsible-section" style="margin-top: 1rem;"{% if editing and ((form_visibility is defined and form_visibility and form_visibility != "public") or (form_reminder_minutes is defined and form_reminder_minutes and form_reminder_minutes != 0)) %} open{% endif %}>
-  <summary class="collapsible-header">
+<details class="card collapsible-section"{% if editing and ((form_visibility is defined and form_visibility and form_visibility != "public") or (form_reminder_minutes is defined and form_reminder_minutes and form_reminder_minutes != 0) or (form_guest_email_footer is defined and form_guest_email_footer)) %} open{% endif %}>
+  <summary class="collapsible-header card-head">
     <h2>{{ t("etf-section-access") }}</h2>
     <span class="collapsible-hint" id="access-hint"></span>
-    <svg class="ic collapsible-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    <span class="collapsible-chevron"></span>
   </summary>
   <div class="collapsible-body">
     <div class="form-group">
-      <label for="visibility">Visibility</label>
-      <select id="visibility" name="visibility">
-        <option value="public" {% if form_visibility is not defined or form_visibility == "public" %}selected{% endif %}>Public — visible on your profile</option>
-        <option value="internal" {% if form_visibility == "internal" %}selected{% endif %}>Internal — any colleague can generate invite links</option>
-        <option value="private" {% if form_visibility == "private" %}selected{% endif %}>Private — invite link only</option>
+      <label for="visibility">{{ t("team-form-visibility") }}</label>
+      <select id="visibility" name="visibility" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+        <option value="public" {% if form_visibility is not defined or form_visibility == "public" %}selected{% endif %}>{{ t("etf-visibility-public") }}</option>
+        <option value="internal" {% if form_visibility == "internal" %}selected{% endif %}>{{ t("etf-visibility-internal") }}</option>
+        <option value="private" {% if form_visibility == "private" %}selected{% endif %}>{{ t("etf-visibility-private") }}</option>
       </select>
-      <span class="field-hint">Controls who can see and book this event type.</span>
+      <span class="hint" style="display: block; margin-top: 0.25rem;">{{ t("etf-visibility-help") }}</span>
     </div>
     <div class="form-group" style="margin-top: 0.75rem;">
-      <label for="reminder_minutes">Booking reminder</label>
-      <select id="reminder_minutes" name="reminder_minutes">
-        <option value="0" {% if form_reminder_minutes == 0 %}selected{% endif %}>No reminder</option>
-        <option value="60" {% if form_reminder_minutes == 60 %}selected{% endif %}>1 hour before</option>
-        <option value="240" {% if form_reminder_minutes == 240 %}selected{% endif %}>4 hours before</option>
-        <option value="1440" {% if form_reminder_minutes == 1440 %}selected{% endif %}>1 day before</option>
-        <option value="2880" {% if form_reminder_minutes == 2880 %}selected{% endif %}>2 days before</option>
+      <label for="reminder_minutes">{{ t("etf-reminder") }}</label>
+      <select id="reminder_minutes" name="reminder_minutes" style="padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.925rem; font-family: inherit; background: var(--surface); color: var(--text); width: 100%;">
+        <option value="0" {% if form_reminder_minutes == 0 %}selected{% endif %}>{{ t("etf-reminder-none") }}</option>
+        <option value="60" {% if form_reminder_minutes == 60 %}selected{% endif %}>{{ t("etf-reminder-hours", count=1) }}</option>
+        <option value="240" {% if form_reminder_minutes == 240 %}selected{% endif %}>{{ t("etf-reminder-hours", count=4) }}</option>
+        <option value="1440" {% if form_reminder_minutes == 1440 %}selected{% endif %}>{{ t("etf-reminder-days", count=1) }}</option>
+        <option value="2880" {% if form_reminder_minutes == 2880 %}selected{% endif %}>{{ t("etf-reminder-days", count=2) }}</option>
       </select>
-      <span class="field-hint">Send a reminder email to both you and your guest before the meeting.</span>
+      <span class="hint" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-reminder-help") }}</span>
     </div>
+    {% if can_edit_guest_footer is defined and can_edit_guest_footer %}
+    <div class="form-group" style="margin-top: 0.75rem;">
+      <label for="guest_email_footer">{{ t("etf-guest-footer") }} <span class="hint">{{ t("team-form-optional") }}</span></label>
+      <div style="border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;">
+        <div class="md-toolbar" data-target="guest_email_footer" style="display: flex; gap: 0.25rem; padding: 0.375rem 0.5rem; background: var(--surface-hover); border-bottom: 1px solid var(--border);">
+          <button type="button" data-action="bold" title="{{ t('editor-bold-short') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-weight: 700; font-size: 0.85rem; color: var(--text); font-family: inherit; line-height: 1;">B</button>
+          <button type="button" data-action="italic" title="{{ t('editor-italic-short') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-style: italic; font-size: 0.85rem; color: var(--text); font-family: inherit; line-height: 1;">I</button>
+          <button type="button" data-action="link" title="{{ t('editor-link-short') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-size: 0.85rem; color: var(--text); font-family: inherit; line-height: 1;">&#128279;</button>
+          <div style="flex: 1;"></div>
+          <button type="button" class="md-preview-toggle" title="{{ t('editor-toggle-preview') }}" style="padding: 0.25rem 0.5rem; background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; font-size: 0.75rem; color: var(--text-muted); font-family: inherit; line-height: 1;">{{ t("editor-preview") }}</button>
+        </div>
+        <textarea id="guest_email_footer" name="guest_email_footer" rows="3" data-max-chars="500" data-md-links="email" placeholder="{{ t('etf-guest-footer-placeholder') }}" style="border: none; border-radius: 0; width: 100%; resize: vertical; padding: 0.5rem 0.75rem; font-family: inherit; font-size: 0.9rem; background: var(--surface); color: var(--text); box-sizing: border-box;">{{ form_guest_email_footer }}</textarea>
+        <div id="guest_email_footer-preview" style="display: none; padding: 0.5rem 0.75rem; min-height: 4rem; font-size: 0.9rem; color: var(--text); background: var(--surface);"></div>
+      </div>
+      <div style="display: flex; justify-content: space-between; gap: 0.75rem; margin-top: 0.25rem;">
+        <span class="hint" style="font-size: 0.8rem; color: var(--text-muted);">{{ t("etf-guest-footer-help") }}</span>
+        <span id="guest_email_footer-count" style="font-size: 0.8rem; color: var(--text-muted); white-space: nowrap;">0 / 500</span>
+      </div>
+    </div>
+    <script>
+    (function() {
+      var ta = document.getElementById('guest_email_footer');
+      var out = document.getElementById('guest_email_footer-count');
+      if (!ta || !out) return;
+      // Count characters the way the server does (code points), not UTF-16
+      // units: an emoji is one character, so `maxlength` would stop early.
+      var max = parseInt(ta.getAttribute('data-max-chars'), 10);
+      var tooLong = {{ t('validate-guest-footer-too-long') | tojson }};
+      function update() {
+        var n = Array.from(ta.value.replace(/\r\n?/g, '\n').trim()).length;
+        out.textContent = n + ' / ' + max;
+        out.style.color = n > max ? 'var(--error-text)' : '';
+        ta.setCustomValidity(n > max ? tooLong : '');
+      }
+      ta.addEventListener('input', update);
+      // The toolbar edits the value without an input event.
+      document.querySelector('.md-toolbar[data-target="guest_email_footer"]').addEventListener('click', function() { setTimeout(update, 0); });
+      update();
+    })();
+    </script>
+    {% endif %}
   </div>
 </details>
 
 {% if editing and not is_group and owner_username and form_visibility == "public" %}
 <!-- Card: Dynamic Group Link -->
-<div class="card" style="margin-top: 1rem;">
-  <h2>{{ t("etf-dynamic-group") }}</h2>
+<div class="card">
+  <div class="card-head"><h2>{{ t("etf-dynamic-group") }}</h2></div>
   <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 0.75rem;">
     {{ t("etf-dynamic-group-help") }}
   </p>
   <div style="position: relative;">
     <input type="text" id="dg-search-input" autocomplete="off" placeholder="{{ t('etf-dynamic-group-search') }}" style="width: 100%; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; font-family: inherit; background: var(--surface); color: var(--text);">
-    <div id="dg-search-results" style="display: none; position: absolute; top: 100%; left: 0; right: 0; background: var(--surface); border: 1px solid var(--border); border-top: none; border-radius: 0 0 var(--radius) var(--radius); max-height: 250px; overflow-y: auto; z-index: 10; box-shadow: var(--shadow);"></div>
+    <div id="dg-search-results" style="display: none; position: absolute; top: 100%; left: 0; right: 0; background: var(--surface); border: 1px solid var(--border); border-top: none; border-radius: 0 0 var(--radius) var(--radius); max-height: 250px; overflow-y: auto; z-index: 10; box-shadow: var(--shadow-float);"></div>
   </div>
   <span style="font-size: 0.75rem; color: var(--text-muted); display: block; margin-top: 0.25rem;">{{ t("etf-dynamic-group-note") }}</span>
   <div id="dg-members" style="margin-top: 0.5rem; display: flex; flex-wrap: wrap; gap: 0.25rem;"></div>
   <div id="dg-url-box" style="display: none; margin-top: 0.75rem;">
     <label style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem;">{{ t("etf-dynamic-group-url") }}</label>
     <div style="display: flex; gap: 0.5rem; align-items: center;">
-      <input type="text" id="dg-url" readonly style="flex: 1; min-width: 0; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; font-family: monospace; background: var(--surface); color: var(--text);">
+      <input type="text" id="dg-url" readonly style="flex: 1; min-width: 0; padding: 0.5rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; font-family: inherit; background: var(--surface); color: var(--text);">
       <button type="button" id="dg-copy-btn" class="slot-btn" style="font-size: 0.8rem; padding: 0.375rem 0.75rem; flex-shrink: 0; cursor: pointer;">{{ t("settings-copy") }}</button>
     </div>
   </div>
 </div>
 {% endif %}
 
-{% if is_group is defined and is_group and watcher_teams is defined and watcher_teams %}
-<details class="card collapsible-section" style="margin-top: 1rem;"{% if selected_watcher_team_ids is defined and selected_watcher_team_ids %} open{% endif %}>
-  <summary class="collapsible-header">
+{% if ((watcher_teams is defined and watcher_teams) or (locked_watcher_teams is defined and locked_watcher_teams)) and ((is_group is defined and is_group) or (not editing and teams is defined and teams)) %}
+<details class="card collapsible-section" id="watcher-section"{% if selected_watcher_team_ids is defined and selected_watcher_team_ids %} open{% endif %}>
+  <summary class="collapsible-header card-head">
     <h2>{{ t("etf-watcher-teams") }}</h2>
     <span class="collapsible-hint" id="watcher-hint"></span>
-    <svg class="ic collapsible-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+    <span class="collapsible-chevron"></span>
   </summary>
   <div class="collapsible-body">
-    <span class="field-hint" style="margin: 0 0 0.75rem;">Selected teams will be notified when bookings are made. Members can claim bookings to join as an attendee.</span>
-    <div class="check-list">
+    <span class="hint" style="font-size: 0.825rem; color: var(--text-muted); display: block; margin-bottom: 0.75rem;">{{ t("etf-watcher-teams-help") }}</span>
+    <div style="display: flex; flex-direction: column; gap: 0.5rem;">
       {% set watcher_padded = "," ~ selected_watcher_team_ids ~ "," %}
       {% for wt in watcher_teams %}
-        <label class="check-option">
-          <input type="checkbox" class="watcher-team-check" value="{{ wt.id }}" {% if ("," ~ wt.id ~ ",") in watcher_padded %}checked{% endif %}>
+        <label style="display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.4rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; cursor: pointer; transition: all 0.15s ease;">
+          <input type="checkbox" class="watcher-team-check" value="{{ wt.id }}" {% if ("," ~ wt.id ~ ",") in watcher_padded %}checked{% endif %} style="accent-color: var(--ink);">
           {{ wt.name }}
         </label>
       {% endfor %}
+      {% if locked_watcher_teams is defined %}{% for wt in locked_watcher_teams %}
+        <label style="display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; padding: 0.4rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; color: var(--text-muted);">
+          <input type="checkbox" checked disabled style="accent-color: var(--ink);">
+          {{ wt.name }}
+          <span style="font-size: 0.8rem;">{{ t("etf-watcher-team-locked") }}</span>
+          <input type="hidden" class="watcher-team-locked" value="{{ wt.id }}">
+        </label>
+      {% endfor %}{% endif %}
     </div>
     <input type="hidden" name="watcher_team_ids" id="watcher_team_ids" value="{{ selected_watcher_team_ids }}">
   </div>
 </details>
 {% endif %}
 
-<!-- Save button -->
-<div style="margin-top: 1.25rem;">
+<!-- Save bar: stays in view while scrolling the long form -->
+<div class="form-savebar">
+  <span class="form-savebar-status" role="status">{{ t("dash-unsaved") }}</span>
+  <span class="form-savebar-hint"><kbd>Ctrl</kbd><kbd>S</kbd></span>
+  <a href="/dashboard/event-types" class="ui-btn ui-btn--ghost">{{ t("bookings-back") }}</a>
   <button type="submit" class="btn">
     {% if editing %}{{ t("etf-save") }}{% else %}{{ t("etf-create") }}{% endif %}
   </button>
@@ -1063,7 +1226,8 @@ function sub(tpl, a, b) {
 
   // --- Priority AJAX (no page reload) ---
   function sendPriority(userId, priority) {
-    var url = '/dashboard/{% if is_group is defined and is_group %}group-event-types/{{ form_team_id }}{% else %}event-types{% endif %}/{{ form_slug }}/priority/' + userId;
+    {% set priority_base = "/dashboard/" ~ (("group-event-types/" ~ form_team_id) if (is_group is defined and is_group) else "event-types") ~ "/" ~ (original_slug if (original_slug is defined and original_slug) else form_slug) ~ "/priority/" %}
+    var url = {{ priority_base | tojson }} + userId;
     var csrfCookie = document.cookie.split(';').map(function(c){return c.trim();}).find(function(c){return c.startsWith('__Host-calrs_csrf=');});
     var csrf = csrfCookie ? csrfCookie.split('=')[1] : '';
     var body = '_csrf=' + encodeURIComponent(csrf) + '&priority=' + encodeURIComponent(priority);
@@ -1137,9 +1301,9 @@ function sub(tpl, a, b) {
     var teamMembers = {};
     {% if teams is defined and teams %}
     {% for t in teams %}
-    teamMembers["{{ t.id }}"] = [
+    teamMembers[{{ t.id | tojson }}] = [
       {% if t.members is defined %}{% for m in t.members %}
-      { userId: "{{ m.user_id }}", name: "{{ m.name }}", hasAvatar: {{ m.has_avatar | lower }}, initials: "{{ m.initials }}", timezone: "{{ m.timezone | default(value='') }}" },
+      { userId: {{ m.user_id | tojson }}, name: {{ m.name | tojson }}, hasAvatar: {{ m.has_avatar | tojson }}, initials: {{ m.initials | tojson }}, timezone: {{ (m.timezone or "") | tojson }} },
       {% endfor %}{% endif %}
     ];
     {% endfor %}
@@ -1147,6 +1311,13 @@ function sub(tpl, a, b) {
 
     // Track priority state for creation flow
     var memberPriorities = {};
+    // Weights posted before a validation error (user id -> weight), applied
+    // to the first render only, so the re-rendered form keeps the choices.
+    var postedWeights = {};
+    {{ (form_member_priorities | default('')) | tojson }}.split(',').forEach(function(e) {
+      var p = e.split(':');
+      if (p.length === 2 && p[0]) postedWeights[p[0]] = parseInt(p[1], 10);
+    });
 
     // Current rendering mode for the dynamic card: 'round_robin' or 'collective'
     var dynamicMode = 'round_robin';
@@ -1178,16 +1349,17 @@ function sub(tpl, a, b) {
       memberPriorities = {};
       memberIncluded = {};
       members.forEach(function(m, i) {
-        memberPriorities[m.userId] = 'low';
-        memberIncluded[m.userId] = true;
+        var pw = postedWeights[m.userId];
+        memberPriorities[m.userId] = pw >= 3 ? 'high' : pw === 2 ? 'medium' : 'low';
+        memberIncluded[m.userId] = pw !== 0;
         var row = document.createElement('div');
-        row.style.cssText = 'display: flex; align-items: center; padding: 0.5rem 0; gap: 0.75rem;' + (i < members.length - 1 ? ' border-bottom: 1px solid var(--border);' : '');
+        row.style.cssText = 'display: flex; align-items: center; padding: 0.5rem 0; gap: 0.75rem;' + (i < members.length - 1 ? ' border-bottom: 1px solid var(--rule);' : '');
         // Include checkbox (collective mode only)
         if (dynamicMode === 'collective') {
           var cb = document.createElement('input');
           cb.type = 'checkbox';
-          cb.checked = true;
-          cb.style.cssText = 'accent-color: var(--accent); width: 1rem; height: 1rem; flex-shrink: 0; cursor: pointer;';
+          cb.checked = memberIncluded[m.userId];
+          cb.style.cssText = 'accent-color: var(--ink); width: 1rem; height: 1rem; flex-shrink: 0; cursor: pointer;';
           cb.onchange = function() {
             memberIncluded[m.userId] = cb.checked;
             nameWrap.style.opacity = cb.checked ? '1' : '0.4';
@@ -1198,6 +1370,7 @@ function sub(tpl, a, b) {
         // Avatar + name (wrapped so we can dim them when excluded)
         var nameWrap = document.createElement('div');
         nameWrap.style.cssText = 'display: flex; align-items: center; gap: 0.5rem; flex: 1; min-width: 0; transition: opacity 0.15s;';
+        if (!memberIncluded[m.userId]) nameWrap.style.opacity = '0.4';
         var avatar = document.createElement('div');
         avatar.className = 'avatar-circle';
         avatar.style.cssText = 'width: 28px; height: 28px; font-size: 0.65rem;';
@@ -1229,7 +1402,8 @@ function sub(tpl, a, b) {
           ['high', 'medium', 'low'].forEach(function(level) {
             var btn = document.createElement('button');
             btn.type = 'button';
-            btn.className = 'priority-btn' + (level === 'low' ? ' active-low' : '');
+            var current = memberPriorities[m.userId];
+            btn.className = 'priority-btn' + (level !== current ? '' : level === 'high' ? ' active-high' : level === 'medium' ? ' active-medium' : ' active-low');
             btn.textContent = level.charAt(0).toUpperCase() + level.slice(1);
             btn.onclick = function() {
               memberPriorities[m.userId] = level;
@@ -1243,6 +1417,7 @@ function sub(tpl, a, b) {
         }
         dynamicList.appendChild(row);
       });
+      postedWeights = {};
       syncPriorityInputs();
     }
 
@@ -1271,12 +1446,12 @@ function sub(tpl, a, b) {
     function toggleMode() {
       var isTeam = teamSel ? !!teamSel.value : {{ is_group is defined and is_group and "true" or "false" }};
       if (modeGroup) modeGroup.style.display = isTeam ? '' : 'none';
+      // Watchers belong to team event types only.
+      var watcherSection = document.getElementById('watcher-section');
+      if (watcherSection) watcherSection.style.display = isTeam ? '' : 'none';
+      // On a team event type each member picks their own conflict calendars.
       var calendarHint = document.getElementById('conflict-calendars-hint');
-      if (calendarHint) {
-        calendarHint.textContent = isTeam
-          ? 'These choices apply only to your availability. Every team member manages their own conflict calendars.'
-          : 'Select which calendars to check for conflicts. If none selected, all calendars are used.';
-      }
+      if (calendarHint) calendarHint.textContent = isTeam ? {{ t('etf-conflict-calendars-team-help') | tojson }} : {{ t('etf-conflict-calendars-help') | tojson }};
       togglePriority();
     }
 
@@ -1331,7 +1506,9 @@ function sub(tpl, a, b) {
   // Sync watcher team checkboxes to hidden field
   document.querySelectorAll('.watcher-team-check').forEach(cb => {
     cb.addEventListener('change', () => {
-      const checked = [...document.querySelectorAll('.watcher-team-check:checked')].map(c => c.value);
+      // Teams the editor is not in stay attached: their read-only rows
+      // carry their ids (#405).
+      const checked = [...document.querySelectorAll('.watcher-team-check:checked, .watcher-team-locked')].map(c => c.value);
       document.getElementById('watcher_team_ids').value = checked.join(',');
     });
   });
@@ -1374,6 +1551,18 @@ function sub(tpl, a, b) {
     on(noticeVal, 'input', updateBufHint);
     on(noticeUnit, 'change', updateBufHint);
     updateBufHint();
+
+    // --- Bookable date range: the end may not precede the start ---
+    var rangeFrom = $('bookable_from'), rangeUntil = $('bookable_until');
+    function checkRange() {
+      if (!rangeFrom || !rangeUntil) return;
+      rangeUntil.min = rangeFrom.value || '';
+      var bad = rangeFrom.value && rangeUntil.value && rangeUntil.value < rangeFrom.value;
+      rangeUntil.setCustomValidity(bad ? rangeUntil.getAttribute('data-order-error') : '');
+    }
+    on(rangeFrom, 'input', checkRange);
+    on(rangeUntil, 'input', checkRange);
+    checkRange();
 
     // --- Booking limits ---
     var firstSlot = $('first-slot-toggle'), freqToggle = $('freq-limit-toggle');
@@ -1456,7 +1645,7 @@ function sub(tpl, a, b) {
     var container = document.getElementById('schedule-container');
     var hidden = document.getElementById('avail_schedule');
     var dayNames = ETF_I18N.dayNames;
-    var dayShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var dayShort = [{{ t('slots-weekday-sun') | tojson }}, {{ t('slots-weekday-mon') | tojson }}, {{ t('slots-weekday-tue') | tojson }}, {{ t('slots-weekday-wed') | tojson }}, {{ t('slots-weekday-thu') | tojson }}, {{ t('slots-weekday-fri') | tojson }}, {{ t('slots-weekday-sat') | tojson }}];
 
     // Parse schedule from hidden field or build defaults
     var schedule = {}; // { dayNum: [{start:'09:00', end:'17:00'}, ...] }
@@ -1518,7 +1707,7 @@ function sub(tpl, a, b) {
             var w = schedule[enabledDays[i]];
             if (w.length !== 1 || w[0].start !== first[0].start || w[0].end !== first[0].end) { allSame = false; break; }
           }
-          if (allSame) commonWindow = ' ' + calrsFormat12h(first[0].start) + '\u2013' + calrsFormat12h(first[0].end);
+          if (allSame) commonWindow = ' ' + calrsFormat12h(first[0].start) + ' \u2013 ' + calrsFormat12h(first[0].end);
         } else { allSame = false; }
       }
       hint.textContent = dayStr + commonWindow;
@@ -1535,18 +1724,22 @@ function sub(tpl, a, b) {
       return '<select class="' + cls + '" style="padding:0.4rem 0.5rem;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface);color:var(--text);font-family:inherit;font-size:0.85rem;min-width:90px;">' + opts + '</select>';
     }
 
+    // Sunday first everywhere (week_start.rs).
+    function firstDisplayDay() { return 0; }
+
     function renderSchedule() {
       container.innerHTML = '';
-      for (var d = 0; d <= 6; d++) {
+      for (var i = 0; i < 7; i++) {
+        var d = (firstDisplayDay() + i) % 7;
         var enabled = !!schedule[d];
         var dayRow = document.createElement('div');
-        dayRow.style.cssText = 'display:flex;align-items:flex-start;gap:0.75rem;padding:0.5rem 0;' + (d < 6 ? 'border-bottom:1px solid var(--border);' : '');
+        dayRow.style.cssText = 'display:flex;align-items:flex-start;gap:0.75rem;padding:0.5rem 0;' + (i < 6 ? 'border-bottom:1px solid var(--border);' : '');
 
         // Toggle
         var toggle = document.createElement('input');
         toggle.type = 'checkbox';
         toggle.checked = enabled;
-        toggle.style.cssText = 'accent-color:var(--accent);width:1rem;height:1rem;margin-top:0.3rem;cursor:pointer;flex-shrink:0;';
+        toggle.style.cssText = 'accent-color: var(--ink);width:1rem;height:1rem;margin-top:0.3rem;cursor:pointer;flex-shrink:0;';
         toggle.dataset.day = d;
         toggle.addEventListener('change', (function(day) {
           return function() {
@@ -1563,7 +1756,7 @@ function sub(tpl, a, b) {
 
         // Day name
         var label = document.createElement('div');
-        label.style.cssText = 'width:80px;font-size:0.875rem;font-weight:500;padding-top:0.25rem;flex-shrink:0;' + (!enabled ? 'color:var(--text-muted);' : '');
+        label.style.cssText = 'width:min(80px,8vw);font-size:0.875rem;font-weight:500;padding-top:0.25rem;flex-shrink:0;' + (!enabled ? 'color:var(--text-muted);' : '');
         label.textContent = dayShort[d];
         dayRow.appendChild(label);
 
@@ -1633,9 +1826,10 @@ function sub(tpl, a, b) {
 
     // "Copy to all days" button
     document.getElementById('copy-to-all-btn').addEventListener('click', function() {
-      // Find first enabled day
+      // Find the first enabled day in the displayed week order.
       var source = null;
-      for (var d = 0; d <= 6; d++) {
+      for (var i = 0; i < 7; i++) {
+        var d = (firstDisplayDay() + i) % 7;
         if (schedule[d] && schedule[d].length) { source = d; break; }
       }
       if (source === null) return;
@@ -1755,10 +1949,10 @@ function sub(tpl, a, b) {
     if (!toggle || !track || !knob) return;
     function updateStyle() {
       if (toggle.checked) {
-        track.style.background = 'var(--accent)';
+        track.style.background = 'var(--ink)';
         knob.style.transform = 'translateX(20px)';
       } else {
-        track.style.background = 'var(--border-strong)';
+        track.style.background = 'var(--border-hover)';
         knob.style.transform = 'translateX(0)';
       }
     }
@@ -1780,10 +1974,10 @@ function sub(tpl, a, b) {
 
     function updateToggleStyle() {
       if (toggle.checked) {
-        track.style.background = 'var(--accent)';
+        track.style.background = 'var(--ink)';
         knob.style.transform = 'translateX(20px)';
       } else {
-        track.style.background = 'var(--border-strong)';
+        track.style.background = 'var(--border-hover)';
         knob.style.transform = 'translateX(0)';
       }
     }
@@ -1864,7 +2058,7 @@ function sub(tpl, a, b) {
       memberCheck.type = 'checkbox';
       memberCheck.setAttribute('data-per-member', '1');
       memberCheck.checked = !!perMember;
-      memberCheck.style.cssText = 'accent-color: var(--accent); width: 0.95rem; height: 0.95rem;';
+      memberCheck.style.cssText = 'accent-color: var(--ink); width: 0.95rem; height: 0.95rem;';
       memberCheck.addEventListener('change', serialize);
       memberWrap.appendChild(memberCheck);
       memberWrap.appendChild(document.createTextNode(' Per team member'));
@@ -1899,7 +2093,7 @@ function sub(tpl, a, b) {
       });
       updateAddBtn();
     } else {
-      // Explicitly reset — browser may restore checkbox state on back/forward navigation
+      // Explicitly reset: the browser may restore checkbox state on back/forward navigation
       toggle.checked = false;
       container.style.display = 'none';
       list.innerHTML = '';
@@ -1960,13 +2154,13 @@ function sub(tpl, a, b) {
     var urlBox = document.getElementById('dg-url-box');
     var urlInput = document.getElementById('dg-url');
     var copyBtn = document.getElementById('dg-copy-btn');
-    var owner = '{{ owner_username }}';
-    var slug = '{{ form_slug }}';
+    var owner = {{ owner_username | tojson }};
+    var slug = {{ form_slug | tojson }};
     var selected = []; // [{username, name, id, hasAvatar, initials}]
 
     var allUsers = [
       {% for u in dg_eligible_users %}
-      { id: '{{ u.id }}', username: '{{ u.username }}', name: '{{ u.name }}', hasAvatar: {{ u.has_avatar|lower }}, initials: '{{ u.initials }}' }{% if not loop.last %},{% endif %}
+      { id: {{ u.id | tojson }}, username: {{ u.username | tojson }}, name: {{ u.name | tojson }}, hasAvatar: {{ u.has_avatar | tojson }}, initials: {{ u.initials | tojson }} }{% if not loop.last %},{% endif %}
       {% endfor %}
     ];
 
@@ -1984,7 +2178,7 @@ function sub(tpl, a, b) {
         var tag = document.createElement('span');
         tag.style.cssText = 'display:inline-flex;align-items:center;gap:0.375rem;padding:0.25rem 0.5rem;background:var(--surface-hover);border-radius:var(--radius);font-size:0.8rem;';
         var av = document.createElement('span');
-        av.style.cssText = 'width:20px;height:20px;border-radius:50%;background:var(--btn-primary-bg);color:var(--btn-primary-fg);display:inline-flex;align-items:center;justify-content:center;font-size:0.5rem;font-weight:600;flex-shrink:0;overflow:hidden;';
+        av.style.cssText = 'width:20px;height:20px;border-radius:50%;background:var(--data-busy);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;font-size:0.5rem;font-weight:600;flex-shrink:0;overflow:hidden;';
         if (u.hasAvatar) {
           av.innerHTML = '<img src="/avatar/' + u.id + '" style="width:100%;height:100%;object-fit:cover;">';
         } else {
@@ -2025,7 +2219,7 @@ function sub(tpl, a, b) {
         row.onmouseenter = function() { row.style.background = 'var(--surface-hover)'; };
         row.onmouseleave = function() { row.style.background = ''; };
         var av = document.createElement('span');
-        av.style.cssText = 'width:24px;height:24px;border-radius:50%;background:var(--btn-primary-bg);color:var(--btn-primary-fg);display:inline-flex;align-items:center;justify-content:center;font-size:0.55rem;font-weight:600;flex-shrink:0;overflow:hidden;';
+        av.style.cssText = 'width:24px;height:24px;border-radius:50%;background:var(--data-busy);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;font-size:0.55rem;font-weight:600;flex-shrink:0;overflow:hidden;';
         if (u.hasAvatar) {
           av.innerHTML = '<img src="/avatar/' + u.id + '" style="width:100%;height:100%;object-fit:cover;">';
         } else {

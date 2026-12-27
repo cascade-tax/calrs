@@ -6,5 +6,6 @@
 .claude/
 .discord-media/
 docs/book/
+mutants.out/
 tools/node_modules/
 tools/package-lock.json

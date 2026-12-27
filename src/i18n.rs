@@ -13,23 +13,36 @@ use minijinja::value::Kwargs;
 use minijinja::{Environment, State};
 use unic_langid::LanguageIdentifier;
 
+/// Cascade: upstream's strings, then Cascade's own (`cascade.ftl`).
+macro_rules! locale {
+    ($code:literal) => {
+        concat!(
+            include_str!(concat!("../i18n/", $code, "/main.ftl")),
+            "\n",
+            include_str!(concat!("../i18n/", $code, "/cascade.ftl"))
+        )
+    };
+}
+
 // Single source of truth: (BCP-47 code, native display label, embedded .ftl source).
 // Add a new language by appending a row here; the bundle, the Accept-Language
 // matcher, and the settings dropdown all read from this same array.
 const SUPPORTED_LANGS: &[(&str, &str, &str)] = &[
-    ("en", "English", include_str!("../i18n/en/main.ftl")),
-    ("fr", "Français", include_str!("../i18n/fr/main.ftl")),
-    ("es", "Español", include_str!("../i18n/es/main.ftl")),
-    ("pl", "Polski", include_str!("../i18n/pl/main.ftl")),
-    ("de", "Deutsch", include_str!("../i18n/de/main.ftl")),
-    ("it", "Italiano", include_str!("../i18n/it/main.ftl")),
-    ("et", "Eesti", include_str!("../i18n/et/main.ftl")),
-    (
-        "pt",
-        "Português (Brasil)",
-        include_str!("../i18n/pt/main.ftl"),
-    ),
-    ("nl", "Nederlands", include_str!("../i18n/nl/main.ftl")),
+    ("en", "English", locale!("en")),
+    ("fr", "Français", locale!("fr")),
+    ("es", "Español", locale!("es")),
+    ("pl", "Polski", locale!("pl")),
+    ("de", "Deutsch", locale!("de")),
+    // German addressing the reader as "Sie". Never picked from a browser's
+    // Accept-Language alone (which only says "de"): a user chooses it in
+    // Profile & Settings, or the admin makes it the instance's German for
+    // visitors (`detect_from_headers`). Falls back to "de" for a missing key.
+    ("de-formal", "Deutsch (Sie)", locale!("de-formal")),
+    ("it", "Italiano", locale!("it")),
+    ("et", "Eesti", locale!("et")),
+    ("pt", "Português (Brasil)", locale!("pt")),
+    ("nl", "Nederlands", locale!("nl")),
+    ("ru", "Русский", locale!("ru")),
 ];
 
 const DEFAULT_LANG: &str = "en";
@@ -43,24 +56,69 @@ fn bundles() -> &'static HashMap<&'static str, FluentBundle<FluentResource>> {
             let langid: LanguageIdentifier = code
                 .parse()
                 .unwrap_or_else(|_| panic!("invalid lang code: {code}"));
-            let resource = FluentResource::try_new(src.to_string())
+            let resource = FluentResource::try_new(cascade_brand(src))
                 .unwrap_or_else(|_| panic!("ftl parse error in {code}"));
             let mut bundle = FluentBundle::new_concurrent(vec![langid]);
             // Disable Unicode directional isolates, they break rendering inside HTML.
             bundle.set_use_isolating(false);
-            bundle
-                .add_resource(resource)
-                .unwrap_or_else(|_| panic!("ftl add resource failed for {code}"));
+            // Overriding: a Cascade string replaces upstream's of the same id.
+            bundle.add_resource_overriding(resource);
             map.insert(*code, bundle);
         }
         map
     })
 }
 
+/// Cascade: upstream's strings name the product "calrs". Written as a word in
+/// a sentence it reads "Cascade"; host names, account names, headers and the
+/// `calrs user ...` command keep their spelling. Done here rather than in
+/// main.ftl, so the strings a later upstream release adds are branded too.
+fn cascade_brand(src: &str) -> String {
+    const NAME: &str = "calrs";
+    let mut out = String::with_capacity(src.len() + 512);
+    let mut rest = src;
+    while let Some(at) = rest.find(NAME) {
+        let (before, after) = (&rest[..at], &rest[at + NAME.len()..]);
+        let prev = before.chars().next_back().or(out.chars().next_back());
+        let next = after.chars().next();
+        let is_name = prev.is_some_and(|c| c.is_alphanumeric() || "-/.@_".contains(c))
+            || next.is_some_and(|c| c == '_' || c == '@' || c == '/')
+            || after.starts_with(" user ");
+        out.push_str(before);
+        out.push_str(if is_name { NAME } else { "Cascade" });
+        // Estonian case endings ("calrsi" is "Cascade’i").
+        if !is_name && next.is_some_and(char::is_alphabetic) {
+            out.push('’');
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The locale a variant falls back to before English: the formal German
+/// register reads the informal German for a key it lacks, which is closer
+/// to what the reader expects than English.
+fn parent_lang(lang: &str) -> Option<&'static str> {
+    match lang {
+        "de-formal" => Some("de"),
+        _ => None,
+    }
+}
+
 /// Translate a key for the given language, with optional Fluent args.
-/// Falls back to English on missing key/locale, then to the key itself.
+/// Falls back to the parent locale (see `parent_lang`), then English on a
+/// missing key/locale, then to the key itself.
 pub fn translate(lang: &str, key: &str, args: Option<&FluentArgs>) -> String {
-    let bundles = bundles();
+    translate_in(bundles(), lang, key, args)
+}
+
+fn translate_in(
+    bundles: &HashMap<&'static str, FluentBundle<FluentResource>>,
+    lang: &str,
+    key: &str,
+    args: Option<&FluentArgs>,
+) -> String {
     let bundle = bundles
         .get(lang)
         .or_else(|| bundles.get(DEFAULT_LANG))
@@ -75,8 +133,11 @@ pub fn translate(lang: &str, key: &str, args: Option<&FluentArgs>) -> String {
         }
     }
 
+    if let Some(parent) = parent_lang(lang) {
+        return translate_in(bundles, parent, key, args);
+    }
     if lang != DEFAULT_LANG {
-        return translate(DEFAULT_LANG, key, args);
+        return translate_in(bundles, DEFAULT_LANG, key, args);
     }
     key.to_string()
 }
@@ -123,10 +184,21 @@ pub fn detect_from_accept_language(header: Option<&str>) -> &'static str {
     DEFAULT_LANG
 }
 
-/// Convenience: pull `Accept-Language` from a `HeaderMap`.
+/// Request header the web layer sets (after stripping any copy the client
+/// sent) when the instance addresses German-speaking visitors as "Sie"
+/// (`auth_config.german_formal`). Read only by `detect_from_headers`.
+pub const GERMAN_FORMAL_HEADER: &str = "x-calrs-german-formal";
+
+/// Convenience: pull `Accept-Language` from a `HeaderMap`. A browser asking
+/// for German gets the formal register when the instance chose it (see
+/// `GERMAN_FORMAL_HEADER`); a user's saved language is never rewritten.
 pub fn detect_from_headers(headers: &HeaderMap) -> &'static str {
     let header = headers.get("accept-language").and_then(|v| v.to_str().ok());
-    detect_from_accept_language(header)
+    let lang = detect_from_accept_language(header);
+    if lang == "de" && headers.contains_key(GERMAN_FORMAL_HEADER) {
+        return "de-formal";
+    }
+    lang
 }
 
 /// Whether a given language code matches one of the bundled locales.
@@ -205,15 +277,94 @@ pub fn format_long_date(date: NaiveDate, lang: &str) -> String {
     args.set("month", FluentValue::from(month.as_str()));
     args.set("day", FluentValue::from(day.as_str()));
     args.set("year", FluentValue::from(year.as_str()));
+    // The month as a number too, for locales whose date needs a form of the
+    // month other than the name a calendar header shows (Polish takes the
+    // genitive: "10 kwietnia", not "10 kwiecień"; so does Russian: "10 апреля").
+    args.set("monthnum", FluentValue::from(date.month()));
     translate(lang, "common-format-long-date", Some(&args))
+}
+
+/// "Saturday, November 7" / "samedi 7 novembre": the long date without its
+/// year, for headlines and day headers that are always this year.
+pub fn format_day_date(date: NaiveDate, lang: &str) -> String {
+    let weekday = translate(lang, weekday_key(date.weekday()), None);
+    let month = month_name(lang, date.month());
+    let mut args = FluentArgs::new();
+    args.set("weekday", FluentValue::from(weekday.as_str()));
+    args.set("month", FluentValue::from(month.as_str()));
+    args.set("day", FluentValue::from(date.day().to_string()));
+    args.set("monthnum", FluentValue::from(date.month()));
+    translate(lang, "common-format-day-date", Some(&args))
+}
+
+/// "Nov 7" / "7 nov." / "7. Nov.": day and short month, for ledgers.
+pub fn format_short_date(date: NaiveDate, lang: &str) -> String {
+    let month = translate(lang, &format!("common-month-short-{}", date.month()), None);
+    let mut args = FluentArgs::new();
+    args.set("month", FluentValue::from(month.as_str()));
+    args.set("day", FluentValue::from(date.day().to_string()));
+    translate(lang, "common-format-short-date", Some(&args))
+}
+
+/// "November 12, 2026" / "12. November 2026" depending on locale: the long
+/// date without its weekday, for date ranges where the weekday is noise.
+pub fn format_date(date: NaiveDate, lang: &str) -> String {
+    let month = month_name(lang, date.month());
+    let day = date.day().to_string();
+    let year = date.year().to_string();
+    let mut args = FluentArgs::new();
+    args.set("month", FluentValue::from(month.as_str()));
+    args.set("day", FluentValue::from(day.as_str()));
+    args.set("year", FluentValue::from(year.as_str()));
+    // The month number, as in `format_long_date`: Polish selects the
+    // genitive on it ("10 listopada").
+    args.set("monthnum", FluentValue::from(date.month()));
+    translate(lang, "common-format-date", Some(&args))
+}
+
+/// A length of time as a label, in `lang`: "45 min", "2 h", "1 h 30 min"
+/// (each locale writes its own units). The one formatter for a meeting's
+/// length on pages and in emails; negative lengths read as
+/// their absolute value.
+pub fn format_duration(lang: &str, minutes: i64) -> String {
+    duration_in(lang, minutes, false)
+}
+
+/// A length of time in words, in `lang`, with the language's plurals:
+/// "1 minute", "2 hours 30 minutes", and whole days as days ("2 days"), for
+/// sentences ("at least 2 days of notice") and screen readers.
+pub fn format_duration_long(lang: &str, minutes: i64) -> String {
+    duration_in(lang, minutes, true)
+}
+
+fn duration_in(lang: &str, minutes: i64, long: bool) -> String {
+    let total = minutes.unsigned_abs();
+    let (hours, rest) = (total / 60, total % 60);
+    let mut args = FluentArgs::new();
+    args.set("days", number((total / 1440) as f64));
+    args.set("hours", number(hours as f64));
+    args.set("minutes", number(rest as f64));
+    let key = match (long, hours, rest) {
+        (true, _, 0) if total >= 1440 && total.is_multiple_of(1440) => "duration-long-d",
+        (true, 0, _) => "duration-long-m",
+        (true, _, 0) => "duration-long-h",
+        (true, _, _) => "duration-long-hm",
+        (false, 0, _) => "duration-short-m",
+        (false, _, 0) => "duration-short-h",
+        (false, _, _) => "duration-short-hm",
+    };
+    translate(lang, key, Some(&args))
 }
 
 /// The BCP-47 tag for a locale code, for `<html lang>`. The codes are the
 /// bundle directory names, and `pt` is Brazilian Portuguese: declared as
 /// plain `pt`, browsers and screen readers would assume European Portuguese.
+/// `de-formal` is German in the formal register, declared as plain `de`.
 pub fn html_lang(code: &str) -> &str {
     match code {
         "pt" => "pt-BR",
+        // A register, not a language: still German to a browser.
+        "de-formal" => "de",
         "" => "en",
         other => other,
     }
@@ -230,7 +381,33 @@ pub fn register(env: &mut Environment<'static>) {
             .map(crate::web::format_time_12h)
             .unwrap_or_default()
     });
+    env.add_filter("stamp12h", |value: minijinja::Value| {
+        value
+            .as_str()
+            .map(crate::web::format_stamp_12h)
+            .unwrap_or_default()
+    });
+    // Named for what they return, not `duration`, which pages use as a
+    // variable. A missing length renders nothing rather than failing the page.
+    env.add_function("duration_label", |state: &State, minutes: Option<i64>| {
+        minutes
+            .map(|m| format_duration(&state_lang(state), m))
+            .unwrap_or_default()
+    });
+    env.add_function("duration_words", |state: &State, minutes: Option<i64>| {
+        minutes
+            .map(|m| format_duration_long(&state_lang(state), m))
+            .unwrap_or_default()
+    });
     env.add_filter("html_lang", |code: String| html_lang(&code).to_string());
+}
+
+/// The language a template renders in: its context's `lang`, else English.
+fn state_lang(state: &State) -> String {
+    state
+        .lookup("lang")
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| DEFAULT_LANG.to_string())
 }
 
 /// A template argument on its way into Fluent.
@@ -276,10 +453,7 @@ pub fn number<'a>(n: f64) -> FluentValue<'a> {
 }
 
 fn t_function(state: &State, key: &str, kwargs: Kwargs) -> String {
-    let lang_owned: String = state
-        .lookup("lang")
-        .and_then(|v| v.as_str().map(|s| s.to_string()))
-        .unwrap_or_else(|| DEFAULT_LANG.to_string());
+    let lang_owned = state_lang(state);
 
     // Collect kwargs into FluentArgs. We hold the converted strings in a Vec
     // so FluentArgs (which borrows) stays valid for the format_pattern call.
@@ -405,6 +579,66 @@ mod tests {
         assert_eq!(format_month_year(d, "pl"), "kwiecień 2026");
     }
 
+    /// A Polish date takes the month in the genitive ("10 kwietnia"), while
+    /// the calendar header above keeps the name ("kwiecień 2026").
+    #[test]
+    fn long_date_polish_takes_the_genitive() {
+        let genitive = [
+            "stycznia",
+            "lutego",
+            "marca",
+            "kwietnia",
+            "maja",
+            "czerwca",
+            "lipca",
+            "sierpnia",
+            "września",
+            "października",
+            "listopada",
+            "grudnia",
+        ];
+        for (i, month) in genitive.iter().enumerate() {
+            let d = NaiveDate::from_ymd_opt(2026, i as u32 + 1, 10).unwrap();
+            let long = format_long_date(d, "pl");
+            assert!(long.ends_with(&format!(" 10 {month} 2026")), "{long}");
+        }
+        let d = NaiveDate::from_ymd_opt(2026, 4, 10).unwrap();
+        assert_eq!(format_long_date(d, "pl"), "piątek, 10 kwietnia 2026");
+        // Other locales are untouched by the month number.
+        assert_eq!(format_long_date(d, "de"), "Freitag, 10. April 2026");
+    }
+
+    /// Russian, like Polish, takes the genitive month in a date ("10 апреля")
+    /// and keeps the name in a calendar header ("апрель 2026").
+    #[test]
+    fn russian_dates_take_the_genitive() {
+        let genitive = [
+            "января",
+            "февраля",
+            "марта",
+            "апреля",
+            "мая",
+            "июня",
+            "июля",
+            "августа",
+            "сентября",
+            "октября",
+            "ноября",
+            "декабря",
+        ];
+        for (i, month) in genitive.iter().enumerate() {
+            let d = NaiveDate::from_ymd_opt(2026, i as u32 + 1, 10).unwrap();
+            let long = format_long_date(d, "ru");
+            assert!(long.ends_with(&format!(" 10 {month} 2026")), "{long}");
+            assert_eq!(format_date(d, "ru"), format!("10 {month} 2026"));
+            assert!(format_day_date(d, "ru").ends_with(&format!(" 10 {month}")));
+        }
+        let d = NaiveDate::from_ymd_opt(2026, 4, 10).unwrap();
+        assert_eq!(format_long_date(d, "ru"), "пятница, 10 апреля 2026");
+        assert_eq!(format_day_date(d, "ru"), "пятница, 10 апреля");
+        assert_eq!(format_month_year(d, "ru"), "апрель 2026");
+    }
+
     #[test]
     fn month_year_german() {
         let d = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
@@ -423,6 +657,16 @@ mod tests {
         // 2026-04-27 is a Monday.
         let d = NaiveDate::from_ymd_opt(2026, 4, 27).unwrap();
         assert_eq!(format_long_date(d, "de"), "Montag, 27. April 2026");
+    }
+
+    #[test]
+    fn date_drops_the_weekday() {
+        let d = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        assert_eq!(format_date(d, "en"), "November 10, 2026");
+        assert_eq!(format_date(d, "de"), "10. November 2026");
+        assert_eq!(format_date(d, "fr"), "10 novembre 2026");
+        assert_eq!(format_date(d, "pt"), "10 de novembro de 2026");
+        assert_eq!(format_date(d, "pl"), "10 listopada 2026");
     }
 
     #[test]
@@ -540,6 +784,229 @@ mod tests {
         assert_eq!(super::html_lang(""), "en");
     }
 
+    // --- Formal German (de-formal) ---
+
+    /// A browser only ever says "de": the formal register is a choice the
+    /// user makes in Profile & Settings, never a guess from Accept-Language.
+    #[test]
+    fn formal_german_is_never_picked_from_a_browser() {
+        assert_eq!(detect_from_accept_language(Some("de-DE,de;q=0.9")), "de");
+        assert_eq!(detect_from_accept_language(Some("de-AT")), "de");
+        assert_eq!(detect_from_accept_language(Some("de-formal")), "de");
+    }
+
+    /// The instance setting (carried by `GERMAN_FORMAL_HEADER`) turns a
+    /// browser's German into the formal register, and nothing else: other
+    /// languages and a user's saved preference are left alone.
+    #[test]
+    fn instance_setting_turns_browser_german_formal() {
+        let headers = |accept: &str, formal: bool| {
+            let mut h = HeaderMap::new();
+            h.insert("accept-language", accept.parse().unwrap());
+            if formal {
+                h.insert(GERMAN_FORMAL_HEADER, "1".parse().unwrap());
+            }
+            h
+        };
+        assert_eq!(detect_from_headers(&headers("de-DE", false)), "de");
+        assert_eq!(detect_from_headers(&headers("de-DE", true)), "de-formal");
+        assert_eq!(detect_from_headers(&headers("de-CH,en", true)), "de-formal");
+        assert_eq!(detect_from_headers(&headers("fr-FR,de", true)), "fr");
+        assert_eq!(resolve(Some("de"), &headers("de-DE", true)), "de");
+        assert_eq!(resolve(None, &headers("de-DE", true)), "de-formal");
+    }
+
+    #[test]
+    fn formal_german_is_a_selectable_locale() {
+        assert!(is_supported("de-formal"));
+        assert_eq!(supported_code(" de-formal "), Some("de-formal"));
+        assert!(supported_with_labels().any(|l| l == ("de-formal", "Deutsch (Sie)")));
+        // A saved preference wins over the browser, as for any locale.
+        let mut headers = HeaderMap::new();
+        headers.insert("accept-language", "en-US".parse().unwrap());
+        assert_eq!(resolve(Some("de-formal"), &headers), "de-formal");
+        // Still German to browsers and screen readers.
+        assert_eq!(html_lang("de-formal"), "de");
+    }
+
+    #[test]
+    fn formal_german_addresses_the_reader_as_sie() {
+        assert_eq!(
+            translate("de", "common-close-page", None),
+            "Du kannst diese Seite schließen."
+        );
+        assert_eq!(
+            translate("de-formal", "common-close-page", None),
+            "Sie können diese Seite schließen."
+        );
+        // Words that do not address anyone are the informal file's.
+        assert_eq!(
+            translate("de-formal", "confirmed-detail-date", None),
+            translate("de", "confirmed-detail-date", None)
+        );
+        let date = NaiveDate::from_ymd_opt(2026, 10, 27).unwrap();
+        assert_eq!(
+            format_long_date(date, "de-formal"),
+            "Dienstag, 27. Oktober 2026"
+        );
+    }
+
+    /// A key the formal file lacks reads the informal German, not English;
+    /// one German lacks too reads English, then the key itself.
+    #[test]
+    fn formal_german_falls_back_to_german_then_english() {
+        let bundle = |code: &str, src: &str| {
+            let mut b = FluentBundle::new_concurrent(vec![code.parse().unwrap()]);
+            b.set_use_isolating(false);
+            b.add_resource(FluentResource::try_new(src.to_string()).unwrap())
+                .unwrap();
+            b
+        };
+        let mut map = HashMap::new();
+        map.insert("en", bundle("en", "a = A\nb = B\nc = C\n"));
+        map.insert("de", bundle("de", "a = DA\nb = DB\n"));
+        map.insert("de-formal", bundle("de-formal", "a = SA\n"));
+        assert_eq!(translate_in(&map, "de-formal", "a", None), "SA");
+        assert_eq!(translate_in(&map, "de-formal", "b", None), "DB");
+        assert_eq!(translate_in(&map, "de-formal", "c", None), "C");
+        assert_eq!(translate_in(&map, "de-formal", "zz", None), "zz");
+        // Other locales are unchanged: straight to English.
+        assert_eq!(translate_in(&map, "de", "c", None), "C");
+        assert_eq!(parent_lang("fr"), None);
+    }
+
+    /// What a "Sie" reader sees never addresses them as "du": for every German
+    /// key, the formal override if there is one, else the inherited `de` text,
+    /// has no du/dich/dir/dein, no verb form that only goes with "du" and no
+    /// informal imperative ("Wähle" is "Wählen Sie"). A German string added
+    /// with "du" in it therefore fails here until it gets a `de-formal` override.
+    #[test]
+    fn german_formal_addresses_the_reader_formally() {
+        const PRONOUNS: &[&str] = &[
+            "du", "dich", "dir", "dein", "deine", "deinem", "deinen", "deiner", "deines",
+        ];
+        const VERBS: &[&str] = &[
+            "kannst",
+            "hast",
+            "bist",
+            "musst",
+            "willst",
+            "möchtest",
+            "wirst",
+            "erhältst",
+            "siehst",
+            "brauchst",
+            "bekommst",
+            "darfst",
+            "erstellst",
+            "solltest",
+            "weißt",
+        ];
+        const IMPERATIVES: &[&str] = &[
+            "aktiviere",
+            "aktualisiere",
+            "beschränke",
+            "beschreibe",
+            "bestätige",
+            "entferne",
+            "ergänze",
+            "erstelle",
+            "erzähle",
+            "erzeuge",
+            "folge",
+            "frage",
+            "füge",
+            "führe",
+            "geh",
+            "gib",
+            "halte",
+            "klick",
+            "klicke",
+            "komm",
+            "korrigiere",
+            "lade",
+            "lass",
+            "leg",
+            "lege",
+            "melde",
+            "nimm",
+            "nutze",
+            "prüfe",
+            "registriere",
+            "richte",
+            "schau",
+            "schreib",
+            "sende",
+            "sieh",
+            "stell",
+            "stelle",
+            "stufe",
+            "teile",
+            "trage",
+            "verbinde",
+            "verknüpfe",
+            "verschiebe",
+            "versuche",
+            "verteile",
+            "verwalte",
+            "verwende",
+            "warte",
+            "wähle",
+            "wende",
+            "ändere",
+            "öffne",
+        ];
+        let informal = message_values("de");
+        let formal = message_values("de-formal");
+        // Values that name the informal register rather than use it.
+        const NAMES_THE_REGISTER: &[&str] = &["admin-german-formal-du"];
+        let mut problems = Vec::new();
+        for (id, de_value) in &informal {
+            if NAMES_THE_REGISTER.contains(id) {
+                continue;
+            }
+            let (value, origin) = match formal.get(id) {
+                Some(v) => (v.as_str(), "de-formal"),
+                None => (
+                    de_value.as_str(),
+                    "inherited from de, add a de-formal override",
+                ),
+            };
+            let text = reader_text(value);
+            let mut sentence_start = true;
+            let mut word = String::new();
+            for c in text.chars().chain(std::iter::once(' ')) {
+                if c.is_alphanumeric() {
+                    word.push(c);
+                    continue;
+                }
+                if !word.is_empty() {
+                    let lower = word.to_lowercase();
+                    let starts_upper = word.starts_with(char::is_uppercase);
+                    let imperative =
+                        IMPERATIVES.contains(&lower.as_str()) && (!starts_upper || sentence_start);
+                    if PRONOUNS.contains(&lower.as_str())
+                        || VERBS.contains(&lower.as_str())
+                        || imperative
+                    {
+                        problems.push(format!("{id} ({origin}): {word}"));
+                    }
+                    // "Bitte wähle": the imperative follows the particle.
+                    sentence_start = lower == "bitte";
+                    word.clear();
+                }
+                if ".!?:;„\"(—–=".contains(c) {
+                    sentence_start = true;
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "informal address on \"Sie\" pages:\n{}",
+            problems.join("\n")
+        );
+    }
+
     /// A message id: kebab-case ASCII, which no template name, CSS class or
     /// SQL fragment in this codebase looks like.
     fn looks_like_key(key: &str) -> bool {
@@ -558,8 +1025,15 @@ mod tests {
         let mut keys = Vec::new();
         // Helpers that take message ids as arguments instead of resolving them
         // inline. Add one here when you add one to the code.
-        const KEY_TAKING_HELPERS: &[&str] =
-            &["render_booking_action_error_keys_in(", "status_subject("];
+        const KEY_TAKING_HELPERS: &[&str] = &[
+            "render_booking_action_error_keys_in(",
+            "status_subject(",
+            "microsoft_failure(",
+            "BookingRefusal::Plain(",
+            "BookingRefusal::Keys(",
+            "sso_refusal(",
+            "render_sso_refusal(",
+        ];
         for call in KEY_TAKING_HELPERS {
             let mut i = 0;
             while let Some(pos) = src[i..].find(call) {
@@ -782,7 +1256,7 @@ mod tests {
         let mut env = Environment::new();
         env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
         register(&mut env);
-        env.add_template("p", "{{ t('confirmed-cancel-notice-info', minutes=m) }}")
+        env.add_template("p", "{{ t('troubleshoot-label-beyond-horizon', days=m) }}")
             .expect("template");
         let tmpl = env.get_template("p").expect("template");
         for lang in ["en", "fr"] {
@@ -797,6 +1271,506 @@ mod tests {
         }
     }
 
+    /// The variables each message of `lang` reads (`{ $name }`), by id. A
+    /// message runs from its `id =` line to the next message, term or
+    /// comment; its other lines (indented text, select variants, a closing
+    /// `}` at the start of a line, blank lines) belong to it.
+    fn message_variables(lang: &str) -> HashMap<String, std::collections::BTreeSet<String>> {
+        let src = SUPPORTED_LANGS
+            .iter()
+            .find(|(code, _, _)| *code == lang)
+            .map(|(_, _, src)| *src)
+            .unwrap_or("");
+        message_variables_in(src)
+    }
+
+    fn message_variables_in(src: &str) -> HashMap<String, std::collections::BTreeSet<String>> {
+        let mut out: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+        let mut current: Option<String> = None;
+        for line in src.lines() {
+            let starts_message =
+                line.starts_with(|c: char| c.is_ascii_lowercase()) && line.contains(" =");
+            if starts_message {
+                current = line.split(" =").next().map(str::to_string);
+            } else if line.starts_with('#') || line.starts_with('-') {
+                current = None;
+            }
+            let Some(id) = &current else { continue };
+            let vars = out.entry(id.clone()).or_default();
+            let mut rest = line;
+            while let Some(at) = rest.find('$') {
+                rest = &rest[at + 1..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .collect();
+                if !name.is_empty() {
+                    vars.insert(name);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn message_variables_follow_a_message_past_its_closing_brace() {
+        let vars = message_variables_in(
+            "a-b = { $n ->\n    [one] x\n   *[other] y\n}, { $year }\n\nc-d = { $z }\n# c-e = { $no }\n",
+        );
+        let names = |id: &str| vars[id].iter().cloned().collect::<Vec<_>>();
+        assert_eq!(names("a-b"), ["n", "year"]);
+        assert_eq!(names("c-d"), ["z"]);
+        assert!(!vars.contains_key("c-e"));
+        // The Polish date formats read $year after a select closed at the
+        // start of a line.
+        assert!(message_variables("pl")["common-format-date"].contains("year"));
+    }
+
+    /// How a call's variables are known: exactly (a literal list), or at
+    /// least the ones a `FluentArgs` was given before the call (it may be
+    /// handed more than the message reads).
+    #[derive(Debug, PartialEq)]
+    enum Passed {
+        Exactly(Vec<String>),
+        AtLeast(Vec<String>),
+    }
+
+    /// Every `t("key", name=...)` call in a template, with the keyword
+    /// names at the call's own depth (none for `t("key")`).
+    fn template_calls_with_args(src: &str) -> Vec<(String, Passed)> {
+        let mut calls = Vec::new();
+        let bytes = src.as_bytes();
+        let mut i = 0;
+        while let Some(pos) = src[i..].find("t(") {
+            let start = i + pos;
+            i = start + 2;
+            if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+                continue;
+            }
+            let rest = &src[i..];
+            let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+                continue;
+            };
+            let Some(end) = rest[1..].find(quote) else {
+                continue;
+            };
+            let key = rest[1..1 + end].to_string();
+            // Walk the argument list to the closing parenthesis.
+            let mut depth = 1;
+            let mut names = Vec::new();
+            let mut in_str: Option<char> = None;
+            let mut word = String::new();
+            let chars: Vec<char> = rest[1 + end + 1..].chars().collect();
+            let mut k = 0;
+            while k < chars.len() && depth > 0 {
+                let c = chars[k];
+                match in_str {
+                    Some(q) if c == q => in_str = None,
+                    Some(_) => {}
+                    None => match c {
+                        '"' | '\'' => in_str = Some(c),
+                        '(' | '[' | '{' => depth += 1,
+                        ')' | ']' | '}' => depth -= 1,
+                        '=' if depth == 1 && chars.get(k + 1) != Some(&'=') && !word.is_empty() => {
+                            names.push(word.clone());
+                        }
+                        _ => {}
+                    },
+                }
+                if in_str.is_none() && (c.is_ascii_alphanumeric() || c == '_') {
+                    word.push(c);
+                } else if c != ' ' {
+                    word.clear();
+                }
+                k += 1;
+            }
+            if looks_like_key(&key) {
+                calls.push((key, Passed::Exactly(names)));
+            }
+        }
+        calls
+    }
+
+    /// The text of a call's arguments, from just after `(` to its closing
+    /// parenthesis (strings and nested brackets skipped over).
+    fn call_args(src: &str) -> &str {
+        let mut depth = 1;
+        let mut in_str = false;
+        let mut escaped = false;
+        for (at, c) in src.char_indices() {
+            if in_str {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => in_str = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[..at];
+                    }
+                }
+                _ => {}
+            }
+        }
+        src
+    }
+
+    /// The top-level arguments of a call, split on commas outside strings
+    /// and brackets, trimmed.
+    fn split_args(args: &str) -> Vec<&str> {
+        let mut parts = Vec::new();
+        let (mut depth, mut in_str, mut escaped, mut from) = (0, false, false, 0);
+        for (at, c) in args.char_indices() {
+            if in_str {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => in_str = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(args[from..at].trim());
+                    from = at + 1;
+                }
+                _ => {}
+            }
+        }
+        if !args[from..].trim().is_empty() {
+            parts.push(args[from..].trim());
+        }
+        parts
+    }
+
+    /// The variable names a `FluentArgs` named `ident` is given between
+    /// its last `let mut ident = ...FluentArgs::new()` before `at` and
+    /// `at`, or `None` when no such binding is in sight (an argument list
+    /// built elsewhere).
+    fn fluent_args_set_before(src: &str, at: usize, ident: &str) -> Option<Vec<String>> {
+        let head = &src[..at];
+        let decl = format!("let mut {ident} = ");
+        let from = head.rfind(&decl)?;
+        let line_end = head[from..].find(';').map(|e| from + e)?;
+        if !head[from..line_end].contains("FluentArgs::new()") {
+            return None;
+        }
+        let setter = format!("{ident}.set(");
+        let mut names = Vec::new();
+        let mut i = line_end;
+        while let Some(pos) = head[i..].find(&setter) {
+            let start = i + pos + setter.len();
+            i = start;
+            if let Some(name) = head[start..]
+                .trim_start()
+                .strip_prefix('"')
+                .and_then(|s| s.split('"').next())
+            {
+                names.push(name.to_string());
+            }
+        }
+        Some(names)
+    }
+
+    /// Every message rendered from Rust with a literal key, with what it is
+    /// given: `ta(lang, "key", [("name", ..), ..])`, `tr1(lang, "key",
+    /// "name", ..)`, `t(lang, "key")` and `push_row(rows, lang, "key", ..)`
+    /// (none), `translate(lang, "key", None)` (none) and `translate(lang,
+    /// "key", Some(&args))` (at least the names `args.set(..)` was given
+    /// since its `FluentArgs::new()`). Calls whose key or argument list is
+    /// not literal in sight are not checked.
+    fn rust_calls_with_args(src: &str) -> Vec<(String, Passed)> {
+        let mut calls = Vec::new();
+        for (call, key_at) in [
+            ("ta(", 1),
+            ("tr1(", 1),
+            ("t(", 1),
+            ("translate(", 1),
+            ("push_row(", 2),
+        ] {
+            let mut i = 0;
+            while let Some(pos) = src[i..].find(call) {
+                let at = i + pos;
+                i = at + call.len();
+                if src[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || src[..at].ends_with("fn ")
+                {
+                    continue;
+                }
+                let args = split_args(call_args(&src[i..]));
+                let Some(key) = args
+                    .get(key_at)
+                    .and_then(|a| a.strip_prefix('"'))
+                    .and_then(|a| a.strip_suffix('"'))
+                    .filter(|k| looks_like_key(k))
+                else {
+                    continue;
+                };
+                let literal = |s: &str| {
+                    s.strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .map(str::to_string)
+                };
+                let rest = &args[key_at + 1..];
+                let passed = match call {
+                    "ta(" => {
+                        let Some(list) = rest.first().and_then(|a| a.strip_prefix('[')) else {
+                            continue;
+                        };
+                        Passed::Exactly(
+                            list.split('(')
+                                .skip(1)
+                                .filter_map(|t| t.trim_start().strip_prefix('"'))
+                                .filter_map(|t| t.split('"').next())
+                                .map(str::to_string)
+                                .collect(),
+                        )
+                    }
+                    "tr1(" => match rest.first().and_then(|a| literal(a)) {
+                        Some(name) => Passed::Exactly(vec![name]),
+                        None => continue,
+                    },
+                    "t(" | "push_row(" => {
+                        if call == "t(" && !rest.is_empty() {
+                            continue;
+                        }
+                        Passed::Exactly(Vec::new())
+                    }
+                    _ => match rest.first().copied() {
+                        Some("None") => Passed::Exactly(Vec::new()),
+                        Some(arg) => {
+                            let Some(ident) = arg
+                                .strip_prefix("Some(&")
+                                .and_then(|a| a.strip_suffix(')'))
+                                .filter(|a| a.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                            else {
+                                continue;
+                            };
+                            match fluent_args_set_before(src, at, ident) {
+                                Some(names) => Passed::AtLeast(names),
+                                None => continue,
+                            }
+                        }
+                        None => continue,
+                    },
+                };
+                calls.push((key.to_string(), passed));
+            }
+        }
+        calls
+    }
+
+    #[test]
+    fn rust_calls_are_read_with_what_they_pass() {
+        let src = r#"
+            fn x(lang: &str) {
+                let a = ta(lang, "k-one", [("minutes", "5"), (
+                    "b", "2")]);
+                let b = t(lang, "k-two");
+                let mut args = FluentArgs::new();
+                args.set("zone", FluentValue::from("x"));
+                if y { args.set("days", 1); }
+                let c = crate::i18n::translate(lang, "k-three", Some(&args));
+                let d = translate(lang, "k-four", None);
+                let e = translate(lang, key, None);
+                let f = tr1(lang, "k-five", "count", 3);
+                push_row(&mut rows, lang, "k-six", value.as_ref());
+            }
+        "#;
+        let exactly = |v: &[&str]| Passed::Exactly(v.iter().map(|s| s.to_string()).collect());
+        let mut calls = rust_calls_with_args(src);
+        calls.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            calls,
+            vec![
+                ("k-five".to_string(), exactly(&["count"])),
+                ("k-four".to_string(), exactly(&[])),
+                ("k-one".to_string(), exactly(&["minutes", "b"])),
+                ("k-six".to_string(), exactly(&[])),
+                (
+                    "k-three".to_string(),
+                    Passed::AtLeast(vec!["zone".to_string(), "days".to_string()])
+                ),
+                ("k-two".to_string(), exactly(&[])),
+            ]
+        );
+    }
+
+    /// Variables a locale may read although English does not: the word
+    /// Spanish picks for "and" before an i sound, and the month number the
+    /// Polish date patterns select the genitive month name on.
+    const LOCALE_ONLY_VARIABLES: &[(&str, &str)] = &[
+        ("list-and", "e"),
+        ("common-format-date", "monthnum"),
+        ("common-format-long-date", "monthnum"),
+        ("common-format-day-date", "monthnum"),
+    ];
+
+    /// A message gets the variables it reads: a renamed variable
+    /// (`$minutes` to `$duration`) left behind in a caller would print
+    /// `{$duration}` to the reader. Checked for every call with a literal
+    /// key in templates and Rust (see `rust_calls_with_args` for the Rust
+    /// forms): a call passing a fixed list must pass every variable the
+    /// English message reads and nothing no locale reads; a `FluentArgs`
+    /// built before the call must have been given every variable English
+    /// reads (extra ones are harmless). Not covered: calls whose key is a
+    /// variable (a helper's parameter, a key chosen at run time) and
+    /// argument lists built out of sight; those need a test of their own
+    /// output, as `reschedule_approved_notice_lines_write_the_window_out`.
+    /// Every locale reads only what English reads, plus
+    /// `LOCALE_ONLY_VARIABLES`.
+    #[test]
+    fn messages_get_the_variables_they_read() {
+        let vars = message_variables("en");
+        let mut errors = Vec::new();
+        for (id, name) in LOCALE_ONLY_VARIABLES {
+            let read = SUPPORTED_LANGS.iter().any(|(code, _, _)| {
+                message_variables(code)
+                    .get(*id)
+                    .is_some_and(|v| v.contains(*name))
+            });
+            if !read {
+                errors.push(format!(
+                    "LOCALE_ONLY_VARIABLES: no locale reads ${name} in {id}"
+                ));
+            }
+        }
+        for (code, _, _) in SUPPORTED_LANGS {
+            for (id, names) in message_variables(code) {
+                let english = vars.get(&id).cloned().unwrap_or_default();
+                for name in names.difference(&english) {
+                    if !LOCALE_ONLY_VARIABLES.contains(&(id.as_str(), name.as_str())) {
+                        errors.push(format!("{code}: {id} reads ${name}, English does not"));
+                    }
+                }
+            }
+        }
+        let allowed = |key: &str, name: &str| LOCALE_ONLY_VARIABLES.contains(&(key, name));
+        let mut check = |file: String, key: String, passed: Passed| {
+            let Some(declared) = vars.get(&key) else {
+                return;
+            };
+            let (names, exact) = match passed {
+                Passed::Exactly(names) => (names, true),
+                Passed::AtLeast(names) => (names, false),
+            };
+            let given: std::collections::BTreeSet<String> = names.into_iter().collect();
+            let missing: Vec<&String> = declared.difference(&given).collect();
+            let unknown: Vec<&String> = given
+                .difference(declared)
+                .filter(|n| !allowed(&key, n))
+                .collect();
+            if !missing.is_empty() || (exact && !unknown.is_empty()) {
+                errors.push(format!("{file}: {key} reads {declared:?}, gets {given:?}"));
+            }
+        };
+        let mut checked = 0;
+        for path in template_files() {
+            let src = std::fs::read_to_string(&path).expect("template");
+            for (key, passed) in template_calls_with_args(&src) {
+                checked += 1;
+                check(path.display().to_string(), key, passed);
+            }
+        }
+        for path in rust_files() {
+            let src = std::fs::read_to_string(&path).expect("source");
+            for (key, passed) in rust_calls_with_args(&src) {
+                checked += 1;
+                check(path.display().to_string(), key, passed);
+            }
+        }
+        assert!(
+            checked > 1000,
+            "only {checked} calls found: the scanners broke"
+        );
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    /// One formatter for every length shown: short labels, long words with
+    /// the language's plurals, whole days as days, Polish few and many.
+    #[test]
+    fn durations_read_in_the_reader_language() {
+        assert_eq!(format_duration("en", 45), "45 min");
+        assert_eq!(format_duration("en", 120), "2 h");
+        assert_eq!(format_duration("en", 90), "1 h 30 min");
+        assert_eq!(format_duration("fr", 90), "1 h 30");
+        assert_eq!(format_duration("de", 90), "1 Std. 30 Min.");
+        assert_eq!(format_duration_long("en", 1), "1 minute");
+        assert_eq!(format_duration_long("en", 61), "1 hour 1 minute");
+        assert_eq!(format_duration_long("en", 150), "2 hours 30 minutes");
+        assert_eq!(format_duration_long("en", 1440), "1 day");
+        assert_eq!(format_duration_long("en", 2880), "2 days");
+        assert_eq!(format_duration_long("en", 1500), "25 hours");
+        assert_eq!(format_duration_long("pl", 2 * 60), "2 godziny");
+        assert_eq!(format_duration_long("pl", 5 * 60), "5 godzin");
+        assert_eq!(format_duration_long("pl", 22), "22 minuty");
+        assert_eq!(format_duration_long("ru", 1), "1 минута");
+        assert_eq!(format_duration_long("ru", 2 * 60), "2 часа");
+        assert_eq!(format_duration_long("ru", 5 * 60), "5 часов");
+        assert_eq!(format_duration_long("ru", 21), "21 минута");
+        assert_eq!(format_duration_long("ru", 2880), "2 дня");
+        assert_eq!(format_duration_long("de-formal", 1440), "1 Tag");
+        let mut env = Environment::new();
+        register(&mut env);
+        env.add_template("p", "{{ duration_label(m) }}, {{ duration_words(m) }}")
+            .expect("template");
+        let out = env
+            .get_template("p")
+            .expect("template")
+            .render(minijinja::context! { lang => "fr", m => 90 })
+            .expect("render");
+        assert_eq!(out, "1 h 30, 1 heure 30 minutes");
+    }
+
+    /// Cascade: no page or email names upstream's product, in any locale,
+    /// while identifiers a reader copies keep their spelling.
+    #[test]
+    fn upstream_strings_read_cascade() {
+        assert_eq!(
+            cascade_brand("so calrs can. (calrs calrs-Konto calrsi"),
+            "so Cascade can. (Cascade Cascade-Konto Cascade’i"
+        );
+        for kept in [
+            "calrs user create",
+            "svc-calrs@yourdomain",
+            "https://hooks.example.com/calrs.",
+            "X-Calrs-Signature",
+            "CALRS_BASE_URL",
+        ] {
+            assert_eq!(cascade_brand(kept), kept);
+        }
+        assert_eq!(translate("en", "email-signature", None), "— Cascade");
+        // cascade.ftl wins over main.ftl, in every locale that has the message.
+        for (code, _, _) in SUPPORTED_LANGS {
+            let help = translate(code, "admin-favicon-help", None);
+            assert!(help.contains("Cascade"), "{code}: {help}");
+        }
+        for (code, _, src) in SUPPORTED_LANGS {
+            for line in cascade_brand(src).lines().filter(|l| !l.starts_with('#')) {
+                for (at, _) in line.match_indices("calrs") {
+                    let identifier =
+                        line[..at].ends_with(['-', '/']) || line[at..].starts_with("calrs user ");
+                    assert!(identifier, "{code}: {line}");
+                }
+                assert!(!line.contains("cal.rs"), "{code}: {line}");
+            }
+        }
+    }
+
     /// Every shipped locale is complete: a key added to English without a
     /// value in some locale renders English inside an otherwise translated
     /// page, which is the kind of gap nobody reports and everybody sees.
@@ -805,7 +1779,9 @@ mod tests {
         let english = message_ids("en");
         let mut gaps = Vec::new();
         for (code, _, _) in SUPPORTED_LANGS {
-            if *code == DEFAULT_LANG {
+            // An overlay locale (de-formal) only carries the messages that differ
+            // from its parent and inherits the rest; its own checks are below.
+            if *code == DEFAULT_LANG || parent_lang(code).is_some() {
                 continue;
             }
             let have = message_ids(code);
@@ -834,21 +1810,19 @@ mod tests {
         let required: &[(&str, &[&str])] = &[
             ("pl", &["one", "few", "many"]),
             ("de", &["one", "other"]),
+            ("de-formal", &["one", "other"]),
             ("fr", &["one", "other"]),
             ("es", &["one", "other"]),
             ("it", &["one", "other"]),
             ("pt", &["one", "other"]),
             ("et", &["one", "other"]),
             ("nl", &["one", "other"]),
+            ("ru", &["one", "few", "many"]),
         ];
-        let plural_keys: Vec<&str> = SUPPORTED_LANGS
-            .iter()
-            .find(|(c, _, _)| *c == "en")
-            .map(|(_, _, src)| *src)
-            .unwrap_or("")
-            .split("\n\n")
-            .filter(|block| block.contains(" ->"))
-            .filter_map(|block| block.lines().next()?.split(" =").next())
+        let plural_keys: Vec<&str> = message_values("en")
+            .into_iter()
+            .filter(|(_, value)| value.contains(" ->"))
+            .map(|(id, _)| id)
             .collect();
         assert!(
             !plural_keys.is_empty(),
@@ -857,17 +1831,14 @@ mod tests {
 
         let mut problems = Vec::new();
         for (lang, cats) in required {
-            let src = SUPPORTED_LANGS
-                .iter()
-                .find(|(c, _, _)| c == lang)
-                .map(|(_, _, src)| *src)
-                .unwrap_or("");
+            let values = message_values(lang);
             for key in &plural_keys {
-                let Some(block) = src
-                    .split("\n\n")
-                    .find(|b| b.starts_with(&format!("{key} =")))
-                else {
-                    problems.push(format!("{lang}: {key} missing"));
+                let Some(block) = values.get(key) else {
+                    // An overlay locale inherits the message from its parent,
+                    // which is checked in its own right.
+                    if parent_lang(lang).is_none() {
+                        problems.push(format!("{lang}: {key} missing"));
+                    }
                     continue;
                 };
                 for cat in *cats {
@@ -885,6 +1856,168 @@ mod tests {
             "plural category gaps:\n{}",
             problems.join("\n")
         );
+    }
+
+    /// The formal file is an overlay on `de`: each override belongs to a
+    /// German message that still exists, keeps that message's placeables, and
+    /// actually differs from it (a copy would only hide later `de` fixes).
+    #[test]
+    fn german_formal_overrides_match_german() {
+        let informal = message_values("de");
+        let formal = message_values("de-formal");
+        assert!(!formal.is_empty(), "de-formal has no overrides");
+        let placeables = |v: &str| -> std::collections::BTreeSet<String> {
+            v.split('$')
+                .skip(1)
+                .map(|rest| {
+                    rest.chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                        .collect()
+                })
+                .collect()
+        };
+        let mut problems = Vec::new();
+        for (id, value) in &formal {
+            match informal.get(id) {
+                None => problems.push(format!("{id}: not a de message (orphaned override)")),
+                Some(de) if de == value => problems.push(format!("{id}: identical to de, drop it")),
+                Some(de) if placeables(de) != placeables(value) => problems.push(format!(
+                    "{id}: placeables differ from de ({:?} vs {:?})",
+                    placeables(value),
+                    placeables(de)
+                )),
+                Some(_) => {}
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "de-formal overrides out of step with de:\n{}",
+            problems.join("\n")
+        );
+    }
+
+    /// The words a reader sees in a Fluent value, for the register guard:
+    /// placeables (`{ $name }`) and HTML tags are dropped, but the text of each
+    /// variant of a select expression (`{ $count -> [one] … *[other] … }`) is
+    /// kept, since one of them is what the reader gets.
+    fn reader_text(value: &str) -> String {
+        enum Mode {
+            Text,
+            Expr,
+            Variants,
+        }
+        // A continuation line starting a new variant: `[key]` or `*[key]`.
+        let starts_variant = |rest: &[char]| {
+            let rest: String = rest.iter().collect();
+            let rest = rest.trim_start_matches([' ', '\t']);
+            rest.starts_with('[') || rest.starts_with("*[")
+        };
+        let chars: Vec<char> = value.chars().collect();
+        let mut stack = vec![Mode::Text];
+        let mut out = String::new();
+        let mut in_tag = false;
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            match stack.last() {
+                Some(Mode::Text) => match c {
+                    '{' => stack.push(Mode::Expr),
+                    // Closes the select expression this variant belongs to.
+                    '}' if stack.len() > 1 => {
+                        stack.truncate(stack.len() - 2);
+                        out.push(' ');
+                    }
+                    '\n' if stack.len() > 1 && starts_variant(&chars[i + 1..]) => {
+                        stack.pop();
+                        out.push(' ');
+                    }
+                    '<' => in_tag = true,
+                    '>' => in_tag = false,
+                    _ if !in_tag => out.push(c),
+                    _ => {}
+                },
+                Some(Mode::Expr) => match c {
+                    '-' if chars.get(i + 1) == Some(&'>') => {
+                        stack.pop();
+                        stack.push(Mode::Variants);
+                        i += 1;
+                    }
+                    '{' => stack.push(Mode::Expr),
+                    '}' => {
+                        stack.pop();
+                    }
+                    _ => {}
+                },
+                Some(Mode::Variants) => match c {
+                    '[' => {
+                        while i < chars.len() && chars[i] != ']' {
+                            i += 1;
+                        }
+                        stack.push(Mode::Text);
+                        out.push(' ');
+                    }
+                    '}' => {
+                        stack.pop();
+                    }
+                    _ => {}
+                },
+                None => break,
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn reader_text_keeps_variant_text_and_drops_placeables() {
+        assert_eq!(
+            reader_text("Hallo { $name }, <strong>willkommen</strong>"),
+            "Hallo , willkommen"
+        );
+        let plural = reader_text(
+            "{ $count ->\n[one] Du hast { $count } Buchung.\n*[other] Du hast { $count } Buchungen.\n}",
+        );
+        assert!(plural.contains("Du hast  Buchung."), "{plural:?}");
+        assert!(plural.contains("Du hast  Buchungen."), "{plural:?}");
+        assert!(
+            !plural.contains("count") && !plural.contains("other"),
+            "{plural:?}"
+        );
+        // Text after the select expression is still read.
+        assert!(reader_text("{ $n -> [one] a *[other] b } danach").ends_with("danach"));
+    }
+
+    /// Message id -> value source (continuation lines included) of a locale.
+    fn message_values(lang: &str) -> std::collections::BTreeMap<&'static str, String> {
+        let src = SUPPORTED_LANGS
+            .iter()
+            .find(|(code, _, _)| *code == lang)
+            .map(|(_, _, src)| *src)
+            .unwrap_or("");
+        let ids: std::collections::HashSet<&str> = message_ids(lang).into_iter().collect();
+        let mut out = std::collections::BTreeMap::new();
+        let mut current: Option<(&'static str, String)> = None;
+        for line in src.lines() {
+            let id = line.split(" =").next().unwrap_or("");
+            if ids.contains(id) && line.starts_with(id) {
+                if let Some((k, v)) = current.take() {
+                    out.insert(k, v);
+                }
+                let value = line[id.len()..].trim_start_matches(" =").trim_start();
+                current = Some((id, value.to_string()));
+            } else if line.starts_with(char::is_whitespace) && !line.trim().is_empty() {
+                if let Some((_, v)) = current.as_mut() {
+                    v.push('\n');
+                    v.push_str(line.trim());
+                }
+            } else if let Some((k, v)) = current.take() {
+                out.insert(k, v);
+            }
+        }
+        if let Some((k, v)) = current {
+            out.insert(k, v);
+        }
+        out
     }
 
     /// Message ids declared in a locale's bundle, read from the .ftl source

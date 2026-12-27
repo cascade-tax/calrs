@@ -5,20 +5,30 @@
 //! and parses the response with helpers from [`super::parse`]. Operations are
 //! kept narrow on purpose — calrs only exercises a small slice of the EWS
 //! surface.
+//!
+//! All helpers take an `impersonate_email: Option<&str>`. When `Some`, the
+//! request is run against that mailbox via the `t:ExchangeImpersonation` SOAP
+//! header: the connecting `username` must be a service account holding the
+//! `ApplicationImpersonation` RBAC role.
 
 use anyhow::{bail, Context, Result};
 
 use super::parse::{
-    parse_calendar_items_response, parse_create_item_response, parse_find_folder_response,
-    parse_get_item_response, parse_sync_folder_items_response, EwsCalendarFolder, EwsCalendarItem,
-    EwsSyncDelta,
+    parse_calendar_items_response, parse_create_item_response, parse_delete_item_response,
+    parse_find_folder_page, parse_get_folder_response, parse_get_item_response,
+    parse_sync_folder_items_response, EwsCalendarFolder, EwsCalendarItem, EwsSyncDelta,
 };
-use super::soap::{escape, post_soap};
+use super::soap::{escape, post_soap, post_soap_skipping};
 
 /// Issue a `GetFolder` against `inbox` to confirm that the credentials are
 /// valid and the endpoint speaks EWS. The folder is purely a convenience pick
 /// — every Exchange mailbox has it.
-pub async fn check_connection(endpoint: &str, username: &str, password: &str) -> Result<bool> {
+pub async fn check_connection(
+    endpoint: &str,
+    username: &str,
+    password: &str,
+    impersonate_email: Option<&str>,
+) -> Result<bool> {
     let body = r#"    <m:GetFolder>
       <m:FolderShape>
         <t:BaseShape>IdOnly</t:BaseShape>
@@ -28,25 +38,63 @@ pub async fn check_connection(endpoint: &str, username: &str, password: &str) ->
       </m:FolderIds>
     </m:GetFolder>
 "#;
-    let resp = post_soap(endpoint, username, password, body, false).await?;
-    // post_soap already raises on SOAP faults; we only need to confirm the
-    // response carries a real folder reference (or, as a softer fallback, the
-    // standard Success class) before declaring the endpoint EWS-compatible.
-    if resp.contains("FolderId") || resp.contains("ResponseClass=\"Success\"") {
-        Ok(true)
-    } else {
-        bail!("EWS GetFolder returned no FolderId — server may not be EWS-compatible")
+    let resp = post_soap(endpoint, username, password, body, false, impersonate_email).await?;
+    // post_soap already raises on SOAP faults; the reply must still be a
+    // successful GetFolder before the endpoint counts as EWS-compatible.
+    match parse_get_folder_response(&resp) {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            bail!("EWS GetFolder answer unreadable, the server may not be EWS-compatible: {e}")
+        }
     }
 }
 
+/// The id of the mailbox's default calendar: the well-known `calendar`
+/// folder. Its display name depends on the mailbox's language, so it is
+/// resolved by id and never by name.
+pub async fn default_calendar_folder_id(
+    endpoint: &str,
+    username: &str,
+    password: &str,
+    impersonate_email: Option<&str>,
+) -> Result<Option<String>> {
+    let body = r#"    <m:GetFolder>
+      <m:FolderShape>
+        <t:BaseShape>IdOnly</t:BaseShape>
+      </m:FolderShape>
+      <m:FolderIds>
+        <t:DistinguishedFolderId Id="calendar" />
+      </m:FolderIds>
+    </m:GetFolder>
+"#;
+    let resp = post_soap(endpoint, username, password, body, false, impersonate_email).await?;
+    parse_get_folder_response(&resp)
+}
+
+/// Folders asked for per FindFolder page.
+const FOLDER_PAGE: usize = 100;
+/// Pages read at most: a mailbox with more calendar folders than this is
+/// refused as an incomplete listing rather than read in part.
+const FOLDER_PAGES_MAX: usize = 20;
+
 /// Enumerate the user's calendar folders by walking down from
 /// `msgfolderroot`. We restrict to `IPF.Appointment` containers.
+///
+/// Read page by page (`IndexedPageFolderView`) until the server says the
+/// last folder is in: a listing cut short would make the sync count the
+/// folders after the cut as missing. A server that never says it is done
+/// within `FOLDER_PAGES_MAX` pages fails the listing.
 pub async fn list_calendar_folders(
     endpoint: &str,
     username: &str,
     password: &str,
+    impersonate_email: Option<&str>,
 ) -> Result<Vec<EwsCalendarFolder>> {
-    let body = r#"    <m:FindFolder Traversal="Deep">
+    let mut folders = Vec::new();
+    for page in 0..FOLDER_PAGES_MAX {
+        let offset = page * FOLDER_PAGE;
+        let body = format!(
+            r#"    <m:FindFolder Traversal="Deep">
       <m:FolderShape>
         <t:BaseShape>Default</t:BaseShape>
         <t:AdditionalProperties>
@@ -54,6 +102,7 @@ pub async fn list_calendar_folders(
           <t:FieldURI FieldURI="folder:DisplayName" />
         </t:AdditionalProperties>
       </m:FolderShape>
+      <m:IndexedPageFolderView MaxEntriesReturned="{FOLDER_PAGE}" Offset="{offset}" BasePoint="Beginning" />
       <m:Restriction>
         <t:IsEqualTo>
           <t:FieldURI FieldURI="folder:FolderClass" />
@@ -66,9 +115,30 @@ pub async fn list_calendar_folders(
         <t:DistinguishedFolderId Id="msgfolderroot" />
       </m:ParentFolderIds>
     </m:FindFolder>
-"#;
-    let resp = post_soap(endpoint, username, password, body, false).await?;
-    parse_find_folder_response(&resp)
+"#
+        );
+        let resp = post_soap(
+            endpoint,
+            username,
+            password,
+            &body,
+            false,
+            impersonate_email,
+        )
+        .await?;
+        let (mut batch, includes_last) = parse_find_folder_page(&resp)?;
+        let got = batch.len();
+        folders.append(&mut batch);
+        // A server that does not say (older Exchange, a test double) is
+        // taken at its word that one answer is the whole listing.
+        if includes_last.unwrap_or(true) || got == 0 {
+            return Ok(folders);
+        }
+    }
+    bail!(
+        "EWS FindFolder: more than {} calendar folders, listing incomplete",
+        FOLDER_PAGE * FOLDER_PAGES_MAX
+    )
 }
 
 /// Fetch every calendar item in a folder. Uses paging
@@ -79,9 +149,18 @@ pub async fn list_items(
     username: &str,
     password: &str,
     folder_id: &str,
+    impersonate_email: Option<&str>,
 ) -> Result<Vec<EwsCalendarItem>> {
-    let (items, _complete) =
-        list_items_window(endpoint, username, password, folder_id, None, None).await?;
+    let (items, _complete) = list_items_window(
+        endpoint,
+        username,
+        password,
+        folder_id,
+        None,
+        None,
+        impersonate_email,
+    )
+    .await?;
     Ok(items)
 }
 
@@ -98,6 +177,7 @@ pub async fn list_items_in_window(
     folder_id: &str,
     start_utc: &str,
     end_utc: &str,
+    impersonate_email: Option<&str>,
 ) -> Result<(Vec<EwsCalendarItem>, bool)> {
     list_items_window(
         endpoint,
@@ -106,6 +186,7 @@ pub async fn list_items_in_window(
         folder_id,
         Some(start_utc),
         Some(end_utc),
+        impersonate_email,
     )
     .await
 }
@@ -122,6 +203,7 @@ pub async fn list_all_items_in_window(
     folder_id: &str,
     start: chrono::DateTime<chrono::Utc>,
     end: chrono::DateTime<chrono::Utc>,
+    impersonate_email: Option<&str>,
 ) -> Result<Vec<EwsCalendarItem>> {
     collect_calendar_view(
         start,
@@ -135,6 +217,7 @@ pub async fn list_all_items_in_window(
                 folder_id,
                 Some(&s.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
                 Some(&e.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                impersonate_email,
             )
             .await
         },
@@ -194,6 +277,7 @@ async fn list_items_window(
     folder_id: &str,
     start_utc: Option<&str>,
     end_utc: Option<&str>,
+    impersonate_email: Option<&str>,
 ) -> Result<(Vec<EwsCalendarItem>, bool)> {
     let mut all = Vec::new();
     let mut offset: u32 = 0;
@@ -237,7 +321,9 @@ async fn list_items_window(
 "#,
             folder = escape(folder_id),
         );
-        let resp = match post_soap(endpoint, username, password, &body, true).await {
+        let resp = match post_soap(endpoint, username, password, &body, true, impersonate_email)
+            .await
+        {
             // A server whose find limit is below what was asked may refuse a
             // busy window outright instead of cutting it short: that window
             // is incomplete, and smaller ones may still be read.
@@ -306,13 +392,15 @@ fn calendar_view_complete(
 }
 
 /// Fetch the MIME (RFC 5322 + iCalendar) representation of one or more items.
-/// Returns the items in the same order, dropping any that the server failed
-/// to retrieve.
+/// Returns the items in the same order, dropping any the server reports gone
+/// (`ErrorItemNotFound`: deleted since it was listed). Any other per-message
+/// error fails the call.
 pub async fn get_items_mime(
     endpoint: &str,
     username: &str,
     password: &str,
     item_ids: &[&str],
+    impersonate_email: Option<&str>,
 ) -> Result<Vec<(String, String)>> {
     if item_ids.is_empty() {
         return Ok(Vec::new());
@@ -339,7 +427,16 @@ pub async fn get_items_mime(
     </m:GetItem>
 "#,
     );
-    let resp = post_soap(endpoint, username, password, &body, true).await?;
+    let resp = post_soap_skipping(
+        endpoint,
+        username,
+        password,
+        &body,
+        true,
+        impersonate_email,
+        &[super::parse::ITEM_GONE],
+    )
+    .await?;
     parse_get_item_response(&resp)
 }
 
@@ -355,6 +452,7 @@ pub async fn create_item_from_ics(
     password: &str,
     folder_id: &str,
     ics: &str,
+    impersonate_email: Option<&str>,
 ) -> Result<String> {
     use base64::Engine;
     let mime = base64::engine::general_purpose::STANDARD.encode(ics.as_bytes());
@@ -373,7 +471,7 @@ pub async fn create_item_from_ics(
 "#,
         folder = escape(folder_id),
     );
-    let resp = post_soap(endpoint, username, password, &body, true).await?;
+    let resp = post_soap(endpoint, username, password, &body, true, impersonate_email).await?;
     let item_id = parse_create_item_response(&resp)?;
     Ok(item_id)
 }
@@ -392,6 +490,7 @@ pub async fn find_items_by_uid(
     password: &str,
     folder_id: &str,
     uid: &str,
+    impersonate_email: Option<&str>,
 ) -> Result<Vec<String>> {
     let body = format!(
         r#"    <m:FindItem Traversal="Shallow">
@@ -414,7 +513,16 @@ pub async fn find_items_by_uid(
         uid = escape(uid),
         folder = escape(folder_id),
     );
-    let resp = match post_soap(endpoint, username, password, &body, false).await {
+    let resp = match post_soap(
+        endpoint,
+        username,
+        password,
+        &body,
+        false,
+        impersonate_email,
+    )
+    .await
+    {
         Ok(resp) => resp,
         Err(e) if is_unsupported_restriction_fault(&e.to_string()) => {
             tracing::info!(
@@ -423,7 +531,12 @@ pub async fn find_items_by_uid(
                 "EWS refused the calendar:UID restriction, scanning a CalendarView instead"
             );
             return find_items_by_uid_in_calendar_view(
-                endpoint, username, password, folder_id, uid,
+                endpoint,
+                username,
+                password,
+                folder_id,
+                uid,
+                impersonate_email,
             )
             .await;
         }
@@ -482,6 +595,7 @@ async fn find_items_by_uid_in_calendar_view(
     password: &str,
     folder_id: &str,
     uid: &str,
+    impersonate_email: Option<&str>,
 ) -> Result<Vec<String>> {
     let now = chrono::Utc::now();
     let start = now - chrono::Duration::days(UID_SCAN_PAST_DAYS);
@@ -499,6 +613,7 @@ async fn find_items_by_uid_in_calendar_view(
                 folder_id,
                 &s.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
                 &e.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                impersonate_email,
             )
             .await
         },
@@ -560,15 +675,12 @@ where
 
 /// Item ids whose `calendar:UID` equals `uid`, deduplicated in order. A
 /// CalendarView lists each occurrence of a recurring series separately, and
-/// overlapping requests can return the same single item twice.
+/// overlapping requests can return the same single item twice. The parser
+/// decodes entities, so the UID compares as written.
 fn item_ids_with_uid(items: &[EwsCalendarItem], uid: &str) -> Vec<String> {
-    let escaped = escape(uid);
     let mut ids: Vec<String> = Vec::new();
     for item in items {
-        let matches = item
-            .uid
-            .as_deref()
-            .is_some_and(|u| u == uid || u == escaped);
+        let matches = item.uid.as_deref() == Some(uid);
         if matches && !ids.contains(&item.item_id) {
             ids.push(item.item_id.clone());
         }
@@ -584,6 +696,7 @@ pub async fn delete_item(
     username: &str,
     password: &str,
     item_id: &str,
+    impersonate_email: Option<&str>,
 ) -> Result<()> {
     let body = format!(
         r#"    <m:DeleteItem DeleteType="HardDelete" SendMeetingCancellations="SendToNone">
@@ -594,8 +707,16 @@ pub async fn delete_item(
 "#,
         id = escape(item_id),
     );
-    let _ = post_soap(endpoint, username, password, &body, false).await?;
-    Ok(())
+    let resp = post_soap(
+        endpoint,
+        username,
+        password,
+        &body,
+        false,
+        impersonate_email,
+    )
+    .await?;
+    parse_delete_item_response(&resp)
 }
 
 /// Run a delta sync (`SyncFolderItems`).
@@ -612,6 +733,7 @@ pub async fn sync_folder_items(
     password: &str,
     folder_id: &str,
     sync_state: Option<&str>,
+    impersonate_email: Option<&str>,
 ) -> Result<EwsSyncDelta> {
     const MAX_SYNC_PAGES: usize = 200;
     let mut state = sync_state.map(str::to_string);
@@ -638,7 +760,7 @@ pub async fn sync_folder_items(
 "#,
             folder = escape(folder_id),
         );
-        let resp = post_soap(endpoint, username, password, &body, true).await?;
+        let resp = post_soap(endpoint, username, password, &body, true, impersonate_email).await?;
         let page = parse_sync_folder_items_response(&resp)
             .context("failed to parse SyncFolderItems response")?;
 
@@ -667,7 +789,7 @@ pub async fn sync_folder_items(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ews::soap::{extract_soap_fault, SOAP_FAULT_PREFIX};
+    use crate::ews::soap::{read_reply, SOAP_FAULT_PREFIX};
 
     /// The response from #179, trimmed to the parts `post_soap` reads.
     const UNSUPPORTED_PATH_RESPONSE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -687,9 +809,33 @@ mod tests {
 
     #[test]
     fn unsupported_path_fault_triggers_the_fallback() {
-        let fault = extract_soap_fault(UNSUPPORTED_PATH_RESPONSE).expect("a fault");
-        let message = format!("{SOAP_FAULT_PREFIX}{fault}");
+        let err = read_reply(reqwest::StatusCode::OK, UNSUPPORTED_PATH_RESPONSE, "e")
+            .expect_err("a fault");
+        let message = err.to_string();
+        assert!(message.starts_with(SOAP_FAULT_PREFIX), "{message}");
         assert!(is_unsupported_restriction_fault(&message), "{message}");
+    }
+
+    /// The find limit refusal, as Exchange writes it, is recognised from the
+    /// error `post_soap` raises for it.
+    #[test]
+    fn find_count_limit_fault_is_recognised_from_the_reply() {
+        let xml = UNSUPPORTED_PATH_RESPONSE
+            .replace(
+                "ErrorUnsupportedPathForQuery",
+                "ErrorExceededFindCountLimit",
+            )
+            .replace(
+                "Die Eigenschaft darf nicht mit diesem Einschränkungstyp verwendet werden.",
+                "The number of items exceeded the limit &amp; was refused.",
+            );
+        let err = read_reply(reqwest::StatusCode::OK, &xml, "e").expect_err("a fault");
+        assert_eq!(
+            err.to_string(),
+            format!("{SOAP_FAULT_PREFIX}ErrorExceededFindCountLimit: The number of items exceeded the limit & was refused.")
+        );
+        assert!(is_find_limit_fault(&err.to_string()));
+        assert!(!is_unsupported_restriction_fault(&err.to_string()));
     }
 
     #[test]
@@ -864,8 +1010,14 @@ mod tests {
 <t:CalendarItem><t:ItemId Id="AAA" ChangeKey="x"/><t:UID>keep@calrs</t:UID></t:CalendarItem>
 <t:CalendarItem><t:ItemId Id="BBB" ChangeKey="y"/><t:UID>drop@calrs</t:UID></t:CalendarItem>
 </t:Items></m:RootFolder></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse>"#;
-        let page = parse_calendar_items_response(xml).unwrap();
+        let page =
+            parse_calendar_items_response(&crate::xml::parse(xml).unwrap().unwrap()).unwrap();
         assert_eq!(item_ids_with_uid(&page.items, "keep@calrs"), ["AAA"]);
+        // A UID with an entity in it is matched decoded.
+        let xml = xml.replace("keep@calrs", "a&amp;b@calrs");
+        let page =
+            parse_calendar_items_response(&crate::xml::parse(&xml).unwrap().unwrap()).unwrap();
+        assert_eq!(item_ids_with_uid(&page.items, "a&b@calrs"), ["AAA"]);
     }
 
     /// A fake CalendarView reporting whether it returned everything, like

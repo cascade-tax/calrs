@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+
+use anyhow::{anyhow, Result};
+use zeroize::Zeroizing;
 
 use chrono::{NaiveDate, NaiveDateTime};
 use chrono_tz::Tz;
@@ -19,7 +22,9 @@ pub fn parse_ical_datetime(s: &str) -> Option<NaiveDateTime> {
     let s = s.strip_suffix('Z').unwrap_or(s);
     NaiveDateTime::parse_from_str(s, "%Y%m%dT%H%M%S")
         .ok()
+        .or_else(|| NaiveDateTime::parse_from_str(s, "%Y%m%dT%H%M%S%.f").ok())
         .or_else(|| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok())
+        .or_else(|| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f").ok())
         .or_else(|| {
             NaiveDate::parse_from_str(s, "%Y%m%d")
                 .ok()
@@ -52,6 +57,39 @@ pub fn split_vevents(ical: &str) -> Vec<String> {
         blocks.push(ical.to_string());
     }
     blocks
+}
+
+/// Rewrite bare CR (Kerio Connect) and bare LF line endings as CRLF, the
+/// RFC 5545 form. The line readers split with `str::lines()`, which only
+/// knows `\n`: a CR-only resource reads as one line and none of its fields
+/// are found, so the events sync but never block a slot. Applied where iCal
+/// enters calrs (CalDAV responses, resource feeds), so everything stored and
+/// parsed afterwards is CRLF.
+pub fn normalize_line_endings(ical: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = ical.as_bytes();
+    let conforming = bytes.iter().enumerate().all(|(i, &b)| match b {
+        b'\r' => bytes.get(i + 1) == Some(&b'\n'),
+        b'\n' => i > 0 && bytes[i - 1] == b'\r',
+        _ => true,
+    });
+    if conforming {
+        return std::borrow::Cow::Borrowed(ical);
+    }
+    let mut out = String::with_capacity(ical.len() + ical.len() / 32);
+    let mut chars = ical.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push_str("\r\n");
+            }
+            '\n' => out.push_str("\r\n"),
+            c => out.push(c),
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Undo RFC 5545 §3.1 line folding: a CRLF (or a bare LF, which some
@@ -225,7 +263,9 @@ pub fn convert_event_to_tz(
 /// Only allows inline elements: links, bold, italic, strikethrough, inline code.
 /// Block-level elements (headings, lists, images, code blocks) are stripped.
 /// All HTML tags in the input are escaped by pulldown-cmark.
-/// Links get `target="_blank"` and `rel="noopener noreferrer"` for safety.
+/// Links get `target="_blank"` and `rel="noopener noreferrer"` for safety, and
+/// only http, https, mailto and relative destinations stay links: any other
+/// scheme (`javascript:`, `data:`, …) keeps its text but loses the link.
 pub fn render_inline_markdown(text: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -264,6 +304,20 @@ pub fn render_inline_markdown(text: &str) -> String {
         )
     });
 
+    // A link whose destination could run code in the reader's browser keeps
+    // its text but not the link. End events carry no destination, so a stack
+    // remembers which Start was dropped.
+    let mut dropped_links: Vec<bool> = Vec::new();
+    let filtered = filtered.filter(move |event| match event {
+        Event::Start(Tag::Link { dest_url, .. }) => {
+            let keep = is_safe_link_destination(dest_url);
+            dropped_links.push(!keep);
+            keep
+        }
+        Event::End(TagEnd::Link) => !dropped_links.pop().unwrap_or(false),
+        _ => true,
+    });
+
     let mut html = String::new();
     pulldown_cmark::html::push_html(&mut html, filtered);
 
@@ -291,6 +345,24 @@ pub fn render_inline_markdown(text: &str) -> String {
         .to_string()
 }
 
+/// Whether a Markdown link destination may become an `href` on a public page:
+/// http, https and mailto, or a relative link (no scheme). Browsers ignore
+/// whitespace and control characters inside a scheme (`java\tscript:`), so
+/// those are dropped before the scheme is read.
+fn is_safe_link_destination(dest: &str) -> bool {
+    let cleaned: String = dest
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    match cleaned.find([':', '/', '?', '#']) {
+        Some(i) if cleaned[i..].starts_with(':') => matches!(
+            cleaned[..i].to_ascii_lowercase().as_str(),
+            "http" | "https" | "mailto"
+        ),
+        _ => true,
+    }
+}
+
 pub fn prompt(label: &str) -> String {
     print!("{}: ", label);
     io::stdout().flush().unwrap();
@@ -299,8 +371,66 @@ pub fn prompt(label: &str) -> String {
     input.trim().to_string()
 }
 
-pub fn prompt_password(label: &str) -> String {
-    rpassword::prompt_password(format!("{}: ", label)).unwrap_or_default()
+/// SQL condition matching rows whose `column` starts with a user-typed ID
+/// prefix, ignoring ASCII case. Bind the prefix twice. Never use `LIKE` for
+/// this: `%`, `_` or an empty prefix would match every row.
+pub fn id_prefix_condition(column: &str) -> String {
+    format!("lower(substr({column}, 1, length(?))) = lower(?)")
+}
+
+/// Picks the one ID a user-typed prefix designates among `matches`, the IDs
+/// found with [`id_prefix_condition`]. An exact ID wins; an empty prefix, no
+/// match or several matches is an error, so a CLI command never acts on
+/// whichever row the database returns first, and a script sees a failed exit
+/// status. `what` names the kind of row in the messages ("source").
+pub fn pick_id_by_prefix(prefix: &str, mut matches: Vec<String>, what: &str) -> Result<String> {
+    if prefix.is_empty() {
+        return Err(anyhow!("give a {what} ID"));
+    }
+    if let Some(exact) = matches.iter().find(|id| id.eq_ignore_ascii_case(prefix)) {
+        return Ok(exact.clone());
+    }
+    match matches.len() {
+        0 => Err(anyhow!("No {what} found matching '{prefix}'")),
+        1 => Ok(matches.pop().unwrap()),
+        n => Err(anyhow!(
+            "'{prefix}' matches {n} {what}s, give more of the ID"
+        )),
+    }
+}
+
+/// Reads a secret for a CLI command: all of stdin when `from_stdin` (the
+/// `--password-stdin` flag, as in `docker login`), otherwise the terminal with
+/// echo off. With no terminal and no `--password-stdin` this is an error: a
+/// secret that could not be read must never be stored as an empty one.
+pub fn read_secret(label: &str, from_stdin: bool) -> Result<Zeroizing<String>> {
+    if from_stdin {
+        return secret_from_reader(io::stdin().lock());
+    }
+    rpassword::prompt_password(format!("{}: ", label))
+        .map(Zeroizing::new)
+        .map_err(|e| {
+            anyhow!(
+                "could not read the {} from a terminal ({}); pipe it with --password-stdin",
+                label.to_lowercase(),
+                e
+            )
+        })
+}
+
+/// A secret piped on stdin: everything that was read, minus one trailing line
+/// break, so `echo "$PW" | calrs …` and a file without a final newline give
+/// the same secret.
+fn secret_from_reader(mut reader: impl Read) -> Result<Zeroizing<String>> {
+    let mut secret = Zeroizing::new(String::new());
+    reader.read_to_string(&mut secret)?;
+    if secret.ends_with('\n') {
+        secret.pop();
+        if secret.ends_with('\r') {
+            secret.pop();
+        }
+    }
+    Ok(secret)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -316,11 +446,28 @@ struct IcalDuration {
 ///
 /// Calendar days are applied before elapsed hours/minutes/seconds, in
 /// `zone`, the event's resolved timezone (`None` for floating and UTC
-/// times). Existing DTEND values are returned unchanged. An all-day event
-/// with neither lasts one day (RFC 5545 §3.6.1).
+/// times). An all-day event with neither lasts one day (RFC 5545 §3.6.1).
+///
+/// The end is stored beside the start and read in the start's zone, so a
+/// DTEND written in another zone is converted to it (#455); the DTEND TZID
+/// is resolved by its name here. Sync passes the zone its `VTIMEZONE`
+/// resolves to through [`extract_vevent_end_in`].
 pub fn extract_vevent_end(vevent: &str, zone: Option<Tz>) -> Option<String> {
+    let end_zone =
+        extract_vevent_tzid(vevent, "DTEND").and_then(|t| crate::tzid::resolve_or_offset(&t));
+    extract_vevent_end_in(vevent, zone, end_zone)
+}
+
+/// [`extract_vevent_end`] with the DTEND zone already resolved (`None` for a
+/// floating end, or a TZID nothing resolves).
+pub fn extract_vevent_end_in(
+    vevent: &str,
+    zone: Option<Tz>,
+    end_zone: Option<Tz>,
+) -> Option<String> {
     if let Some(end) = extract_vevent_field(vevent, "DTEND") {
-        return Some(end);
+        let start = extract_vevent_field(vevent, "DTSTART").unwrap_or_default();
+        return Some(end_in_start_zone(&start, end, zone, end_zone));
     }
 
     let start = extract_vevent_field(vevent, "DTSTART")?;
@@ -359,25 +506,10 @@ pub fn extract_vevent_end(vevent: &str, zone: Option<Tz>) -> Option<String> {
     let zone = zone.filter(|_| !start.ends_with('Z'));
     let end_dt = match zone {
         Some(tz) => {
-            use chrono::{Offset, TimeZone};
-
-            // Earliest selects the first occurrence of an ambiguous local
-            // time. A time skipped by a spring-forward change takes the
-            // offset from before the change (RFC 5545 §3.3.5).
-            let zoned = match tz.from_local_datetime(&after_days).earliest() {
-                Some(zoned) => zoned,
-                None => {
-                    let before = tz
-                        .from_local_datetime(&(after_days - chrono::Duration::hours(3)))
-                        .earliest()?
-                        .offset()
-                        .fix();
-                    tz.from_utc_datetime(&(after_days - before))
-                }
-            };
-
             // Elapsed-time addition respects any DST transition.
-            zoned.checked_add_signed(elapsed)?.naive_local()
+            localize(tz, after_days)?
+                .checked_add_signed(elapsed)?
+                .naive_local()
         }
         None => {
             // Floating time: no timezone conversion is possible.
@@ -397,6 +529,88 @@ pub fn extract_vevent_end(vevent: &str, zone: Option<Tz>) -> Option<String> {
     }
 
     Some(end)
+}
+
+/// `local` in `tz`. Earliest selects the first occurrence of an ambiguous
+/// local time. A time skipped by a spring-forward change takes the offset
+/// from before the change (RFC 5545 §3.3.5).
+fn localize(tz: Tz, local: NaiveDateTime) -> Option<chrono::DateTime<Tz>> {
+    use chrono::{Offset, TimeZone};
+
+    match tz.from_local_datetime(&local).earliest() {
+        Some(zoned) => Some(zoned),
+        None => {
+            let before = tz
+                .from_local_datetime(&(local - chrono::Duration::hours(3)))
+                .earliest()?
+                .offset()
+                .fix();
+            Some(tz.from_utc_datetime(&(local - before)))
+        }
+    }
+}
+
+/// A DTEND as the start's zone reads it (#455). `13:30 UTC` after a start
+/// in Zurich in November is `14:30`. A `Z` value is UTC whatever TZID sits
+/// beside it. Kept as written when both sides are in the same zone, when
+/// either has no zone calrs can convert from (floating, unresolved TZID),
+/// and for dates: there is no instant to convert then.
+fn end_in_start_zone(start: &str, end: String, zone: Option<Tz>, end_zone: Option<Tz>) -> String {
+    let utc_or = |value: &str, zone: Option<Tz>| {
+        if value.ends_with('Z') {
+            Some(Tz::UTC)
+        } else {
+            zone
+        }
+    };
+    let (Some(start_tz), Some(end_tz)) = (utc_or(start, zone), utc_or(&end, end_zone)) else {
+        return end;
+    };
+    if start_tz == end_tz || !start.contains('T') || !end.contains('T') {
+        return end;
+    }
+    let Some(instant) = parse_ical_datetime(&end).and_then(|local| localize(end_tz, local)) else {
+        return end;
+    };
+    let mut converted = instant.with_timezone(&start_tz).naive_local();
+    // Every reader takes a wall time repeated by a fall-back change as its
+    // first occurrence. An end on the second one would read an hour early,
+    // so it moves to the first wall time that reads at or after it: the
+    // event may block up to the end of the repeated hour, never less.
+    for _ in 0..24 * 60 {
+        if localize(start_tz, converted).is_some_and(|read| read >= instant) {
+            break;
+        }
+        // On whole minutes, so the end stops at the hour's boundary.
+        use chrono::Timelike;
+        converted = converted
+            .with_second(0)
+            .and_then(|t| t.with_nanosecond(0))
+            .unwrap_or(converted)
+            + chrono::Duration::minutes(1);
+    }
+    let format = if end.contains('-') {
+        "%Y-%m-%dT%H:%M:%S"
+    } else {
+        "%Y%m%dT%H%M%S"
+    };
+    let mut out = converted.format(format).to_string();
+    if start.ends_with('Z') {
+        out.push('Z');
+    }
+    out
+}
+
+/// A positive RFC 5545 duration (`PT1H30M`, `P1D`) as elapsed time, days
+/// counted as 24 hours. None when malformed.
+pub fn ical_duration(value: &str) -> Option<chrono::Duration> {
+    let d = parse_ical_duration(value)?;
+    chrono::Duration::try_seconds(
+        i64::try_from(d.days)
+            .ok()?
+            .checked_mul(86_400)?
+            .checked_add(d.seconds)?,
+    )
 }
 
 /// Parse a positive RFC 5545 duration.
@@ -909,6 +1123,26 @@ END:VCALENDAR";
         assert_eq!(offset(0, 31, 13), -(8 * 3600 + 57 * 60 + 41));
     }
 
+    /// 2026e ends Ireland's 1925 summer time on 09-20 at 02:00 GMT, written
+    /// `2:00s`, a suffix the vendored parser ignores on an UNTIL time; the
+    /// vendored file writes it as 03:00 IST wall time.
+    #[test]
+    fn tzdata_dublin_1925_fall_back_at_two_gmt() {
+        use chrono::{NaiveDate, Offset, TimeZone};
+        let offset = |h, m| {
+            let utc = NaiveDate::from_ymd_opt(1925, 9, 20)
+                .unwrap()
+                .and_hms_opt(h, m, 0)
+                .unwrap();
+            chrono_tz::Europe::Dublin
+                .offset_from_utc_datetime(&utc)
+                .fix()
+                .local_minus_utc()
+        };
+        assert_eq!(offset(1, 59), 3600);
+        assert_eq!(offset(2, 0), 0);
+    }
+
     /// Every zone's offsets at every transition from 1800 to 2040, and on the
     /// 15th of every month from 1900 to 2040, against zic's reading of the
     /// same tzdata (`vendor/chrono-tz/crosscheck.py` writes them). Run on a
@@ -1064,6 +1298,51 @@ END:VCALENDAR";
     }
 
     #[test]
+    fn bio_links_with_unsafe_schemes_keep_only_their_text() {
+        for markdown in [
+            "[click](javascript:alert(1))",
+            "[click](JaVaScRiPt:alert(1))",
+            "[click](&#106;avascript:alert(1))",
+            "[click](<java\tscript:alert(1)>)",
+            "[click](data:text/html;base64,PHNjcmlwdD4=)",
+            "[click](vbscript:msgbox)",
+            "<javascript:alert(1)>",
+        ] {
+            let result = render_inline_markdown(markdown);
+            assert!(!result.contains("<a "), "{markdown} -> {result}");
+            assert!(!result.contains("href"), "{markdown} -> {result}");
+        }
+        let result = render_inline_markdown("[**bold** text](javascript:alert(1)) after");
+        assert_eq!(result, "<strong>bold</strong> text after");
+    }
+
+    #[test]
+    fn bio_links_with_safe_destinations_stay_links() {
+        for (markdown, href) in [
+            ("[site](https://example.com)", "https://example.com"),
+            ("[site](http://example.com)", "http://example.com"),
+            (
+                "[mail](mailto:alice@example.com)",
+                "mailto:alice@example.com",
+            ),
+            ("[me](/u/alice)", "/u/alice"),
+            (
+                "[time](/u/alice/30min?when=1:00)",
+                "/u/alice/30min?when=1:00",
+            ),
+        ] {
+            let result = render_inline_markdown(markdown);
+            assert!(
+                result.contains(&format!("href=\"{href}\"")),
+                "{markdown} -> {result}"
+            );
+        }
+        let result = render_inline_markdown("[a](javascript:x) and [b](https://example.com)");
+        assert!(!result.contains("javascript"), "{result}");
+        assert!(result.contains("href=\"https://example.com\""), "{result}");
+    }
+
+    #[test]
     fn bio_inline_code() {
         let result = render_inline_markdown("Use `cargo build`");
         assert!(result.contains("<code>cargo build</code>"));
@@ -1091,6 +1370,27 @@ END:VCALENDAR";
         assert_eq!(
             parse_ical_datetime("20260310T140000"),
             Some(pdt(2026, 3, 10, 14, 0))
+        );
+    }
+
+    /// EWS serializes instants with fractional seconds (`20230207T170000.000Z`
+    /// on the wire, which EWS-side formatting keeps). `validate_provider_snapshot`
+    /// treats an unparseable datetime as a malformed snapshot and aborts the
+    /// sync, so the shared parser has to accept the fraction.
+    #[test]
+    fn parse_ical_accepts_fractional_seconds() {
+        assert_eq!(
+            parse_ical_datetime("20230207T170000.000Z"),
+            Some(pdt(2023, 2, 7, 17, 0))
+        );
+        assert_eq!(
+            parse_ical_datetime("2023-02-07T17:00:00.123Z"),
+            Some(
+                chrono::NaiveDate::from_ymd_opt(2023, 2, 7)
+                    .unwrap()
+                    .and_hms_nano_opt(17, 0, 0, 123_000_000)
+                    .unwrap()
+            )
         );
     }
 
@@ -1183,6 +1483,30 @@ END:VCALENDAR";
 
     /// #267: calrs folds what it writes, and servers fold what they serve.
     #[test]
+    fn normalize_line_endings_rewrites_bare_cr_and_lf() {
+        use std::borrow::Cow;
+        // Already CRLF: borrowed, untouched.
+        assert!(matches!(
+            normalize_line_endings("BEGIN:VEVENT\r\nUID:a\r\n"),
+            Cow::Borrowed(_)
+        ));
+        // Kerio's bare CR, a bare LF and a mix, including a folded line.
+        assert_eq!(
+            normalize_line_endings("BEGIN:VEVENT\rSUMMARY:long\r  title\nUID:a\r\nEND:VEVENT"),
+            "BEGIN:VEVENT\r\nSUMMARY:long\r\n  title\r\nUID:a\r\nEND:VEVENT"
+        );
+        assert_eq!(normalize_line_endings("\n\r"), "\r\n\r\n");
+        // Non-ASCII content survives.
+        assert_eq!(normalize_line_endings("SUMMARY:Café\r"), "SUMMARY:Café\r\n");
+        // The folded summary then reads back whole.
+        let vevent = normalize_line_endings("BEGIN:VEVENT\rSUMMARY:long\r  title\rEND:VEVENT");
+        assert_eq!(
+            extract_vevent_field(&vevent, "SUMMARY").as_deref(),
+            Some("long title")
+        );
+    }
+
+    #[test]
     fn extract_field_reads_folded_lines() {
         let vevent = "BEGIN:VEVENT\r\nUID:abc\r\nSUMMARY:A long\r\n  title\r\nDESCRIPTION:one\n\ttwo\r\nDTSTART;TZID=Europe/\r\n Paris:20260310T100000\r\nEND:VEVENT";
         assert_eq!(
@@ -1271,6 +1595,132 @@ END:VEVENT";
         assert_eq!(end_of(event), Some("20261027T171500Z".to_string()),);
     }
 
+    /// DTEND in another zone than DTSTART. The stored end is read in the
+    /// DTSTART zone, so it must be converted to it: 13:30 UTC is 14:30 in
+    /// Zurich in November, and the event lasts one hour, not zero.
+    #[test]
+    fn normalizes_dtend_to_the_dtstart_zone() {
+        let cases = [
+            // TZID on both, different zones.
+            (
+                "DTSTART;TZID=Europe/Zurich:20261118T133000",
+                "DTEND;TZID=Etc/UTC:20261118T133000",
+                "20261118T143000",
+            ),
+            // UTC end written with the Z suffix.
+            (
+                "DTSTART;TZID=Europe/Zurich:20261118T133000",
+                "DTEND:20261118T133000Z",
+                "20261118T143000",
+            ),
+            // Two named zones, neither UTC.
+            (
+                "DTSTART;TZID=Europe/Zurich:20261118T133000",
+                "DTEND;TZID=Europe/London:20261118T133000",
+                "20261118T143000",
+            ),
+            // Overnight across the fall-back change (01:00 UTC on Oct 25):
+            // 02:00 UTC is 03:00 in Zurich (+01:00), not 04:00 with the
+            // +02:00 offset the start had.
+            (
+                "DTSTART;TZID=Europe/Zurich:20261024T230000",
+                "DTEND:20261025T020000Z",
+                "20261025T030000",
+            ),
+            // UTC start, zoned end: the end is stored in UTC like the start.
+            (
+                "DTSTART:20261118T123000Z",
+                "DTEND;TZID=Europe/Zurich:20261118T143000",
+                "20261118T133000Z",
+            ),
+            // Same zone on both: stays as written.
+            (
+                "DTSTART;TZID=Europe/Zurich:20261118T133000",
+                "DTEND;TZID=Europe/Zurich:20261118T143000",
+                "20261118T143000",
+            ),
+        ];
+
+        for (start, end, expected) in cases {
+            let event = format!("BEGIN:VEVENT\n{start}\n{end}\nEND:VEVENT");
+
+            assert_eq!(end_of(&event), Some(expected.to_string()), "{start}, {end}");
+        }
+    }
+
+    /// An end converted into the hour a fall-back change repeats: readers
+    /// take that wall time as its first occurrence, so the second one is
+    /// stored as the end of the repeated hour, never as an earlier instant.
+    /// New York falls back at 06:00 UTC on 2026-11-01.
+    #[test]
+    fn an_end_in_the_repeated_hour_is_never_read_early() {
+        let cases = [
+            // 05:30 UTC is 01:30 EDT, the first 01:30: kept.
+            ("DTEND:20261101T053000Z", "20261101T013000"),
+            // 06:30 UTC is 01:30 EST, the second 01:30: read as 02:00 EST.
+            ("DTEND:20261101T063000Z", "20261101T020000"),
+            // With seconds: still the end of the repeated hour, not 02:00:30.
+            ("DTEND:20261101T063030Z", "20261101T020000"),
+            // 07:30 UTC is 02:30 EST, after the change: kept.
+            ("DTEND:20261101T073000Z", "20261101T023000"),
+        ];
+        let ny = chrono_tz::America::New_York;
+        for (end, expected) in cases {
+            let event = format!(
+                "BEGIN:VEVENT\nDTSTART;TZID=America/New_York:20261101T003000\n{end}\nEND:VEVENT"
+            );
+            let stored = end_of(&event).unwrap();
+            assert_eq!(stored, expected, "{end}");
+
+            // What a busy reader makes of it, in UTC: never before the end.
+            let wanted = parse_ical_datetime(end.strip_prefix("DTEND:").unwrap()).unwrap();
+            let read = convert_event_to_tz(
+                parse_ical_datetime(&stored).unwrap(),
+                Some(ny.name()),
+                Tz::UTC,
+            );
+            assert!(read >= wanted, "{end}: read as {read}");
+        }
+    }
+
+    /// When either side has no zone calrs can convert from, there is no
+    /// instant to normalize, so DTEND is kept as written.
+    #[test]
+    fn keeps_dtend_as_written_when_a_zone_does_not_resolve() {
+        let cases = [
+            // DTEND TZID unknown, and no VTIMEZONE at hand.
+            (
+                "DTSTART;TZID=Europe/Zurich:20261118T133000",
+                "DTEND;TZID=Nowhere/Special:20261118T143000",
+                "20261118T143000",
+            ),
+            // DTSTART TZID unknown: the start is read as floating time.
+            (
+                "DTSTART;TZID=Nowhere/Special:20261118T133000",
+                "DTEND;TZID=Etc/UTC:20261118T143000",
+                "20261118T143000",
+            ),
+            // Floating start, zoned end (invalid per RFC 5545 3.8.2.2).
+            (
+                "DTSTART:20261118T133000",
+                "DTEND;TZID=Etc/UTC:20261118T143000",
+                "20261118T143000",
+            ),
+            // Floating start, UTC end (equally invalid).
+            (
+                "DTSTART:20261118T133000",
+                "DTEND:20261118T143000Z",
+                "20261118T143000Z",
+            ),
+        ];
+
+        for (start, end, expected) in cases {
+            let event = format!("BEGIN:VEVENT\n{start}\n{end}\nEND:VEVENT");
+
+            assert_eq!(end_of(&event), Some(expected.to_string()), "{start}, {end}");
+        }
+    }
+
     #[test]
     fn rejects_invalid_durations() {
         for duration in [
@@ -1346,5 +1796,56 @@ END:VEVENT";
     fn timed_without_end_or_duration_has_no_end() {
         let event = "BEGIN:VEVENT\nDTSTART:20261027T161500Z\nEND:VEVENT";
         assert_eq!(end_of(event), None);
+    }
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[test]
+    fn id_prefix_picks_one_id_or_refuses() {
+        let ids = || vec!["ab12-one".to_string(), "ab34-two".to_string()];
+        assert_eq!(
+            pick_id_by_prefix("ab12", vec!["ab12-one".into()], "x").unwrap(),
+            "ab12-one"
+        );
+        assert_eq!(
+            pick_id_by_prefix("ab34-two", ids(), "x").unwrap(),
+            "ab34-two"
+        );
+        let err = pick_id_by_prefix("ab", ids(), "source")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("matches 2 sources"), "{err}");
+        let err = pick_id_by_prefix("zz", vec![], "booking")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("No booking found"), "{err}");
+        assert!(pick_id_by_prefix("", ids(), "source").is_err());
+    }
+
+    fn read(input: &str) -> String {
+        secret_from_reader(input.as_bytes()).unwrap().to_string()
+    }
+
+    #[test]
+    fn piped_secret_loses_one_trailing_line_break() {
+        assert_eq!(read("s3cret\n"), "s3cret");
+        assert_eq!(read("s3cret\r\n"), "s3cret");
+        assert_eq!(read("s3cret"), "s3cret");
+    }
+
+    #[test]
+    fn piped_secret_keeps_everything_else() {
+        assert_eq!(read(" two words \n"), " two words ");
+        assert_eq!(read("s3cret\n\n"), "s3cret\n");
+        assert_eq!(read("a\\b\"c$d`e"), "a\\b\"c$d`e");
+    }
+
+    #[test]
+    fn empty_stdin_is_an_empty_secret() {
+        assert_eq!(read(""), "");
+        assert_eq!(read("\n"), "");
     }
 }

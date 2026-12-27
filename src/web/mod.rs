@@ -1,26 +1,49 @@
 mod admin;
+mod admin_stats;
+mod api;
+mod api_doc;
+mod api_tokens;
 mod availability;
 mod booking;
 mod booking_actions;
+mod booking_commit;
+mod booking_notes;
 mod branding;
 mod calendar_push;
 pub mod captcha;
+mod connected_apps;
 mod dashboard;
-mod event_type_duplicate;
+mod directory;
 mod event_types;
+mod ews_admin;
 mod format;
 mod hosts;
 mod invites;
+mod landing;
+mod listing;
+mod mcp;
 pub mod meeting;
+mod microsoft;
 mod notify;
+mod overview_stats;
 mod pending;
 mod public_pages;
+pub(crate) mod questions;
 mod sources;
 mod teams;
+mod time_off;
+mod webhook_pages;
+pub(crate) mod webhooks;
+mod week_start;
+mod write_targets;
 pub(crate) mod writeback;
 
+use crate::booking_window::{
+    day_end_in, day_start_in, horizon_last_date, parse_optional_date, slot_busy_window, today_in,
+    BookingWindow, MAX_DAYS_AHEAD,
+};
 use crate::utils::{convert_event_to_tz, parse_ical_datetime};
-use axum::extract::{Form, Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Redirect;
 use axum::response::{Html, IntoResponse, Response};
@@ -30,6 +53,7 @@ use chrono::{
     Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone, Timelike, Utc,
 };
 use chrono_tz::{OffsetName, Tz};
+use listing::PageParams;
 use minijinja::{context, Environment};
 use serde::Deserialize;
 use sqlx::SqlitePool;
@@ -41,28 +65,36 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::trace::TraceLayer;
+use week_start::{WeekStart, WeekStartSetting};
 
 use admin::*;
 pub(crate) use availability::expand_recurring_into_busy;
 use availability::*;
 use booking::*;
 use booking_actions::*;
+use booking_commit::{finish_on_disconnect, BookingCommit};
+pub(crate) use booking_notes::host_notes_for_reader;
+use booking_notes::*;
 use branding::*;
 pub(crate) use calendar_push::resource_delete_booking;
 use calendar_push::*;
 pub(crate) use calendar_push::{
-    booking_additional_attendees, booking_attendee_languages, booking_collective_host_attendees,
-    booking_guest_input, booking_guest_links, booking_ics_sequence, with_invite_holders,
+    booking_additional_attendees, booking_attendee_languages, booking_guest_input,
+    booking_guest_links, booking_ics_sequence, with_invite_holders, GuestInput,
 };
-pub(crate) use calendar_push::{caldav_delete_booking, caldav_delete_booking_with, GoogleRemoval};
+pub(crate) use calendar_push::{
+    caldav_delete_booking, caldav_delete_booking_with, claimant_delete_booking, GoogleRemoval,
+};
 use dashboard::*;
-use event_type_duplicate::*;
+use directory::*;
 use event_types::*;
-pub(crate) use format::format_time_12h;
 use format::*;
+pub(crate) use format::{format_stamp_12h, format_time_12h};
 pub(crate) use hosts::booking_host_identity;
 use hosts::*;
 use invites::*;
+use landing::*;
+use microsoft::*;
 pub use notify::drain_emails;
 pub use notify::run_reminder_loop;
 pub(crate) use notify::spawn_emails;
@@ -71,6 +103,10 @@ use pending::*;
 use public_pages::*;
 use sources::*;
 use teams::*;
+use time_off::*;
+use webhook_pages::*;
+pub use webhooks::run_webhook_loop;
+use write_targets::*;
 
 /// Simple per-IP rate limiter for login attempts.
 /// Tracks (attempt_count, window_start) per IP.
@@ -132,16 +168,195 @@ impl RateLimiter {
     }
 }
 
+/// Per-key rate limiter whose counters are also kept in SQLite
+/// (`rate_limit_counters`), so a restart does not hand every address a
+/// fresh budget (#85, FINDING-10). Same rule as [`RateLimiter`]: a key's
+/// window opens at its first request and admits `max_attempts` requests
+/// until it closes (or the clock goes back past its start).
+///
+/// The decision is made in memory, under a lock held for no await. Only a
+/// request under budget writes its new count through to the database, so a
+/// flood of refused requests never touches SQLite's single writer. A failed
+/// write is logged and the in-memory decision stands. [`Self::load`] reads
+/// the open windows back at startup; [`prune_rate_limit_counters`] deletes
+/// closed ones every few minutes.
+pub struct PersistentRateLimiter {
+    pool: SqlitePool,
+    bucket: &'static str,
+    max_attempts: u32,
+    window_secs: i64,
+    state: std::sync::Mutex<PersistentLimiterState>,
+}
+
+struct PersistentLimiterState {
+    /// key to (count, window start in unix seconds)
+    counts: HashMap<String, (u32, i64)>,
+    last_sweep: i64,
+}
+
+impl PersistentRateLimiter {
+    /// A limiter with the counts of `bucket` whose window is still open at
+    /// `now`.
+    pub async fn load(
+        pool: SqlitePool,
+        bucket: &'static str,
+        max_attempts: u32,
+        window_secs: i64,
+    ) -> Self {
+        Self::load_at(
+            pool,
+            bucket,
+            max_attempts,
+            window_secs,
+            Utc::now().timestamp(),
+        )
+        .await
+    }
+
+    pub(crate) async fn load_at(
+        pool: SqlitePool,
+        bucket: &'static str,
+        max_attempts: u32,
+        window_secs: i64,
+        now: i64,
+    ) -> Self {
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT key, count, window_start FROM rate_limit_counters
+             WHERE bucket = ? AND window_start <= ? AND window_start >= ?",
+        )
+        .bind(bucket)
+        .bind(now)
+        .bind(now - window_secs)
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(bucket, error = %e, "rate limit counters not reloaded");
+            Vec::new()
+        });
+        let counts = rows
+            .into_iter()
+            .map(|(key, count, start)| {
+                let count = u32::try_from(count.max(0)).unwrap_or(u32::MAX);
+                (key, (count.min(max_attempts), start))
+            })
+            .collect();
+        Self {
+            pool,
+            bucket,
+            max_attempts,
+            window_secs,
+            state: std::sync::Mutex::new(PersistentLimiterState {
+                counts,
+                last_sweep: now,
+            }),
+        }
+    }
+
+    /// Returns true if the request should be rejected (rate limited).
+    pub async fn check_limited(&self, key: &str) -> bool {
+        self.check_limited_at(key, Utc::now().timestamp()).await
+    }
+
+    pub(crate) async fn check_limited_at(&self, key: &str, now: i64) -> bool {
+        let window = self.window_secs;
+        let closed = |start: i64| now < start || now - start > window;
+        let (count, start) = {
+            let mut state = match self.state.lock() {
+                Ok(state) => state,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if closed(state.last_sweep) || now - state.last_sweep >= window {
+                state.counts.retain(|_, (_, start)| !closed(*start));
+                state.last_sweep = now;
+            }
+            let entry = state.counts.entry(key.to_string()).or_insert((0, now));
+            if closed(entry.1) {
+                *entry = (0, now);
+            }
+            if entry.0 >= self.max_attempts {
+                return true;
+            }
+            entry.0 += 1;
+            *entry
+        };
+        // Write-through. Two requests can finish their writes out of order:
+        // within a window the larger count wins.
+        if let Err(e) = sqlx::query(
+            "INSERT INTO rate_limit_counters (bucket, key, window_start, expires_at, count)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(bucket, key) DO UPDATE SET
+                 count = CASE WHEN window_start = excluded.window_start
+                              THEN MAX(count, excluded.count) ELSE excluded.count END,
+                 window_start = excluded.window_start,
+                 expires_at = excluded.expires_at",
+        )
+        .bind(self.bucket)
+        .bind(key)
+        .bind(start)
+        .bind(start + window)
+        .bind(i64::from(count))
+        .execute(&self.pool)
+        .await
+        {
+            tracing::warn!(bucket = self.bucket, error = %e, "rate limit counter not persisted");
+        }
+        false
+    }
+}
+
+/// Deletes the persistent rate limit counters whose window closed before
+/// `now` (unix seconds). Called every five minutes from the reminder loop.
+pub(crate) async fn prune_rate_limit_counters(
+    pool: &SqlitePool,
+    now: i64,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query("DELETE FROM rate_limit_counters WHERE expires_at < ? OR window_start > ?")
+        .bind(now)
+        .bind(now)
+        .execute(pool)
+        .await
+        .map(|r| r.rows_affected())
+}
+
 pub struct AppState {
     pub pool: SqlitePool,
     pub templates: Environment<'static>,
     pub login_limiter: RateLimiter,
-    pub booking_limiter: RateLimiter,
+    /// Booking POSTs, per client address (10 per 5 minutes). Persisted in
+    /// SQLite so a restart does not reset it.
+    pub booking_limiter: PersistentRateLimiter,
+    /// MCP `create_invite_link` calls, per user (10 per 5 minutes).
+    pub mcp_invite_limiter: PersistentRateLimiter,
+    /// "Send test" on the webhooks page, per user (#168).
+    pub webhook_test_limiter: RateLimiter,
+    /// OAuth authorizations, token exchanges and revocations, per client
+    /// address (`oauth::rate_limit`).
+    pub oauth_limiter: RateLimiter,
+    /// OAuth client registrations, per client address.
+    pub oauth_register_limiter: RateLimiter,
+    /// MCP tool calls, per user (`mcp::handle`).
+    pub mcp_limiter: RateLimiter,
+    /// Other MCP requests (initialize, ping, tools/list), per user.
+    pub mcp_request_limiter: RateLimiter,
+    /// REST API requests, per token (`api::authenticate`).
+    pub api_limiter: RateLimiter,
+    /// REST API slot reads and writes, per user (`api::heavy_limit`).
+    pub api_heavy_limiter: RateLimiter,
+    /// Personal access tokens just created, waiting to be shown once on the
+    /// page the creation redirects to (`api_tokens`): flash id to
+    /// (user id, secret, created).
+    pub(crate) api_token_flash:
+        std::sync::Mutex<HashMap<String, (String, String, std::time::Instant)>>,
     pub data_dir: PathBuf,
-    pub secret_key: [u8; 32],
+    /// Wiped from memory when the state is dropped (#85, FINDING-14).
+    pub secret_key: crate::crypto::SecretKey,
     pub theme_css: tokio::sync::RwLock<String>,
     pub company_link: tokio::sync::RwLock<Option<String>>,
     pub captcha_config: tokio::sync::RwLock<Option<captcha::CaptchaConfig>>,
+    /// Global EWS impersonation: when `Some`, every user has a managed source
+    /// row that the sync loop drives with the SOAP `ExchangeImpersonation`
+    /// header. Reloaded when the admin saves changes.
+    pub ews_global: tokio::sync::RwLock<Option<crate::ews::global::EwsGlobalConfig>>,
     /// Org-wide meeting provider config (Jitsi + webhook). Cached so guest
     /// slot/booking pages don't hit `auth_config` on every render. Rebuilt
     /// when the admin saves changes.
@@ -152,6 +367,13 @@ pub struct AppState {
     /// Strict baseline CSP served on every non-booking page regardless of
     /// captcha configuration.
     pub csp_baseline: String,
+    /// German-speaking visitors are addressed as "Sie" (`de-formal`) rather
+    /// than "du" (`auth_config.german_formal`). Applied to each request by
+    /// `german_formal_middleware`; updated on admin save.
+    pub german_formal: std::sync::atomic::AtomicBool,
+    /// The admin overview's booking-wide figures, kept for a minute on
+    /// instances where they are slow to compute (#343).
+    pub(crate) admin_figures: admin_stats::FiguresCache,
 }
 
 // --- CSRF protection (double-submit cookie pattern) ---
@@ -419,10 +641,10 @@ pub(crate) fn oidc_failure_response() -> Response {
 ///
 /// - **Behind a reverse proxy** on a trusted address (by default loopback,
 ///   private, unique local and link-local ranges, so a proxy on the same
-///   host or Docker network; `CALRS_TRUSTED_PROXIES` to change it),
-///   `X-Forwarded-For` is read right to left past the trusted hops; the
-///   first address that is not one is the client. Everything to its left is
-///   whatever the client sent.
+///   host or Docker network; `CALRS_TRUSTED_PROXIES` or the admin System
+///   settings to change it), `X-Forwarded-For` is read right to left past
+///   the trusted hops; the first address that is not one is the client.
+///   Everything to its left is whatever the client sent.
 /// - **Directly exposed**, the TCP peer is not trusted: it is the client,
 ///   and any `X-Forwarded-For` it sends is ignored, so it cannot claim a
 ///   fresh address per request.
@@ -465,14 +687,14 @@ pub fn client_ip_for_rate_limit(headers: &HeaderMap) -> String {
 }
 
 /// Internal request header carrying the TCP peer address to
-/// [`client_address`]. Set only by [`peer_addr_middleware`], which first
-/// removes any copy the client sent.
+/// [`client_address`]. Set only by [`peer_addr_middleware`],
+/// which first removes any copy the client sent.
 pub const PEER_ADDR_HEADER: &str = "x-calrs-peer-addr";
 
 /// Records the TCP peer address (axum `ConnectInfo`) as
 /// [`PEER_ADDR_HEADER`], so the limiters, which read only headers, know who
-/// they are talking to. A client-sent copy of the header is always dropped,
-/// so only the socket decides.
+/// they are talking to. A client-sent copy of the
+/// header is always dropped, so only the socket decides.
 async fn peer_addr_middleware(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -558,10 +780,27 @@ async fn csrf_cookie_middleware(
 ) -> axum::response::Response {
     let cross_site_cookie =
         is_embedded_booking_request(request.uri().path(), request.uri().query());
+    // The REST API is Bearer-only and never reads cookies: no CSRF cookie
+    // for its answers.
+    let api = request.uri().path() == "/api/v1" || request.uri().path().starts_with("/api/v1/");
     let mut response = next.run(request).await;
+    if api {
+        return response;
+    }
 
-    // Only set cookie if not already present in the request
-    if csrf_token_from_headers(&headers).is_none() {
+    // Handlers rendering an explicit CSRF field may already issue its cookie.
+    // Do not replace it with a different token on a first visit.
+    let csrf_cookie_prefix = format!("{CSRF_COOKIE_NAME}=");
+    let response_sets_csrf = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .any(|value| {
+            value
+                .to_str()
+                .is_ok_and(|cookie| cookie.starts_with(&csrf_cookie_prefix))
+        });
+    if csrf_token_from_headers(&headers).is_none() && !response_sets_csrf {
         let token = generate_csrf_token();
         if let Ok(cookie_val) = csrf_cookie_value_for(&token, cross_site_cookie).parse() {
             response
@@ -625,9 +864,10 @@ fn is_embeddable_path(path: &str) -> bool {
         "avatar",
         "team-avatar",
         "logo",
+        "favicon",
+        "favicon.ico",
         "accent.css",
         "brand-logo",
-        "favicon.ico",
         "favicon.svg",
         "favicon-192x192.png",
         "favicon-512x512.png",
@@ -688,6 +928,38 @@ fn is_booking_form_path(path: &str) -> bool {
     path.ends_with("/book")
 }
 
+/// Load `auth_config.german_formal`; off when unset or unreadable.
+pub(crate) async fn load_german_formal(pool: &SqlitePool) -> bool {
+    sqlx::query_scalar::<_, i64>("SELECT german_formal FROM auth_config WHERE id = 'singleton'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|v| v != 0)
+}
+
+/// Tell `i18n::detect_from_headers` whether a browser asking for German gets
+/// the formal register. The marker header is internal: a copy sent by the
+/// client is always removed first, so only the instance setting decides.
+async fn german_formal_middleware(
+    State(state): State<Arc<AppState>>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let headers = request.headers_mut();
+    headers.remove(crate::i18n::GERMAN_FORMAL_HEADER);
+    if state
+        .german_formal
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        headers.insert(
+            crate::i18n::GERMAN_FORMAL_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+    }
+    next.run(request).await
+}
+
 async fn csp_middleware(
     State(state): State<Arc<AppState>>,
     request: axum::extract::Request,
@@ -723,13 +995,41 @@ async fn csp_middleware(
     response
 }
 
-pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8; 32]) -> Router {
+/// Cascade: the addresses of the integrations it does not offer
+/// (`crate::exposure`) answer like a page that does not exist, for every
+/// method and before any handler runs.
+async fn integrations_middleware(
+    State((state, offered)): State<(Arc<AppState>, bool)>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if offered || !crate::exposure::is_integration_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    render_error_page_keys_in(
+        &state,
+        crate::i18n::detect_from_headers(request.headers()),
+        axum::http::StatusCode::NOT_FOUND,
+        "error-title-not-found",
+        "dash-not-found-body",
+    )
+}
+
+pub async fn create_router(
+    pool: SqlitePool,
+    data_dir: PathBuf,
+    secret_key: impl Into<crate::crypto::SecretKey>,
+) -> Router {
+    let secret_key: crate::crypto::SecretKey = secret_key.into();
     let mut env = Environment::new();
     env.set_undefined_behavior(minijinja::UndefinedBehavior::Lenient);
     env.set_loader(minijinja::path_loader("templates"));
     // Cache-busting token on the declared favicon URLs; see `icon_version`.
     env.add_global("icon_v", minijinja::Value::from(icon_version()));
     crate::i18n::register(&mut env);
+    register_company_logo(&mut env, data_dir.clone());
+    let integrations_offered = crate::exposure::offered();
+    env.add_global("integrations_exposed", integrations_offered);
 
     // Populate the process-global runtime-settings cache (base URL, private-host
     // allowlist) so synchronous readers and email/link builders see DB values.
@@ -738,27 +1038,53 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
     let initial_theme_css = build_theme_css(&pool).await;
     let initial_company_link = get_company_link(&pool).await;
     let initial_captcha = captcha::load_captcha_config(&pool, &secret_key).await;
+    let initial_ews_global = crate::ews::global::load_ews_global_config(&pool, &secret_key).await;
     let initial_meeting = meeting::load_config(&pool, &secret_key).await;
     let initial_csp = build_csp(&initial_captcha);
+    let initial_german_formal = load_german_formal(&pool).await;
+
+    // 10 booking POSTs per IP per 5 minutes, counted in SQLite.
+    let booking_limiter = PersistentRateLimiter::load(pool.clone(), "booking", 10, 300).await;
+    // MCP invite links, per user: a bucket of its own, so no client address
+    // can ever be mistaken for a user's key.
+    let mcp_invite_limiter = PersistentRateLimiter::load(pool.clone(), "mcp-invite", 10, 300).await;
 
     let state = Arc::new(AppState {
         pool,
         templates: env,
         // 10 login attempts per IP per 15 minutes
         login_limiter: RateLimiter::new(10, 900),
-        booking_limiter: RateLimiter::new(10, 300),
+        booking_limiter,
+        mcp_invite_limiter,
+        webhook_test_limiter: RateLimiter::new(10, 600),
+        oauth_limiter: RateLimiter::new(60, 300),
+        oauth_register_limiter: RateLimiter::new(30, 900),
+        mcp_limiter: RateLimiter::new(120, 60),
+        mcp_request_limiter: RateLimiter::new(600, 60),
+        api_limiter: RateLimiter::new(300, 60),
+        api_heavy_limiter: RateLimiter::new(60, 300),
+        api_token_flash: std::sync::Mutex::new(HashMap::new()),
         secret_key,
         data_dir,
         theme_css: tokio::sync::RwLock::new(initial_theme_css),
         company_link: tokio::sync::RwLock::new(initial_company_link),
         captcha_config: tokio::sync::RwLock::new(initial_captcha),
+        ews_global: tokio::sync::RwLock::new(initial_ews_global),
         meeting_config: tokio::sync::RwLock::new(initial_meeting),
         csp: tokio::sync::RwLock::new(initial_csp),
         csp_baseline: build_csp(&None),
+        german_formal: std::sync::atomic::AtomicBool::new(initial_german_formal),
+        admin_figures: admin_stats::FiguresCache::default(),
     });
 
     Router::new()
         .merge(crate::auth::auth_router())
+        .merge(crate::mfa::router())
+        .merge(crate::oauth::router())
+        .merge(mcp::router())
+        .merge(connected_apps::router())
+        .merge(api::router())
+        .merge(api_tokens::router())
         .route("/", get(root_redirect))
         .route("/dashboard", get(dashboard))
         .route("/dashboard/event-types", get(dashboard_event_types))
@@ -767,6 +1093,7 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
             get(dashboard_availability_default),
         )
         .route("/dashboard/bookings", get(dashboard_bookings))
+        .route("/dashboard/sidebar-hints", get(sidebar_hints))
         .route("/dashboard/teams", get(dashboard_teams))
         .route(
             "/dashboard/teams/new",
@@ -774,12 +1101,21 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         )
         .route("/dashboard/sources", get(dashboard_sources))
         .route("/dashboard/invite-links", get(dashboard_organization))
+        .route("/dashboard/directory", get(dashboard_directory))
+        .route(
+            "/dashboard/directory/{event_type_id}/favorite",
+            post(set_directory_favorite),
+        )
         .route(
             "/dashboard/organization",
             get(|| async { Redirect::permanent("/dashboard/invite-links") }),
         )
-        .route("/dashboard/bookings/{id}/cancel", post(cancel_booking))
-        .route("/dashboard/bookings/{id}/confirm", post(confirm_booking))
+        .route("/dashboard/bookings/{id}/cancel", post(cancel_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)))
+        .route("/dashboard/bookings/{id}/confirm", post(confirm_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)))
+        .route(
+            "/dashboard/bookings/{id}/notes",
+            get(booking_notes_page).post(save_booking_notes),
+        )
         .route(
             "/dashboard/event-types/new",
             get(new_event_type_form).post(create_event_type),
@@ -797,12 +1133,12 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
             post(toggle_event_type),
         )
         .route(
-            "/dashboard/event-types/{slug}/delete",
-            post(delete_event_type),
-        )
-        .route(
             "/dashboard/event-types/{slug}/duplicate",
             post(duplicate_event_type),
+        )
+        .route(
+            "/dashboard/event-types/{slug}/delete",
+            post(delete_event_type),
         )
         // Invite management
         .route(
@@ -842,14 +1178,8 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         .route("/dashboard/sources/{id}/test", post(test_source))
         .route("/dashboard/sources/google/connect", get(google_connect))
         .route("/dashboard/sources/google/callback", get(google_callback))
-        .route(
-            "/dashboard/sources/microsoft/connect",
-            get(microsoft_connect),
-        )
-        .route(
-            "/dashboard/sources/microsoft/callback",
-            get(microsoft_callback),
-        )
+        .route("/dashboard/sources/microsoft/connect", post(microsoft_connect))
+        .route("/dashboard/sources/microsoft/callback", get(microsoft_callback))
         .route("/dashboard/sources/{id}/sync", post(sync_source))
         .route(
             "/dashboard/sources/{id}/force-sync",
@@ -863,15 +1193,37 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
             "/dashboard/sources/{id}/write-calendar",
             post(set_write_calendar),
         )
+        .route(
+            "/dashboard/sources/{id}/calendars",
+            get(source_calendars_form).post(update_source_calendars),
+        )
+        .route(
+            "/dashboard/sources/destinations",
+            post(save_write_destinations),
+        )
         // Settings & avatar
         .route(
             "/dashboard/settings",
             get(settings_page).post(settings_save),
         )
         .route("/dashboard/settings/timezone", post(update_timezone))
-        .route("/dashboard/settings/avatar", post(upload_avatar))
+        // Room for the multipart framing around a 2 MB avatar, as for the
+        // logo below: Axum's default limit covers the whole body.
+        .route(
+            "/dashboard/settings/avatar",
+            post(upload_avatar).layer(DefaultBodyLimit::max(AVATAR_MAX_BYTES + 64 * 1024)),
+        )
         .route("/dashboard/settings/avatar/delete", post(delete_avatar))
         .route("/avatar/{user_id}", get(serve_avatar))
+        // The order and sections of the landing pages
+        .route(
+            "/dashboard/event-types/order",
+            get(personal_page_order).post(personal_page_order_move),
+        )
+        .route(
+            "/dashboard/teams/{team_id}/order",
+            get(team_page_order).post(team_page_order_move),
+        )
         // Team settings & avatar
         .route(
             "/dashboard/teams/{team_id}/settings",
@@ -879,7 +1231,7 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         )
         .route(
             "/dashboard/teams/{team_id}/avatar",
-            post(upload_team_avatar),
+            post(upload_team_avatar).layer(DefaultBodyLimit::max(AVATAR_MAX_BYTES + 64 * 1024)),
         )
         .route(
             "/dashboard/teams/{team_id}/avatar/delete",
@@ -889,6 +1241,9 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         .route("/team-avatar/{team_id}", get(serve_team_avatar))
         // Troubleshoot
         .route("/dashboard/troubleshoot", get(troubleshoot))
+        // Time off (#46)
+        .route("/dashboard/time-off", get(time_off_page).post(add_time_off))
+        .route("/dashboard/time-off/{id}/delete", post(delete_time_off))
         // Admin routes
         .route("/dashboard/admin", get(admin_dashboard))
         .route(
@@ -911,10 +1266,7 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
             "/dashboard/admin/google-oauth2",
             post(admin_update_google_oauth2),
         )
-        .route(
-            "/dashboard/admin/microsoft-oauth2",
-            post(admin_update_microsoft_oauth2),
-        )
+        .route("/dashboard/admin/microsoft-oauth2", post(admin_update_microsoft_oauth2))
         .route("/dashboard/admin/captcha", post(admin_update_captcha))
         .route("/dashboard/admin/resources", post(admin_create_resource))
         .route(
@@ -936,17 +1288,69 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         .route("/dashboard/admin/smtp", post(admin_update_smtp))
         .route("/dashboard/admin/smtp/test", post(admin_update_smtp_test))
         .route("/dashboard/admin/smtp/clear", post(admin_update_smtp_clear))
+        .route(
+            "/dashboard/admin/ews",
+            post(ews_admin::admin_update_ews_global),
+        )
+        .route(
+            "/dashboard/admin/ews/trust",
+            post(ews_admin::admin_trust_email),
+        )
+        .route(
+            "/dashboard/admin/ews/remove",
+            post(ews_admin::admin_remove_managed_sources),
+        )
+        .route(
+            "/dashboard/admin/ews/remove-user",
+            post(ews_admin::admin_remove_user_source),
+        )
         .route("/dashboard/admin/sms", post(admin_update_sms))
         .route("/dashboard/admin/sms/test", post(admin_update_sms_test))
         .route("/dashboard/admin/sms/clear", post(admin_update_sms_clear))
         .route("/dashboard/admin/sms/policy", post(admin_update_sms_policy))
+        .route(
+            "/dashboard/admin/guest-footer",
+            post(admin_update_guest_footer),
+        )
+        .route(
+            "/dashboard/admin/webhooks/policy",
+            post(admin_update_webhook_policy),
+        )
+        .route(
+            "/dashboard/webhooks",
+            get(webhooks_page).post(create_webhook),
+        )
+        .route("/dashboard/webhooks/{id}/update", post(update_webhook))
+        .route("/dashboard/webhooks/{id}/toggle", post(toggle_webhook))
+        .route("/dashboard/webhooks/{id}/delete", post(delete_webhook))
+        .route("/dashboard/webhooks/{id}/test", post(test_webhook))
+        .route("/dashboard/webhooks/{id}/adopt", post(adopt_webhook))
         .route("/dashboard/admin/jitsi", post(admin_update_jitsi))
         .route(
             "/dashboard/admin/meeting-webhook",
             post(admin_update_meeting_webhook),
         )
-        .route("/dashboard/admin/logo", post(admin_upload_logo))
+        // Axum caps request bodies at 2 MB by default, which would refuse a
+        // logo just under the 2 MB it accepts once the multipart framing is
+        // added. Leave room for that framing on this route only.
+        .route(
+            "/dashboard/admin/logo",
+            post(admin_upload_logo).layer(DefaultBodyLimit::max(LOGO_MAX_BYTES + 64 * 1024)),
+        )
         .route("/dashboard/admin/logo/delete", post(admin_delete_logo))
+        .route(
+            "/dashboard/admin/logo/dark",
+            post(admin_upload_logo_dark).layer(DefaultBodyLimit::max(LOGO_MAX_BYTES + 64 * 1024)),
+        )
+        .route(
+            "/dashboard/admin/logo/dark/delete",
+            post(admin_delete_logo_dark),
+        )
+        .route("/dashboard/admin/favicon", post(admin_upload_favicon))
+        .route(
+            "/dashboard/admin/favicon/delete",
+            post(admin_delete_favicon),
+        )
         .route(
             "/dashboard/admin/company-link",
             post(admin_update_company_link),
@@ -986,12 +1390,12 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
             post(toggle_group_event_type),
         )
         .route(
-            "/dashboard/group-event-types/{team_id}/{slug}/delete",
-            post(delete_group_event_type),
-        )
-        .route(
             "/dashboard/group-event-types/{team_id}/{slug}/duplicate",
             post(duplicate_group_event_type),
+        )
+        .route(
+            "/dashboard/group-event-types/{team_id}/{slug}/delete",
+            post(delete_group_event_type),
         )
         .route(
             "/dashboard/group-event-types/{team_id}/{slug}/embed",
@@ -999,6 +1403,8 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         )
         // Serve logo and fonts
         .route("/logo", get(serve_logo))
+        .route("/logo/dark", get(serve_logo_dark))
+        .route("/favicon", get(serve_favicon))
         .route("/accent.css", get(serve_accent_css))
         .route("/brand-logo", get(serve_brand_logo))
         .route("/favicon.ico", get(serve_favicon_ico))
@@ -1008,17 +1414,33 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         .route("/apple-touch-icon.png", get(serve_apple_touch_icon))
         .route("/site.webmanifest", get(serve_site_webmanifest))
         .route("/embed.js", get(serve_embed_js))
-        .route("/fonts/{name}", get(serve_font))
+        .route("/fonts/{name}", get(serve_cascade_font))
+        .route("/fonts/inter-latin.woff2", get(serve_font_inter_latin))
+        .route(
+            "/fonts/inter-latin-ext.woff2",
+            get(serve_font_inter_latin_ext),
+        )
+        .route("/fonts/archivo-latin.woff2", get(serve_font_archivo_latin))
+        .route(
+            "/fonts/archivo-latin-ext.woff2",
+            get(serve_font_archivo_latin_ext),
+        )
         .route(
             "/static/intl-tel-input/{file}",
             get(serve_intl_tel_input_asset),
+        )
+        // Interactive reference of the REST API, and its vendored viewer.
+        .route("/api/docs", get(api_doc::api_docs_page))
+        .route(
+            "/static/swagger-ui/{file}",
+            get(api_doc::serve_swagger_ui_asset),
         )
         // Group public routes
         .route("/team/{team_slug}", get(team_profile_page))
         .route("/team/{team_slug}/{slug}", get(show_group_slots))
         .route(
             "/team/{team_slug}/{slug}/book",
-            get(show_group_book_form).post(handle_group_booking),
+            get(show_group_book_form).post(handle_group_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         // Legacy /g/ redirects
         .route("/g/{team_slug}", get(redirect_g_to_team))
@@ -1033,41 +1455,62 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
         // User-scoped public booking routes
         .route(
             "/booking/claim/{booking_id}",
-            get(claim_booking_form).post(claim_booking),
+            get(claim_booking_form).post(claim_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         .route(
             "/booking/approve/{token}",
-            get(approve_booking_form).post(approve_booking_by_token),
+            get(approve_booking_form).post(approve_booking_by_token).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         .route(
             "/booking/decline/{token}",
-            get(decline_booking_form).post(decline_booking_by_token),
+            get(decline_booking_form).post(decline_booking_by_token).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         .route(
             "/booking/cancel/{token}",
-            get(guest_cancel_form).post(guest_cancel_booking),
+            get(guest_cancel_form).post(guest_cancel_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         .route("/booking/ics/{token}", get(booking_ics))
         .route(
             "/booking/reschedule/{token}",
-            get(guest_reschedule_slots).post(guest_reschedule_booking),
+            get(guest_reschedule_slots).post(guest_reschedule_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         .route(
             "/dashboard/bookings/{id}/reschedule",
-            get(host_reschedule_slots).post(host_reschedule_booking),
+            get(host_reschedule_slots).post(host_reschedule_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
+        )
+        .route(
+            "/dashboard/bookings/{id}/reschedule/resend",
+            post(host_resend_reschedule).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         .route("/u/{username}", get(user_profile))
         .route("/u/{username}/", get(redirect_user_profile_trailing_slash))
         .route("/u/{username}/{slug}", get(show_slots_for_user))
         .route(
             "/u/{username}/{slug}/book",
-            get(show_book_form_for_user).post(handle_booking_for_user),
+            get(show_book_form_for_user).post(handle_booking_for_user).route_layer(axum::middleware::from_fn(finish_on_disconnect)),
         )
         // Legacy single-user routes (kept for backward compatibility)
         .route("/{slug}", get(show_slots))
-        .route("/{slug}/book", get(show_book_form).post(handle_booking))
-        .layer(TraceLayer::new_for_http())
+        .route("/{slug}/book", get(show_book_form).post(handle_booking).route_layer(axum::middleware::from_fn(finish_on_disconnect)))
+        .layer(axum::middleware::from_fn_with_state(
+            (state.clone(), integrations_offered),
+            integrations_middleware,
+        ))
+        // OAuth callback query strings contain authorization codes/state.
+        // Record only paths, never the default full request URI.
+        .layer(TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<axum::body::Body>| {
+                tracing::info_span!("http_request", method = %request.method(), path = %request.uri().path())
+            },
+        ))
         .layer(axum::middleware::from_fn(csrf_cookie_middleware))
+        // Keep scheduling pages and their date/query variants out of search
+        // results. Do not block crawling in robots.txt: crawlers need to see
+        // noindex to remove URLs that are already indexed (#327).
+        .layer(SetResponseHeaderLayer::if_not_present(
+            axum::http::HeaderName::from_static("x-robots-tag"),
+            axum::http::HeaderValue::from_static("noindex, nofollow"),
+        ))
         // Defensive HTTP headers on every response (incl. error pages).
         //
         // CSP allows `'unsafe-inline'` for scripts and styles because the
@@ -1101,11 +1544,35 @@ pub async fn create_router(pool: SqlitePool, data_dir: PathBuf, secret_key: [u8;
             state.clone(),
             csp_middleware,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            german_formal_middleware,
+        ))
         .layer(axum::middleware::from_fn(peer_addr_middleware))
         .with_state(state)
 }
 
 /// Helper: create impersonation template context values (active, target_name, admin_name).
+/// The dashboard's 404 page, with the sidebar, in the user's language. The
+/// same answer for a page that does not exist and one the user may not see,
+/// so it never tells the two apart.
+pub(crate) fn dashboard_not_found(state: &AppState, auth_user: &crate::auth::AuthUser) -> Response {
+    let body = match state.templates.get_template("dashboard_not_found.html") {
+        Ok(tmpl) => {
+            let (impersonating, impersonating_name, _) = impersonation_ctx(auth_user);
+            tmpl.render(context! {
+                sidebar => sidebar_context(auth_user, ""),
+                lang => auth_user.lang,
+                impersonating => impersonating,
+                impersonating_name => impersonating_name,
+            })
+            .unwrap_or_else(|e| internal_error_body("template render", &e))
+        }
+        Err(e) => internal_error_body("template render", &e),
+    };
+    (axum::http::StatusCode::NOT_FOUND, Html(body)).into_response()
+}
+
 fn impersonation_ctx(auth_user: &crate::auth::AuthUser) -> (bool, String, String) {
     match &auth_user.impersonation {
         Some(info) => (true, info.target_name.clone(), info.admin_name.clone()),
@@ -1176,7 +1643,7 @@ async fn build_groups_ctx(
 }
 
 /// Build sidebar context for dashboard templates.
-fn sidebar_context(auth_user: &crate::auth::AuthUser, active: &str) -> minijinja::Value {
+pub(crate) fn sidebar_context(auth_user: &crate::auth::AuthUser, active: &str) -> minijinja::Value {
     let user = &auth_user.user;
     let (impersonating, _, _) = impersonation_ctx(auth_user);
     let effective_role = if impersonating {
@@ -1332,17 +1799,6 @@ pub(crate) fn render_error_page(
         title,
         message,
     )
-}
-
-/// `render_error_page` for handlers that have no `HeaderMap` in scope.
-/// Language detection falls back to the default locale.
-pub(crate) fn render_error_page_no_headers(
-    state: &AppState,
-    status: axum::http::StatusCode,
-    title: &str,
-    message: &str,
-) -> axum::response::Response {
-    render_error_page(state, &HeaderMap::new(), status, title, message)
 }
 
 #[cfg(test)]

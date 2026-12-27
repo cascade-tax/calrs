@@ -4,7 +4,7 @@ use clap::Subcommand;
 use colored::Colorize;
 
 use crate::caldav::CaldavClient;
-use crate::utils::{extract_vevent_field, parse_ical_datetime, prompt_password, split_vevents};
+use crate::utils::{extract_vevent_field, parse_ical_datetime, read_secret, split_vevents};
 
 #[derive(Subcommand)]
 pub enum ResourceCommands {
@@ -16,6 +16,10 @@ pub enum ResourceCommands {
         /// Username for authenticated CalDAV access (password prompted)
         #[arg(long)]
         username: Option<String>,
+        /// Read the password from stdin instead of the terminal (for scripts).
+        /// Needs --username.
+        #[arg(long, requires = "username")]
+        password_stdin: bool,
         /// Write test: PUT a temporary event, verify it exists, then delete it
         #[arg(long)]
         write_test: bool,
@@ -27,15 +31,21 @@ pub async fn run(cmd: ResourceCommands) -> Result<()> {
         ResourceCommands::Probe {
             url,
             username,
+            password_stdin,
             write_test,
-        } => probe(&url, username.as_deref(), write_test).await,
+        } => probe(&url, username.as_deref(), password_stdin, write_test).await,
     }
 }
 
-async fn probe(url: &str, username: Option<&str>, write_test: bool) -> Result<()> {
+async fn probe(
+    url: &str,
+    username: Option<&str>,
+    password_stdin: bool,
+    write_test: bool,
+) -> Result<()> {
     let password = match username {
-        Some(_) => prompt_password("Password: "),
-        None => String::new(),
+        Some(_) => read_secret("Password", password_stdin)?,
+        None => Default::default(),
     };
     let username = username.unwrap_or("");
 
@@ -197,8 +207,9 @@ async fn full_discovery(client: &CaldavClient) {
 
 /// GET the URL and return the body if it looks like an ICS feed.
 async fn fetch_ics_feed(url: &str, username: &str, password: &str) -> Result<Option<String>> {
-    // Literals never reach the guarded resolver: refuse a private one here,
-    // as the server's feed fetch does.
+    // Literals never reach the guarded resolver, and the resolver lets a
+    // proxy's own host through: refuse both here, as the server's feed fetch
+    // does.
     if reqwest::Url::parse(url).is_ok_and(|u| crate::net_guard::url_refused(&u)) {
         anyhow::bail!(crate::net_guard::REFUSED);
     }
@@ -228,7 +239,7 @@ async fn fetch_ics_feed(url: &str, username: &str, password: &str) -> Result<Opt
         .and_then(|v| v.to_str().ok())
         .map(|ct| ct.contains("text/calendar"))
         .unwrap_or(false);
-    let body = resp.text().await?;
+    let body = crate::utils::normalize_line_endings(&resp.text().await?).into_owned();
     if is_calendar || body.contains("BEGIN:VCALENDAR") {
         Ok(Some(body))
     } else {
@@ -340,9 +351,9 @@ mod tests {
         let _lock = crate::test_support::ENV_LOCK.lock().await;
         let _env = crate::test_support::EnvGuard::new();
         let _strict = crate::net_guard::strict();
-        let err = fetch_ics_feed("http://10.1.2.3/feed.ics", "", "")
-            .await
-            .unwrap_err();
-        assert_eq!(err.to_string(), crate::net_guard::REFUSED);
+        for url in ["http://10.1.2.3/feed.ics", "http://[fd12::1]:8080/feed.ics"] {
+            let err = fetch_ics_feed(url, "", "").await.unwrap_err();
+            assert_eq!(err.to_string(), crate::net_guard::REFUSED, "{url}");
+        }
     }
 }

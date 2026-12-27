@@ -70,6 +70,42 @@ async fn invite_page_returns_200_for_private_event_type() {
     assert!(body.contains("Invites") || body.contains("invite"));
 }
 
+/// Cascade: the two refusals of the invite page are error cards with their
+/// status, in the reader's language.
+#[tokio::test]
+async fn the_invite_pages_refusals_are_in_the_readers_language() {
+    let (app, pool, _, et_id) = setup_test_app().await;
+    let (reader, session) =
+        insert_test_user_with_session(&pool, "Zoé", "zoe@example.com", "zoe").await;
+    sqlx::query("UPDATE users SET language = 'fr' WHERE id = ?")
+        .bind(&reader)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (visibility, status, key) in [
+        ("public", 404, "error-private-event-type-not-found"),
+        ("private", 403, "error-access-denied"),
+    ] {
+        sqlx::query("UPDATE event_types SET visibility = ? WHERE id = ?")
+            .bind(visibility)
+            .bind(&et_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let response = app
+            .clone()
+            .oneshot(get_authed(&format!("/dashboard/invites/{et_id}"), &session))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let body = body_string(response).await;
+        assert!(body.contains("<html lang=\"fr\""), "{body}");
+        let message = crate::i18n::translate("fr", key, None);
+        assert_ne!(message, crate::i18n::translate("en", key, None));
+        assert!(body.contains(&message.replace('\'', "&#x27;")), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn personalized_invite_identity_overrides_authenticated_profile() {
     let (app, pool, _, et_id) = setup_test_app().await;
@@ -237,4 +273,110 @@ async fn booking_form_back_link_keeps_the_invite() {
     let body = body_string(app.oneshot(request).await.unwrap()).await;
     let back = format!("test-meeting?embed=1&amp;invite={token}\" class=\"back-link\"");
     assert!(body.contains(&back), "embedded back link lost the invite");
+}
+
+// --- Spending an invite's use (#373) ---
+
+/// One guarded step: a use is spent only while one is left and the invite
+/// has not expired, and a rolled-back booking gives it back.
+#[tokio::test]
+async fn consume_invite_spends_a_use_only_while_one_is_left() {
+    let pool = setup_test_db().await;
+    let (user_id, _, et_id) = seed_test_data(&pool).await;
+    for (id, token, max_uses, expires_at) in [
+        ("i-two", "two", 2, None),
+        ("i-old", "old", 5, Some("2026-01-01 00:00:00")),
+    ] {
+        sqlx::query(
+            "INSERT INTO booking_invites (id, event_type_id, token, guest_name, guest_email, max_uses, expires_at, created_by_user_id)
+             VALUES (?, ?, ?, '', '', ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(&et_id)
+        .bind(token)
+        .bind(max_uses)
+        .bind(expires_at)
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let now = "2026-06-01 12:00:00";
+    let used = |id: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT used_count FROM booking_invites WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    // A rolled-back booking gives its use back.
+    let mut tx = pool.begin().await.unwrap();
+    assert!(consume_invite(&mut tx, "two", &et_id, now).await.unwrap());
+    tx.rollback().await.unwrap();
+    assert_eq!(used("i-two").await, 0);
+
+    for expected in [true, true, false] {
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(
+            consume_invite(&mut tx, "two", &et_id, now).await.unwrap(),
+            expected
+        );
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(used("i-two").await, 2, "never past max_uses");
+
+    let mut tx = pool.begin().await.unwrap();
+    assert!(!consume_invite(&mut tx, "old", &et_id, now).await.unwrap());
+    assert!(
+        !consume_invite(&mut tx, "two", "another-event-type", now)
+            .await
+            .unwrap(),
+        "an invite is spent on its own event type only"
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(used("i-old").await, 0, "an expired invite is not spent");
+}
+
+/// A spend that finds nothing says why: deleted, expired, or used up.
+#[tokio::test]
+async fn invite_refusal_names_the_reason() {
+    let pool = setup_test_db().await;
+    let (user_id, _, et_id) = seed_test_data(&pool).await;
+    for (id, token, max_uses, used, expires_at) in [
+        ("r-used", "used", 1, 1, None),
+        ("r-old", "old", 5, 0, Some("2026-01-01 00:00:00")),
+    ] {
+        sqlx::query(
+            "INSERT INTO booking_invites (id, event_type_id, token, guest_name, guest_email, max_uses, used_count, expires_at, created_by_user_id)
+             VALUES (?, ?, ?, '', '', ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(&et_id)
+        .bind(token)
+        .bind(max_uses)
+        .bind(used)
+        .bind(expires_at)
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let now = "2026-06-01 12:00:00";
+    let mut tx = pool.begin().await.unwrap();
+    for (token, key) in [
+        ("used", "error-invite-used"),
+        ("old", "error-invite-expired"),
+        ("gone", "error-invite-invalid"),
+    ] {
+        assert!(!consume_invite(&mut tx, token, &et_id, now).await.unwrap());
+        assert_eq!(
+            invite_refusal(&mut tx, token, &et_id, now).await.unwrap(),
+            key
+        );
+    }
+    tx.rollback().await.unwrap();
 }

@@ -29,8 +29,10 @@ before committing; no hook enforces it in this checkout.
 
 ## Repository Rules
 
-- New migrations must be added under `migrations/` **and** registered in the
-  migration array in `src/db.rs`; verify both paths together.
+- A new migration is a file made by `scripts/new-migration.sh`, named
+  `YYYYMMDDHHMMSS_description.sql` in UTC. `build.rs` embeds every file in
+  `migrations/`, so nothing is registered by hand; a shipped file is never
+  renamed. `scripts/check-migrations.sh` checks the order.
 - Keep credentials encrypted and follow [security.md](docs/src/security.md)
   for authentication, captcha, SSRF, CSP, and rate-limit changes.
 - Use the provider abstraction in `src/providers/` for calendar backends; read

@@ -194,6 +194,69 @@ async fn booking_write_targets_resolves_assigned_collective_and_fallback() {
 /// booking as never pushed and returns early, so cancelling leaves the
 /// Google event and its Meet on the host's calendar, blocking their own
 /// availability from then on.
+/// #269: a claimant who owns the booking's Google Meet event gets no copy
+/// written or deleted by uid: that event is the meeting on their calendar.
+#[tokio::test]
+async fn a_claimant_holding_the_meet_is_left_alone() {
+    let pool = setup_test_db().await;
+    let alice = insert_role_user(&pool, "alice@meetclaim.test", "user").await;
+    let bob = insert_role_user(&pool, "bob@meetclaim.test", "user").await;
+    let et_id = insert_personal_et(&pool, &alice, "meet-claim").await;
+    sqlx::query("UPDATE event_types SET location_type = 'google_meet' WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Alice writes to Google, which makes her the Meet owner.
+    sqlx::query(
+        "INSERT INTO caldav_sources (id, account_id, name, url, username, enabled, \
+             write_calendar_href, auth_type, oauth2_provider, access_token_enc, token_expires_at) \
+             SELECT 'src-meet-claim', a.id, 'Google', 'https://apidata.example.test/dav/', 'alice', 1, \
+             'https://apidata.example.test/dav/alice/events/', 'oauth2', 'google', 'unopenable', \
+             '2099-01-01T00:00:00' FROM accounts a WHERE a.user_id = ?",
+    )
+    .bind(&alice)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let start = NaiveDate::from_ymd_opt(2026, 3, 17)
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    insert_booking(&pool, &et_id, None, start, "confirmed").await;
+    let uid: String =
+        sqlx::query_scalar("SELECT uid FROM bookings WHERE event_type_id = ? LIMIT 1")
+            .bind(&et_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let claim = |user: String| {
+        let pool = pool.clone();
+        let uid = uid.clone();
+        async move {
+            sqlx::query("UPDATE bookings SET claimed_by_user_id = ? WHERE uid = ?")
+                .bind(user)
+                .bind(uid)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+
+    claim(alice.clone()).await;
+    // No Meet yet: an ordinary claimant.
+    assert_eq!(booking_claimant(&pool, &uid).await, Some(alice.clone()));
+    sqlx::query("UPDATE bookings SET meeting_url = ? WHERE uid = ?")
+        .bind("https://meet.google.com/aaa-bbbb-ccc")
+        .bind(&uid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(booking_claimant(&pool, &uid).await, None);
+    claim(bob.clone()).await;
+    assert_eq!(booking_claimant(&pool, &uid).await, Some(bob));
+}
+
 #[tokio::test]
 async fn google_meet_skip_branch_still_records_caldav_href() {
     let pool = setup_test_db().await;
@@ -269,7 +332,16 @@ async fn google_meet_skip_branch_still_records_caldav_href() {
         host_timezone: "UTC".to_string(),
         ..Default::default()
     };
-    caldav_push_booking_for_user(&pool, &[0u8; 32], &alice, &uid, &details).await;
+    caldav_push_booking_for_user(
+        &pool,
+        &[0u8; 32],
+        &alice,
+        &uid,
+        &details,
+        CopyOwner::Host,
+        &[],
+    )
+    .await;
     let stored: Option<String> =
         sqlx::query_scalar("SELECT caldav_calendar_href FROM bookings WHERE uid = ?")
             .bind(&uid)
@@ -310,7 +382,7 @@ async fn reschedule_hosts_follows_the_booking_not_the_owner() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    let hosts = reschedule_hosts(&pool, &uid, "owner-id").await;
+    let hosts = reschedule_hosts(&pool, &uid, "owner-id").await.unwrap();
     assert_eq!(hosts.user_ids, vec![bob.clone()]);
     assert_eq!(hosts.team_id.as_deref(), Some(team.as_str()));
     assert!(
@@ -333,7 +405,7 @@ async fn reschedule_hosts_follows_the_booking_not_the_owner() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let collective_hosts = reschedule_hosts(&pool, &uid2, "owner-id").await;
+    let collective_hosts = reschedule_hosts(&pool, &uid2, "owner-id").await.unwrap();
     let mut members = collective_hosts.user_ids.clone();
     members.sort();
     let mut expected = vec![alice.clone(), bob.clone()];
@@ -350,7 +422,7 @@ async fn reschedule_hosts_follows_the_booking_not_the_owner() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    let personal_hosts = reschedule_hosts(&pool, &uid3, &owner).await;
+    let personal_hosts = reschedule_hosts(&pool, &uid3, &owner).await.unwrap();
     assert_eq!(personal_hosts.user_ids, vec![owner]);
     assert_eq!(personal_hosts.team_id, None);
     assert!(!personal_hosts.collective);
@@ -408,7 +480,7 @@ async fn reschedule_collective_without_eligible_members_has_no_available_slot() 
         "CalDAV write-back keeps its legacy owner fallback"
     );
 
-    let hosts = reschedule_hosts(&pool, &uid, owner_fallback).await;
+    let hosts = reschedule_hosts(&pool, &uid, owner_fallback).await.unwrap();
     assert!(hosts.collective);
     assert!(
         hosts.user_ids.is_empty(),
@@ -425,8 +497,10 @@ async fn reschedule_collective_without_eligible_members_has_no_available_slot() 
         chrono_tz::Tz::UTC,
         "",
         "",
+        true,
     )
-    .await;
+    .await
+    .unwrap();
     assert!(
         !busy_source_is_free(&busy, start, end),
         "an empty collective roster must make every slot unavailable"
@@ -470,7 +544,7 @@ async fn reschedule_hosts_unassigned_round_robin_falls_back_to_the_owner() {
             .await
             .unwrap();
 
-    let hosts = reschedule_hosts(&pool, &uid, &owner).await;
+    let hosts = reschedule_hosts(&pool, &uid, &owner).await.unwrap();
     assert_eq!(
         hosts.user_ids,
         vec![owner.clone()],
@@ -489,8 +563,10 @@ async fn reschedule_hosts_unassigned_round_robin_falls_back_to_the_owner() {
         chrono_tz::Tz::UTC,
         "",
         "",
+        true,
     )
-    .await;
+    .await
+    .unwrap();
     match &busy {
         BusySource::Team(member_busy) => {
             assert_eq!(member_busy.len(), 1);
@@ -561,7 +637,7 @@ async fn reschedule_busy_source_uses_the_assigned_member_calendar() {
         "the event type owner is free at 10:00; only Bob is busy"
     );
 
-    let hosts = reschedule_hosts(&pool, &uid, &owner).await;
+    let hosts = reschedule_hosts(&pool, &uid, &owner).await.unwrap();
     let busy = reschedule_busy_source(
         &pool,
         &hosts,
@@ -571,8 +647,10 @@ async fn reschedule_busy_source_uses_the_assigned_member_calendar() {
         chrono_tz::Tz::UTC,
         "",
         "",
+        true,
     )
-    .await;
+    .await
+    .unwrap();
     assert!(
         !busy_source_is_free(&busy, taken, taken_end),
         "the slot must be busy: it is taken on the assigned member's calendar"
@@ -610,7 +688,7 @@ async fn reschedule_host_profile_shows_the_booking_host() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    let assigned_hosts = reschedule_hosts(&pool, &uid, &owner).await;
+    let assigned_hosts = reschedule_hosts(&pool, &uid, &owner).await.unwrap();
     let profile = reschedule_host_profile(&pool, &assigned_hosts, &et_id).await;
     assert_eq!(profile.name, "bob@profile166.test");
     assert_eq!(profile.user_id.as_deref(), Some(bob.as_str()));
@@ -633,7 +711,7 @@ async fn reschedule_host_profile_shows_the_booking_host() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let collective_hosts = reschedule_hosts(&pool, &uid2, &owner).await;
+    let collective_hosts = reschedule_hosts(&pool, &uid2, &owner).await.unwrap();
     let team_profile = reschedule_host_profile(&pool, &collective_hosts, &et_id).await;
     assert_eq!(team_profile.name, "Support");
     assert_eq!(team_profile.user_id, None);
@@ -644,58 +722,148 @@ async fn reschedule_host_profile_shows_the_booking_host() {
     );
 }
 
-/// `try_reschedule_hosts` re-implements the resolution of
-/// `reschedule_hosts`/`booking_write_targets` with strict reads: both must
-/// name the same hosts for personal, round-robin assigned, round-robin
-/// unassigned and collective bookings.
+// --- The claimant in reschedule and approval checks (#374) ---
+
+/// A claimant who is not a host is checked on the reschedule busy source and
+/// the approval re-check, with the booking's own row excluded; a claimant who
+/// hosts the booking is checked once, as a host.
 #[tokio::test]
-async fn strict_and_lenient_reschedule_hosts_agree() {
+async fn reschedule_and_approval_checks_include_the_claimant() {
     let pool = setup_test_db().await;
-    let alice = insert_role_user(&pool, "alice@agree.test", "user").await;
-    let bob = insert_role_user(&pool, "bob@agree.test", "user").await;
-    let (_team, rr_et) = insert_team_with_et(
-        &pool,
-        "agree-rr",
-        "agree-rr-et",
-        &[(&alice, "member"), (&bob, "member")],
-    )
-    .await;
-    let (owner, _, personal_et) = seed_test_data(&pool).await;
-    let start = NaiveDate::from_ymd_opt(2026, 3, 17)
+    let (_owner, _, et_id) = seed_test_data(&pool).await;
+    let bob = insert_role_user(&pool, "bob@hosts374.test", "user").await;
+    let bob_et = insert_personal_et(&pool, &bob, "hosts374-bob").await;
+    let ten = NaiveDate::from_ymd_opt(2026, 3, 23)
         .unwrap()
         .and_hms_opt(10, 0, 0)
         .unwrap();
+    let eleven = ten + Duration::hours(1);
+    let (booking_id, _, _) = insert_test_booking(
+        &pool,
+        &et_id,
+        "2026-03-23T10:00:00",
+        "2026-03-23T10:30:00",
+        "pending",
+    )
+    .await;
+    let uid: String = sqlx::query_scalar("SELECT uid FROM bookings WHERE id = ?")
+        .bind(&booking_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    insert_booking(&pool, &bob_et, None, eleven, "confirmed").await;
 
-    for (case, et_id, assigned) in [
-        ("personal", &personal_et, None),
-        ("round robin assigned", &rr_et, Some(bob.as_str())),
-        ("round robin unassigned", &rr_et, None),
-        ("collective", &rr_et, None),
-    ] {
-        if case == "collective" {
-            sqlx::query("UPDATE event_types SET scheduling_mode = 'collective' WHERE id = ?")
-                .bind(et_id)
-                .execute(&pool)
-                .await
-                .unwrap();
+    let hosts = reschedule_hosts(&pool, &uid, "unused").await.unwrap();
+    assert_eq!(hosts.claimant, None, "not claimed");
+
+    sqlx::query("UPDATE bookings SET claimed_by_user_id = ? WHERE id = ?")
+        .bind(&bob)
+        .bind(&booking_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hosts = reschedule_hosts(&pool, &uid, "unused").await.unwrap();
+    assert_eq!(hosts.claimant.as_deref(), Some(bob.as_str()));
+
+    let utc = chrono_tz::Tz::UTC;
+    let busy = reschedule_busy_source(
+        &pool,
+        &hosts,
+        &et_id,
+        ten - Duration::hours(1),
+        ten + Duration::hours(3),
+        utc,
+        &booking_id,
+        &uid,
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !busy_source_is_free(&busy, eleven, eleven + Duration::minutes(30)),
+        "the claimant is busy at 11:00"
+    );
+    assert!(
+        busy_source_is_free(&busy, ten, ten + Duration::minutes(30)),
+        "the booking's own row does not block it"
+    );
+
+    let fmt = |t: NaiveDateTime| t.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let approve_at = |start: NaiveDateTime| {
+        let (pool, hosts, booking_id, uid, et_id) = (&pool, &hosts, &booking_id, &uid, &et_id);
+        async move {
+            approval_hosts_free(
+                pool,
+                hosts,
+                booking_id,
+                uid,
+                et_id,
+                &fmt(start),
+                &fmt(start + Duration::minutes(30)),
+            )
+            .await
+            .unwrap()
         }
-        sqlx::query("DELETE FROM bookings")
-            .execute(&pool)
-            .await
-            .unwrap();
-        insert_booking(&pool, et_id, assigned, start, "confirmed").await;
-        let uid: String = sqlx::query_scalar("SELECT uid FROM bookings")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        let lenient = reschedule_hosts(&pool, &uid, &owner).await;
-        let strict = try_reschedule_hosts(&pool, &uid, &owner).await.unwrap();
-        let sorted = |mut ids: Vec<String>| {
-            ids.sort();
-            ids
-        };
-        assert_eq!(sorted(strict.user_ids), sorted(lenient.user_ids), "{case}");
-        assert_eq!(strict.team_id, lenient.team_id, "{case}");
-        assert_eq!(strict.collective, lenient.collective, "{case}");
-    }
+    };
+    assert!(!approve_at(eleven).await, "approval refused: claimant busy");
+    assert!(approve_at(ten).await);
+
+    // The owner claimed it: checked as the host, not twice.
+    let owner: String = sqlx::query_scalar("SELECT user_id FROM accounts WHERE user_id IS NOT NULL AND id = (SELECT account_id FROM event_types WHERE id = ?)")
+        .bind(&et_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE bookings SET claimed_by_user_id = ? WHERE id = ?")
+        .bind(&owner)
+        .bind(&booking_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hosts = reschedule_hosts(&pool, &uid, &owner).await.unwrap();
+    assert_eq!(hosts.user_ids, vec![owner.clone()]);
+    assert_eq!(hosts.claimant, None);
+}
+
+/// An approval sees a calendar event stored in UTC at the booking's time,
+/// though its wall clock differs from the Paris host's (#420).
+#[tokio::test]
+async fn approval_refuses_a_host_busy_in_another_timezone() {
+    let pool = setup_test_db().await;
+    let (owner, account, et) = seed_test_data(&pool).await;
+    sqlx::query("UPDATE event_types SET timezone = 'Europe/Paris' WHERE id = ?")
+        .bind(&et)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // 09:00 UTC is 10:00 in Paris in December.
+    seed_synced_event(
+        &pool,
+        &account,
+        "20261214T090000",
+        "20261214T093000",
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    let hosts = RescheduleHosts {
+        user_ids: vec![owner],
+        team_id: None,
+        collective: false,
+        participants: Vec::new(),
+        claimant: None,
+    };
+    let approve = |start: &'static str, end: &'static str| {
+        let (pool, hosts, et) = (&pool, &hosts, &et);
+        async move {
+            approval_hosts_free(pool, hosts, "pending", "pending-uid", et, start, end)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(
+        !approve("2026-12-14T09:00:00Z", "2026-12-14T09:30:00Z").await,
+        "the 09:00 UTC event blocks a 09:00 UTC booking"
+    );
+    assert!(approve("2026-12-14T10:00:00Z", "2026-12-14T10:30:00Z").await);
 }

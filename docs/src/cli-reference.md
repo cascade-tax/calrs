@@ -1,5 +1,7 @@
 # CLI Reference
 
+Run `calrs --help` or `calrs <command> --help` for the options of your installed version. There is no `init` command; create a user through registration or `calrs user create`.
+
 ## Global options
 
 ```
@@ -10,14 +12,28 @@
 
 ### `calrs source`
 
-Manage calendar sources.
+Manage calendar sources. Run these operator commands with the same data directory and key as the server. Source creation and event-type creation select the first scheduling account; use the dashboard for user-specific setup on multi-user instances.
 
 ```
 calrs source add [OPTIONS]
-    --url <URL>           CalDAV server URL
+    --url <URL>           CalDAV discovery root or EWS endpoint
+    --provider <TYPE>     caldav (default) or ews
+    --email <EMAIL>       EWS Autodiscover address when --url is omitted
     --username <USERNAME> CalDAV username
     --name <NAME>         Display name for this source
     --no-test             Skip the connection test
+    --password-stdin      Read the password from stdin (needs --username, --name and
+                          --url, or --email with --provider ews)
+
+calrs source update <ID> [--name <NAME>] [--url <URL>] [--username <USERNAME>]
+                         [--password | --password-stdin]
+
+calrs source add-google [--name <NAME>]  Google OAuth browser flow
+
+calrs source add-microsoft [--name <NAME>]  Microsoft OAuth browser flow (read-only)
+
+calrs source calendars <ID> [--enable <CALENDAR>] [--disable <CALENDAR>]
+    # Repeat enable/disable as needed; match ID prefix, href or display name
 
 calrs source list
 
@@ -26,16 +42,20 @@ calrs source test <ID>    Test a connection (ID prefix match)
 calrs source remove <ID>  Remove a source and all its data (ID prefix match)
 ```
 
-OAuth calendar sources use dedicated commands after the administrator configures the provider credentials:
+An ID prefix that matches several sources is refused: give more of the ID.
 
-```bash
-calrs source add-google
-calrs source add-microsoft
+`source add-microsoft` needs the redirect URI `http://localhost:8400/callback` registered in Entra; see [Microsoft Calendar](./microsoft-calendar.md#from-the-cli). `source update` does not change the link of a [published calendar](./published-calendar.md): do that from the dashboard.
+
+Passwords are read from the terminal with echo off. Scripts (Ansible, CI) pipe them on stdin with `--password-stdin` instead, the same flag `docker login` uses; one trailing newline is dropped. Without a terminal and without the flag the command fails rather than store an empty password.
+
+```
+printf '%s' "$CALDAV_PASSWORD" | calrs source add --url https://cal.example.com/dav/ \
+  --username alice --name Work --password-stdin
 ```
 
 ### `calrs sync`
 
-Pull latest events from all connected calendar sources.
+Pull the latest events from connected calendar sources using their provider.
 
 ```
 calrs sync [OPTIONS]
@@ -66,16 +86,23 @@ calrs event-type create [OPTIONS]
     --description <DESC>         Description
     --buffer-before <MINUTES>    Buffer before (default: 0)
     --buffer-after <MINUTES>     Buffer after (default: 0)
+    --bookable-from <DATE>       First bookable day, YYYY-MM-DD (inclusive)
+    --bookable-until <DATE>      Last bookable day, YYYY-MM-DD (inclusive)
 
 calrs event-type list
 
 calrs event-type slots <SLUG> [OPTIONS]
-    --days <DAYS>    Number of days to show (default: 7, clamped to the booking horizon)
+    --days <DAYS>    Number of days to show (default: 7, from the first bookable day,
+                     clamped to the booking horizon and the bookable date range)
 ```
+
+`list` shows the [bookable date range](./event-types.md#bookable-date-range) of each event type, marked *upcoming* or *expired* when it is not running.
 
 `slots` consults any [shared resources](./resources.md) attached to the event type: slots where a required resource is busy are not printed, matching the web booking page.
 
 If the event type sets a [booking horizon](./event-types.md#booking-horizon), `--days` is clamped to it, so the CLI shows the same window the booking page offers. Asking for `--days 30` on an event type with a 5-day horizon prints 6 days (today plus five).
+
+With a bookable date range, the window starts at the range's first day instead of today and stops at its last day, so `slots` on a fair three weeks out prints the fair, not an empty week.
 
 ### `calrs booking`
 
@@ -96,11 +123,13 @@ calrs booking list [OPTIONS]
 calrs booking cancel <ID>    Cancel a booking (ID prefix match)
 ```
 
+`booking create` checks the event type's minimum notice, weekly rules, booking horizon and [bookable date range](./event-types.md#bookable-date-range), like the booking page. It does not apply the page's 366-day limit, since it books on the host's behalf.
+
 `cancel` marks the booking cancelled, sends the cancellation emails, deletes the event from the host's CalDAV write-back calendar, and releases any [shared resource](./resources.md) reservation from the resource's CalDAV calendar(s).
 
 ### `calrs config`
 
-Configure SMTP, authentication, and OIDC.
+Configure SMTP, authentication, OIDC, and calendar OAuth clients.
 
 ```
 calrs config smtp [OPTIONS]
@@ -112,6 +141,10 @@ calrs config smtp [OPTIONS]
     --tls-mode <MODE>       starttls (default), tls, or none
 
 calrs config show           Display current configuration
+calrs config dump [--pretty] Export non-secret configuration as JSON
+
+calrs config general [--base-url <URL>] [--allow-private-hosts <HOSTS>]
+    # Empty values clear the stored setting; environment overrides are read-only
 
 calrs config smtp-test <EMAIL>   Send a test email
 
@@ -125,7 +158,52 @@ calrs config oidc [OPTIONS]
     --client-secret <SECRET>  Client secret
     --enabled <BOOL>          Enable/disable OIDC
     --auto-register <BOOL>    Auto-create users on first login
+
+calrs config calendar-oauth --provider <google|microsoft>
+    # Read the client credentials as JSON from standard input
 ```
+
+#### How to provision calendar OAuth credentials
+
+Register a [Google Web client](./google-calendar.md) or a
+[Microsoft application](./microsoft-calendar.md) first. Import its credentials
+from a protected file or pipe them directly from your secret store:
+
+```bash
+calrs config calendar-oauth --provider microsoft < /secure/microsoft-oauth.json
+```
+
+The input is one JSON object, at most 64 KiB:
+
+```json
+{
+  "client_id": "YOUR_CLIENT_ID",
+  "client_secret": "YOUR_CLIENT_SECRET",
+  "tenant": "common"
+}
+```
+
+Both client fields are required and must be non-empty. Unknown fields are
+rejected. For Microsoft, `tenant` is optional: an import without it, or with an empty
+value, keeps the tenant already stored (`common` on a fresh instance). A
+replacement import therefore keeps authorizing against the previous tenant;
+to change it, including back to `common`, give it explicitly. The supported
+values are described in the Microsoft guide. For Google, omit `tenant` entirely.
+This is the normalized object above, not the nested JSON downloaded from
+Google Cloud Console.
+
+The command encrypts the client secret with the instance's credential key.
+Neither the command output nor `calrs config dump` includes the secret.
+Keep that key when moving or restoring the database. Do not put secrets in
+command-line arguments or shell history. This configures the application
+client; each user must still connect their calendar and grant consent.
+
+The command prints `Calendar OAuth credentials configured for microsoft.`
+on success. Check the corresponding admin configuration card, then connect
+a calendar from **Calendar sources**. A replacement client ID requires
+users to authorize the new application; rotating a secret for the same
+client ID does not replace their saved calendar selections.
+
 
 #### Relaying through a local MTA
 
@@ -188,6 +266,7 @@ Probe resource calendar URLs before adding them as [shared resources](./resource
 calrs resource probe [OPTIONS]
     --url <URL>           Resource calendar URL (ICS publish feed or CalDAV collection)
     --username <USERNAME> Username for authenticated CalDAV access (password prompted)
+    --password-stdin      Read the password from stdin (needs --username)
     --write-test          Write test: PUT a temporary event, verify it exists, then delete it
 ```
 
@@ -202,10 +281,12 @@ calrs user create [OPTIONS]
     --email <EMAIL>    User email
     --name <NAME>      User display name
     --admin            Grant admin role
+    --password-stdin   Read the password from stdin (needs --email and --name)
 
 calrs user list
 
-calrs user set-password <EMAIL>
+calrs user set-password <EMAIL> [--password-stdin]   # Also signs out all of its sessions
+calrs user reset-mfa <EMAIL>           # Reset local MFA and revoke all sessions
 
 calrs user promote <EMAIL>     Promote to admin
 
@@ -214,7 +295,13 @@ calrs user demote <EMAIL>      Demote to regular user
 calrs user disable <EMAIL>     Disable user account
 
 calrs user enable <EMAIL>      Enable user account
+
+calrs user time-off add <EMAIL> --from <WHEN> [--to <WHEN>] [--label <NOTE>] [--timezone <TZ>]
+calrs user time-off list <EMAIL>
+calrs user time-off remove <EMAIL> <ID>
 ```
+
+`time-off` manages a user's [time off](./event-types.md#time-off), the periods they take no bookings on any event type they host. `<WHEN>` is a date (`2026-12-21`) or a date and time (`2026-12-21T14:00`). `--to` is the last day, included, and defaults to `--from`; with a time it is the end time. Dates are read in the user's profile time zone unless `--timezone` says otherwise. `list` prints the ids `remove` takes; its end times are exclusive. Bookings already in a period are kept.
 
 ### `calrs serve`
 
@@ -223,4 +310,5 @@ Start the web server.
 ```
 calrs serve [OPTIONS]
     --port <PORT>    Port to listen on (default: 3000)
+    --host <IP>      Bind address (default: 127.0.0.1; use 0.0.0.0 for all IPv4 interfaces)
 ```

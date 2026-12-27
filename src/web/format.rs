@@ -230,6 +230,17 @@ pub(crate) fn format_time_12h(value: &str) -> String {
     value.to_string()
 }
 
+/// A stored "YYYY-MM-DD HH:MM[:SS]" stamp with its time on the 12-hour clock.
+/// Anything else, a bare date included, is returned as it is.
+pub(crate) fn format_stamp_12h(value: &str) -> String {
+    match value.split_once([' ', 'T']) {
+        Some((day, time)) if time.is_char_boundary(5) && time.len() >= 5 => {
+            format!("{day} {}", format_time_12h(&time[..5]))
+        }
+        _ => value.to_string(),
+    }
+}
+
 /// Extract HH:MM (24-hour) from a booking datetime for ICS generation.
 /// format_time_from_dt returns 12-hour display format ("2:00 PM") which
 /// convert_to_utc cannot parse. This function returns "14:00" format.
@@ -241,4 +252,138 @@ pub(super) fn extract_time_24h(dt_str: &str) -> String {
     } else {
         "00:00".to_string()
     }
+}
+
+/// The pieces the bookings list lays out for one booking, in the host's
+/// timezone: a calendar leaf (short month, day, short weekday), the time
+/// range on the 12-hour clock, the zone label, the long date for screen readers,
+/// and the UTC instant the page turns into a relative time ("in 2 days").
+/// The guest's own time range is added when their zone differs. `None` when
+/// the stored times cannot be read; the template then falls back to the
+/// plain `start_at` label.
+pub(super) fn dashboard_when(
+    start_str: &str,
+    end_str: &str,
+    stored_tz: &str,
+    host_tz: &str,
+    guest_tz: &str,
+    lang: &str,
+) -> Option<minijinja::Value> {
+    let stored = stored_tz.parse::<Tz>().unwrap_or(Tz::UTC);
+    let host = host_tz.parse::<Tz>().unwrap_or(Tz::UTC);
+    let guest = guest_tz.parse::<Tz>().unwrap_or(Tz::UTC);
+    let start = crate::booking_time::local(start_str, stored, host)?;
+    let end = crate::booking_time::local(end_str, stored, host)?;
+    let start_utc = crate::booking_time::local(start_str, stored, Tz::UTC)?;
+    let today = Utc::now().with_timezone(&host).date_naive();
+    let date = start.date();
+    let range = |s: NaiveDateTime, e: NaiveDateTime| {
+        format!(
+            "{} \u{2013} {}",
+            s.format("%-I:%M %p"),
+            e.format("%-I:%M %p")
+        )
+    };
+    let guest_range = if guest != host {
+        let gs = crate::booking_time::local(start_str, stored, guest)?;
+        let ge = crate::booking_time::local(end_str, stored, guest)?;
+        format!("{} {}", range(gs, ge), tz_short_label(guest, gs))
+    } else {
+        String::new()
+    };
+    let day_label = if date == today {
+        crate::i18n::translate(lang, "overview-agenda-today", None)
+    } else if date == today + chrono::Duration::days(1) {
+        crate::i18n::translate(lang, "overview-agenda-tomorrow", None)
+    } else {
+        crate::i18n::translate(lang, weekday_long_key(date.weekday()), None)
+    };
+    let rel_day = if date == today || date == today + chrono::Duration::days(1) {
+        day_label.clone()
+    } else {
+        // Cascade: past this week the day number alone does not say when.
+        let day = if (date - today).num_days().abs() < 7 {
+            date.day().to_string()
+        } else {
+            crate::i18n::format_short_date(date, lang)
+        };
+        let weekday = crate::i18n::translate(lang, weekday_short_key(date.weekday()), None);
+        format!("{weekday} {day}")
+    };
+    Some(context! {
+        date => date.to_string(),
+        start => start.format("%-I:%M %p").to_string(),
+        end => end.format("%-I:%M %p").to_string(),
+        duration => super::overview_stats::duration_label(lang, (end - start).num_minutes()),
+        day_label => day_label,
+        day_date => crate::i18n::format_short_date(date, lang),
+        rel_day => rel_day,
+        until => {
+            let mut args = fluent_bundle::FluentArgs::new();
+            args.set("time", end.format("%-I:%M %p").to_string());
+            crate::i18n::translate(lang, "overview-until", Some(&args))
+        },
+        iso => format!("{}Z", start_utc.format("%Y-%m-%dT%H:%M:%S")),
+        day => date.day(),
+        month => crate::i18n::translate(lang, month_short_key(date.month()), None),
+        weekday => crate::i18n::translate(lang, weekday_short_key(date.weekday()), None),
+        long_date => crate::i18n::format_long_date(date, lang),
+        time_range => range(start, end),
+        tz_label => tz_short_label(host, start),
+        guest_range => guest_range,
+        is_today => date == today,
+    })
+}
+
+fn weekday_short_key(d: chrono::Weekday) -> &'static str {
+    use chrono::Weekday;
+    match d {
+        Weekday::Mon => "slots-weekday-mon",
+        Weekday::Tue => "slots-weekday-tue",
+        Weekday::Wed => "slots-weekday-wed",
+        Weekday::Thu => "slots-weekday-thu",
+        Weekday::Fri => "slots-weekday-fri",
+        Weekday::Sat => "slots-weekday-sat",
+        Weekday::Sun => "slots-weekday-sun",
+    }
+}
+
+fn weekday_long_key(d: chrono::Weekday) -> &'static str {
+    use chrono::Weekday;
+    match d {
+        Weekday::Mon => "common-weekday-long-mon",
+        Weekday::Tue => "common-weekday-long-tue",
+        Weekday::Wed => "common-weekday-long-wed",
+        Weekday::Thu => "common-weekday-long-thu",
+        Weekday::Fri => "common-weekday-long-fri",
+        Weekday::Sat => "common-weekday-long-sat",
+        Weekday::Sun => "common-weekday-long-sun",
+    }
+}
+
+fn month_short_key(month: u32) -> &'static str {
+    match month {
+        1 => "common-month-short-1",
+        2 => "common-month-short-2",
+        3 => "common-month-short-3",
+        4 => "common-month-short-4",
+        5 => "common-month-short-5",
+        6 => "common-month-short-6",
+        7 => "common-month-short-7",
+        8 => "common-month-short-8",
+        9 => "common-month-short-9",
+        10 => "common-month-short-10",
+        11 => "common-month-short-11",
+        _ => "common-month-short-12",
+    }
+}
+
+/// A stored UTC timestamp ("2026-03-15 14:30:00" or "2026-03-15T14:30:00Z")
+/// as RFC 3339, for the dashboard to render as a relative time. Empty when
+/// the value is missing or unreadable.
+pub(super) fn utc_iso(value: Option<&str>) -> String {
+    value
+        .and_then(crate::booking_time::naive)
+        .map(|t| format!("{}Z", t.format("%Y-%m-%dT%H:%M:%S")))
+        .unwrap_or_default()
 }

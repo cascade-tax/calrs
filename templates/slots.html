@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "partials/phosphor.html" as ph %}
 
 {% block title %}{{ event_type.title }} — {{ host_name }}{% endblock %}
 
@@ -16,40 +17,24 @@
   {% set base = "/" ~ event_type.slug %}
 {% endif %}
 
-<div class="logo">{% if company_link %}<a href="{{ company_link }}" target="_blank" rel="noopener noreferrer">{% endif %}<img src="/logo" alt="" onerror="this.closest('.logo').style.display='none'">{% if company_link %}</a>{% endif %}</div>
+{% include "partials/public_logo.html" %}
 
 <style>
-  /* ──────────────────────────────────────────────────────────────
-     Booking surface — three panels on one white card.
-     Host context (left) · calendar (centre) · times (right).
-     Ocean carries structure and interaction; coral marks exactly two
-     things — the day you picked and the time you are about to pick.
-     ────────────────────────────────────────────────────────────── */
-  .container { max-width: 980px; }
-
-  /* On a tall viewport the booking card is the whole page, so centre it
-     rather than leaving a half-screen of dead space beneath it. `margin-block`
-     (not `align-items`) keeps the top reachable when the card overflows. */
-  @media (min-height: 820px) {
-    .container { margin-block: auto; }
-  }
-
+  /* Override container width for the wider layout */
+  .container { max-width: 960px; }
   .slots-outer {
     display: flex;
     gap: 0;
     border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--surface);
-    box-shadow: var(--shadow);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--card-bg, var(--surface));
     overflow: hidden;
   }
-
-  /* Left: host + meeting context */
+  /* Left: meeting info sidebar */
   .slots-info {
-    flex: 0 0 268px;
+    flex: 0 0 260px;
     padding: 1.75rem 1.5rem;
     border-right: 1px solid var(--border);
-    background: var(--bg-warm);
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
@@ -68,58 +53,67 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    font-family: var(--font-mono);
-    font-weight: 500;
-    font-size: 0.75rem;
-    letter-spacing: 0.03em;
+    font-weight: 600;
+    font-size: 0.8rem;
     flex-shrink: 0;
     overflow: hidden;
   }
   .slots-info-name {
     font-weight: 600;
-    font-size: 0.875rem;
-    letter-spacing: -0.01em;
-    color: var(--text);
+    font-size: 0.9rem;
   }
   .slots-info-title-text {
-    font-size: 0.8125rem;
+    font-size: 0.775rem;
     color: var(--text-muted);
-    line-height: 1.4;
   }
   .slots-info h1 {
-    font-size: 1.3125rem;
-    font-weight: 600;
-    letter-spacing: -0.025em;
-    margin: 0.375rem 0 0;
-    line-height: 1.25;
+    font-size: 1.25rem;
+    font-weight: 700;
+    margin: 0.25rem 0 0;
+    line-height: 1.3;
   }
   .slots-info .subtitle {
-    font-size: 0.875rem;
-    color: var(--text-secondary);
+    font-size: 0.85rem;
+    color: var(--text-muted);
     margin: 0;
-    line-height: 1.55;
+    line-height: 1.4;
   }
   .slots-info-meta {
     display: flex;
     flex-direction: column;
-    gap: 0.4375rem;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--text-secondary);
-    margin-top: 0.375rem;
+    gap: 0.375rem;
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    margin-top: 0.25rem;
   }
   .slots-info-meta-item {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    min-width: 0;
   }
-  .slots-info-meta-item span { overflow-wrap: anywhere; }
-  .slots-info-meta .ic { color: var(--text-muted); }
+  .slots-info-meta-icon {
+    font-size: 0.9rem;
+    flex-shrink: 0;
+    width: 1rem;
+    display: inline-flex;
+    justify-content: center;
+  }
+  .slots-info-setting-label svg { vertical-align: -2px; }
+
+
+  /* Right: calendar + slots */
+  .slots-main {
+    flex: 1;
+    min-width: 0;
+    padding: 1.75rem 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
 
   .slots-info-settings {
     margin-top: auto;
-    padding-top: 1.25rem;
+    padding-top: 1rem;
     border-top: 1px solid var(--border);
     display: flex;
     flex-direction: column;
@@ -128,35 +122,33 @@
   .slots-info-setting {
     display: flex;
     flex-direction: column;
-    gap: 0.375rem;
-    min-width: 0;
+    gap: 0.3rem;
   }
   .slots-info-setting-label {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    font-weight: 500;
+    font-size: 0.75rem;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.07em;
+    letter-spacing: 0.05em;
     color: var(--text-muted);
   }
-  .slots-info-setting select {
-    width: 100%;
-    padding: 0.4375rem 2rem 0.4375rem 0.625rem;
-    font-size: 0.8125rem;
-    background-color: var(--surface);
+  /* Read-only sentence in place of a setting (the owner fixed the timezone):
+     a sentence, so no capitals and no letter spacing. */
+  .slots-info-setting-label.slots-info-setting-note {
+    font-size: 0.8rem;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--text-secondary);
   }
-
-  /* Right: calendar + times */
-  .slots-main {
-    flex: 1;
-    min-width: 0;
-    padding: 1.75rem 1.5rem;
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
+  .slots-info-setting select {
+    padding: 0.4rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 0.825rem;
+    font-family: inherit;
+    background: var(--surface);
+    color: var(--text);
+    width: 100%;
   }
   .slots-layout {
     display: flex;
@@ -170,15 +162,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    margin-bottom: 0.75rem;
   }
   .cal-header-title {
-    font-family: var(--font-display);
-    font-size: 1.0625rem;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: var(--heading);
-    font-variant-numeric: tabular-nums;
+    font-size: 1rem;
+    font-weight: 700;
     /* Title-case the standalone month/week label. Lets locales like French
        store grammatically-correct lowercase ("avril") while still rendering
        a typographic header ("Avril 2026"). Mid-sentence date labels are
@@ -193,31 +181,48 @@
     display: flex;
     gap: 0.375rem;
   }
+  /* The ←/→ glyph stays as the accessible name; a drawn chevron replaces it visually. */
   .cal-nav a, .cal-nav span.disabled {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 30px;
-    height: 30px;
-    border-radius: 50%;
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
     border: 1px solid var(--border);
     background: var(--surface);
-    color: var(--text-secondary);
-    text-decoration: none;
-    font-size: 0.8125rem;
-    transition: border-color 0.15s var(--ease), background 0.15s var(--ease), color 0.15s var(--ease);
-  }
-  .cal-nav a:hover {
-    border-color: var(--border-hover);
-    background: var(--surface-hover);
     color: var(--text);
+    text-decoration: none;
+    font-size: 0;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .cal-nav a::before, .cal-nav span.disabled::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-left: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    border-radius: 1px;
+  }
+  .cal-nav > :first-child::before { transform: translateX(2px) rotate(45deg); }
+  .cal-nav > :last-child::before { transform: translateX(-2px) rotate(-135deg); }
+  .cal-nav a:hover {
+    border-color: var(--accent);
+    background: var(--accent-subtle);
+    color: var(--accent);
+  }
+  .cal-nav a:active { transform: scale(0.94); }
+  .cal-nav a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .cal-nav span.disabled {
-    opacity: 0.4;
-    cursor: default;
     color: var(--text-muted);
+    border-color: transparent;
+    background: transparent;
+    opacity: 0.4;
+    cursor: not-allowed;
   }
-
   .cal-weekdays {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
@@ -226,216 +231,269 @@
   }
   .cal-weekday {
     text-align: center;
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    font-weight: 500;
+    font-size: 0.675rem;
+    font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.07em;
+    letter-spacing: 0.08em;
     color: var(--text-muted);
-    padding: 0.375rem 0;
+    padding: 0.3rem 0;
   }
+  /* Full names, but on a phone (below): the default comes first or it wins. */
+  .cal-weekday .cal-weekday-short { display: none; }
   .cal-grid {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
-    gap: 3px;
+    gap: 2px;
   }
-
-  /* Day-cell hierarchy, loudest to quietest:
-     selected → available → today marker → unavailable → past/other-month. */
   .cal-cell {
     aspect-ratio: 1;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    border: 1px solid transparent;
-    border-radius: var(--radius);
-    font-size: 0.875rem;
+    border-radius: 8px;
+    font-size: 0.85rem;
     font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-muted);
     cursor: default;
     position: relative;
-    transition: background 0.15s var(--ease), border-color 0.15s var(--ease), color 0.15s var(--ease);
+    transition: all 0.15s ease;
+    color: var(--text-muted);
   }
   .cal-cell.has-slots {
     color: var(--text);
-    background: var(--accent-subtle);
-    font-weight: 600;
+    background: var(--surface-hover);
     cursor: pointer;
+    font-weight: 600;
   }
   .cal-cell.has-slots:hover {
-    border-color: var(--accent-border);
-    color: var(--heading);
+    background: var(--accent-subtle);
   }
-  .cal-cell.selected,
-  .cal-cell.has-slots.selected:hover {
-    background: var(--coral-soft);
-    border-color: var(--coral);
-    box-shadow: 0 0 0 1px var(--coral);
-    color: var(--coral-text);
-    font-weight: 700;
+  .cal-cell.selected {
+    background: var(--btn-primary-bg) !important;
+    color: var(--btn-primary-fg) !important;
   }
-  /* Today reads as a place, not a destination — one small coral dot. */
-  .cal-cell.today::after {
-    content: '';
-    position: absolute;
-    bottom: 6px;
-    left: 50%;
-    width: 4px;
-    height: 4px;
-    margin-left: -2px;
-    border-radius: 50%;
-    background: var(--coral);
+  .cal-cell:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
-  .cal-cell.today.selected::after { background: var(--coral-deep); }
+  .cal-cell.today:not(.selected) {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
   .cal-cell.past {
-    color: var(--text-muted);
-    opacity: 0.4;
+    opacity: 0.3;
   }
-  .cal-cell.other-month {
+  /* Days of the neighbouring months are quieter than this month's, so the
+     grid still shows where the month ends: a bookable one is a paler copy of
+     a bookable day, the others are fainter still. */
+  .cal-cell.other-month.has-slots:not(.selected) {
+    color: color-mix(in srgb, var(--text) 62%, var(--surface));
+    font-weight: 500;
+  }
+  /* On a dark surface the tile itself carries the weight: thin it too. */
+  html.dark .cal-cell.other-month.has-slots:not(.selected):not(:hover) {
     color: var(--text-muted);
-    opacity: 0.35;
-    font-size: 0.8125rem;
+    background: color-mix(in srgb, var(--surface-hover) 45%, transparent);
+  }
+  .cal-cell.other-month.has-slots:not(.selected):hover {
+    color: var(--text);
+  }
+  .cal-cell.other-month:not(.has-slots):not(.past) {
+    opacity: 0.5;
+  }
+  .cal-month-tag {
+    position: absolute;
+    top: 14%;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 0.55rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    line-height: 1;
+    pointer-events: none;
+  }
+  /* Only a day that leads to its month is a link. */
+  .cal-cell.other-month.to-month {
     cursor: pointer;
   }
-  .cal-cell.other-month:hover {
-    opacity: 0.6;
+  .cal-cell.other-month.to-month:hover {
+    opacity: 0.8;
     background: var(--surface-hover);
   }
+  /* Available day dot removed — the bold text + background is enough */
 
-  /* Times panel */
+  /* Slot panel */
   .slot-panel {
-    flex: 0 0 236px;
+    flex: 0 0 240px;
     min-width: 0;
-    position: relative;
-  }
-  /* Absolutely positioned so the times column takes its height from the
-     calendar beside it rather than stretching the card to fit every slot. */
-  .slot-panel-inner {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
   }
   .slot-panel-header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
-    padding-bottom: 0.5rem;
-    margin-bottom: 0.625rem;
-    border-bottom: 1px solid var(--border);
+    margin-bottom: 0.75rem;
   }
   .slot-panel-title {
-    font-family: var(--font-display);
-    font-size: 0.9375rem;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    color: var(--heading);
+    font-size: 1rem;
+    font-weight: 700;
   }
   .slot-panel-title span {
-    font-family: var(--font-mono);
-    font-weight: 500;
-    font-size: 0.8125rem;
+    font-weight: 400;
     color: var(--text-muted);
+    font-size: 0.9rem;
   }
   .slot-list {
-    flex: 1 1 auto;
     display: flex;
     flex-direction: column;
-    gap: 0.375rem;
-    min-height: 0;
+    gap: 0.3rem;
+    max-height: 420px;
     overflow-y: auto;
-    padding-right: 2px;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
-  }
-  .slot-list::-webkit-scrollbar { width: 6px; }
-  .slot-list::-webkit-scrollbar-track { background: transparent; }
-  .slot-list::-webkit-scrollbar-thumb {
-    background: var(--border-hover);
-    border-radius: var(--radius-pill);
-  }
-  .slot-list:hover::-webkit-scrollbar-thumb { background: var(--border-strong); }
-  /* The times column scrolls inside the card. Without an affordance the last
-     visible pill just reads as clipped, so fade the final rows into the card. */
-  .slot-panel-inner::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 32px;
-    background: linear-gradient(to top, var(--surface), transparent);
-    pointer-events: none;
   }
   .slot-pill {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    min-height: 38px;
-    padding: 0.5rem 0.875rem;
+    padding: 0.45rem 0.875rem;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font-size: 0.875rem;
+    font-size: 0.9rem;
     font-weight: 500;
-    font-variant-numeric: tabular-nums;
     text-decoration: none;
+    transition: all 0.15s ease;
     cursor: pointer;
-    transition: border-color 0.15s var(--ease), color 0.15s var(--ease), background 0.15s var(--ease), transform 0.15s var(--ease), box-shadow 0.2s var(--ease);
   }
   .slot-pill:hover {
-    border-color: var(--coral);
-    color: var(--coral-text);
-    background: var(--coral-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-subtle);
     box-shadow: var(--shadow);
-    transform: translateY(-1px);
   }
-  .slot-pill:active { transform: translateY(0); box-shadow: none; }
+  .slot-pill:active {
+    transform: scale(0.97);
+  }
+  /* Slot pill dot removed — pills are visually distinct enough */
   /* Shown when the day's UTC offset differs from the one in the picker */
   .slot-offset-note {
-    margin-bottom: 0.625rem;
-    padding: 0.5rem 0.625rem;
+    margin-bottom: 0.6rem;
+    padding: 0.45rem 0.6rem;
     border-left: 3px solid var(--accent);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius);
     background: var(--accent-subtle);
     color: var(--text);
-    font-size: 0.75rem;
-    line-height: 1.4;
+    font-size: 0.78rem;
+    line-height: 1.35;
   }
   .slot-offset-note[hidden] {
     display: none;
   }
   .slot-empty {
     text-align: center;
-    padding: 2rem 0.75rem;
+    padding: 1.5rem 1rem;
     color: var(--text-muted);
-    font-size: 0.8125rem;
-    line-height: 1.55;
+    font-size: 0.85rem;
+  }
+  .slot-empty-icon {
+    font-size: 1.75rem;
+    margin-bottom: 0.5rem;
   }
 
-  /* Reschedule banner — a warning strip fused to the top of the card */
+  @media (max-width: 900px) {
+    .slots-outer {
+      flex-direction: column;
+    }
+    .slots-info {
+      flex: none;
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+      padding: 1.25rem;
+    }
+    .slots-info-settings {
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+    .slots-info-setting {
+      flex: 1;
+      min-width: 140px;
+    }
+  }
+  /* Reschedule banner — sits above the slots card */
   .reschedule-banner {
     background: var(--warning-bg);
-    border: 1px solid var(--warning-border);
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    border: 1px solid var(--border);
+    border-bottom: 1px solid var(--warning-border);
+    border-radius: var(--radius-lg, 12px) var(--radius-lg, 12px) 0 0;
     padding: 0.75rem 1.5rem;
-    font-size: 0.8125rem;
-    line-height: 1.5;
+    font-size: 0.875rem;
     color: var(--warning);
     display: flex;
     align-items: center;
     gap: 0.5rem;
   }
-  .reschedule-banner .ic { flex: none; }
   .reschedule-banner + .slots-outer {
     border-top: none;
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+    border-radius: 0 0 var(--radius-lg, 12px) var(--radius-lg, 12px);
+  }
+
+  @media (max-width: 640px) {
+    .slots-layout {
+      flex-direction: column;
+      gap: 1.25rem;
+    }
+    .slot-panel {
+      flex: none;
+      width: 100%;
+    }
+    .slot-list {
+      max-height: none;
+    }
+    .slots-info {
+      flex: none;
+    }
+  }
+
+  @media (max-width: 400px) {
+    .slots-main {
+      padding: 1rem 0.75rem;
+    }
+    .slots-info {
+      padding: 1rem 0.75rem;
+    }
+    .slots-info h1 {
+      font-size: 1.1rem;
+    }
+    .cal-cell {
+      font-size: 0.75rem;
+      border-radius: 6px;
+    }
+    .cal-weekday {
+      font-size: 0.6rem;
+      padding: 0.2rem 0;
+    }
+    /* Show single-letter abbreviations */
+    .cal-weekday .cal-weekday-full { display: none; }
+    .cal-weekday .cal-weekday-short { display: inline; }
+    .cal-header-title {
+      font-size: 0.85rem;
+    }
+    .cal-nav a, .cal-nav span.disabled {
+      width: 32px;
+      height: 32px;
+    }
+    .slot-pill {
+      padding: 0.4rem 0.625rem;
+      font-size: 0.8rem;
+    }
+    .slot-panel-title {
+      font-size: 0.85rem;
+    }
+    .slots-layout {
+      gap: 0.75rem;
+    }
   }
 
   /* View toggle */
@@ -457,7 +515,7 @@
     background: var(--surface);
     color: var(--text-muted);
     cursor: pointer;
-    transition: background 0.15s var(--ease), color 0.15s var(--ease);
+    transition: all 0.15s ease;
   }
   .view-toggle button:first-child {
     border-left: none;
@@ -493,32 +551,30 @@
   .week-day-col {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
   }
   .week-day-header {
     text-align: center;
-    padding: 0.375rem 0 0.5rem;
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    font-weight: 500;
+    padding: 0.4rem 0;
+    font-size: 0.7rem;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.07em;
+    letter-spacing: 0.05em;
     color: var(--text-muted);
   }
   .week-day-header .week-day-num {
     display: block;
-    font-family: var(--font-display);
-    font-size: 1.0625rem;
-    font-weight: 600;
+    font-size: 1.1rem;
+    font-weight: 700;
     color: var(--text);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.02em;
+    letter-spacing: 0;
     text-transform: none;
-    margin-top: 0.125rem;
+    margin-top: 0.15rem;
   }
   .week-day-header.today .week-day-num {
-    color: var(--coral-text);
+    color: var(--accent);
+    font-weight: 800;
     position: relative;
   }
   .week-day-header.today .week-day-num::after {
@@ -527,46 +583,43 @@
     width: 4px;
     height: 4px;
     border-radius: 50%;
-    background: var(--coral);
-    margin: 3px auto 0;
+    background: var(--accent);
+    margin: 2px auto 0;
   }
   .week-day-header.no-slots {
     opacity: 0.4;
   }
   .week-slot-pill {
     display: block;
-    padding: 0.375rem 0.25rem;
+    padding: 0.35rem 0.25rem;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
     font-size: 0.75rem;
     font-weight: 500;
-    font-variant-numeric: tabular-nums;
     text-align: center;
     text-decoration: none;
-    transition: border-color 0.15s var(--ease), color 0.15s var(--ease), background 0.15s var(--ease);
+    transition: all 0.15s ease;
     cursor: pointer;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .week-slot-pill:hover {
-    border-color: var(--coral);
-    color: var(--coral-text);
-    background: var(--coral-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-subtle);
   }
   .week-more {
     text-align: center;
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    letter-spacing: 0.05em;
+    font-size: 0.7rem;
     color: var(--text-muted);
-    padding: 0.25rem 0;
+    padding: 0.2rem 0;
     cursor: pointer;
   }
   .week-more:hover {
-    color: var(--coral-text);
+    color: var(--accent);
   }
 
   /* Column view */
@@ -601,53 +654,47 @@
     padding-top: 0.15rem;
   }
   .column-day-weekday {
-    font-family: var(--font-mono);
-    font-size: 0.625rem;
-    font-weight: 500;
+    font-size: 0.7rem;
+    font-weight: 600;
     text-transform: uppercase;
-    letter-spacing: 0.07em;
+    letter-spacing: 0.05em;
     color: var(--text-muted);
   }
   .column-day-date {
-    font-family: var(--font-display);
-    font-size: 1.0625rem;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums;
+    font-size: 1.1rem;
+    font-weight: 700;
     color: var(--text);
-    line-height: 1.25;
+    line-height: 1.2;
   }
   .column-day.today .column-day-date {
-    color: var(--coral-text);
+    color: var(--accent);
   }
   .column-day-slots {
     flex: 1;
     display: flex;
     flex-wrap: wrap;
-    gap: 0.375rem;
+    gap: 0.3rem;
     min-width: 0;
   }
   .column-slot-pill {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 32px;
-    padding: 0.375rem 0.75rem;
+    padding: 0.35rem 0.75rem;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    font-size: 0.8125rem;
+    font-size: 0.8rem;
     font-weight: 500;
-    font-variant-numeric: tabular-nums;
     text-decoration: none;
-    transition: border-color 0.15s var(--ease), color 0.15s var(--ease), background 0.15s var(--ease);
+    transition: all 0.15s ease;
     cursor: pointer;
   }
   .column-slot-pill:hover {
-    border-color: var(--coral);
-    color: var(--coral-text);
-    background: var(--coral-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-subtle);
   }
 
   /* Hide slot panel in week/column mode */
@@ -660,111 +707,38 @@
     display: none;
   }
 
-  /* Default: show full weekday names, hide single-letter fallbacks */
-  .cal-weekday .cal-weekday-short { display: none; }
-
-  /* ── Responsive ─────────────────────────────────────────────── */
-  @media (max-width: 900px) {
-    .slots-outer {
-      flex-direction: column;
-    }
-    .slots-info {
-      flex: none;
-      border-right: none;
-      border-bottom: 1px solid var(--border);
-      padding: 1.25rem;
-    }
-    .slots-info-settings {
-      flex-direction: row;
-      flex-wrap: wrap;
-      gap: 1rem;
-    }
-    .slots-info-setting {
-      flex: 1;
-      min-width: 150px;
-    }
-  }
-
   @media (max-width: 640px) {
-    .slots-layout {
-      flex-direction: column;
-      gap: 1.25rem;
-    }
-    .slot-panel {
-      flex: none;
-      width: 100%;
-      position: static;
-    }
-    .slot-panel-inner { position: static; display: block; }
-    .slot-panel-inner::after { display: none; }
-    /* Two columns of times, so the list never reads as a cramped strip */
-    .slot-list {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
-      gap: 0.5rem;
-      overflow: visible;
-    }
-    .slot-pill { min-height: 40px; }
     .week-grid {
       grid-template-columns: repeat(7, 1fr);
       gap: 2px;
     }
     .week-slot-pill {
-      font-size: 0.6875rem;
-      padding: 0.3125rem 0.125rem;
+      font-size: 0.65rem;
+      padding: 0.25rem 0.15rem;
+      /* "10:00 AM" takes two lines here; cut to one it loses AM or PM. */
+      white-space: normal;
+      line-height: 1.2;
+    }
+    .week-day-header {
+      font-size: 0.6rem;
     }
     .week-day-header .week-day-num {
-      font-size: 0.9375rem;
+      font-size: 0.9rem;
     }
     .column-day-label {
-      flex: 0 0 46px;
+      flex: 0 0 45px;
     }
-    .column-day-slots { gap: 0.3125rem; }
     .column-slot-pill {
-      font-size: 0.75rem;
-      padding: 0.3125rem 0.5rem;
+      font-size: 0.7rem;
+      padding: 0.3rem 0.5rem;
     }
-  }
-
-  @media (max-width: 440px) {
-    .slots-main {
-      padding: 1.125rem 0.875rem;
-    }
-    .slots-info {
-      padding: 1.125rem 0.875rem;
-    }
-    .slots-info h1 {
-      font-size: 1.1875rem;
-    }
-    .cal-grid { gap: 2px; }
-    .cal-cell {
-      font-size: 0.8125rem;
-      border-radius: var(--radius-sm);
-    }
-    .cal-cell.today::after { bottom: 4px; }
-    .cal-weekday {
-      font-size: 0.5625rem;
-      letter-spacing: 0.06em;
-      padding: 0.25rem 0;
-    }
-    /* Single-letter weekday abbreviations */
-    .cal-weekday .cal-weekday-full { display: none; }
-    .cal-weekday .cal-weekday-short { display: inline; }
-    .cal-header-title {
-      font-size: 0.9375rem;
-    }
-    .cal-nav a, .cal-nav span.disabled {
-      width: 28px;
-      height: 28px;
-    }
-    .reschedule-banner { padding: 0.6875rem 0.875rem; }
   }
 </style>
 
 {% if reschedule_info is defined and reschedule_info %}
 <div class="reschedule-banner">
-  <svg class="ic" aria-hidden="true"><use href="#i-rotate"/></svg>
-  <span>Rescheduling: <strong>{{ reschedule_info.event_title }}</strong> (currently {{ reschedule_info.old_date }} at {{ reschedule_info.old_time }})</span>
+  <span style="font-size: 1.1rem;">&#128260;</span>
+  <span>{{ t("slots-rescheduling-banner", title='<strong>' ~ (reschedule_info.event_title | escape) ~ '</strong>', date=reschedule_info.old_date | escape, time=reschedule_info.old_time | time12h | escape) | safe }}</span>
 </div>
 {% endif %}
 
@@ -784,13 +758,13 @@
         <div class="slots-info-name">{{ host_name }}</div>
         {% if team_members is defined and team_members %}
         <div style="display: flex; align-items: center; margin-top: 0.25rem;">
-          {% for m in team_members %}{% if loop.index0 < 6 %}
+          {% for m in team_members %}
           <span title="{{ m.name }}" style="width: 24px; height: 24px; border-radius: 50%; background: var(--btn-primary-bg); color: var(--btn-primary-fg); display: inline-flex; align-items: center; justify-content: center; font-size: 0.55rem; font-weight: 600; flex-shrink: 0; overflow: hidden; border: 2px solid var(--surface);{% if loop.index0 > 0 %} margin-left: -6px;{% endif %}">
             {% if m.has_avatar %}<img src="/avatar/{{ m.id }}" alt="" style="width:100%;height:100%;object-fit:cover;">{% else %}{{ m.initials }}{% endif %}
           </span>
-          {% endif %}{% endfor %}
-          {% if team_members | length > 6 %}
-          <span style="width: 24px; height: 24px; border-radius: 50%; background: var(--surface-hover); color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; font-size: 0.55rem; font-weight: 600; flex-shrink: 0; border: 2px solid var(--surface); margin-left: -6px;">+{{ team_members | length - 6 }}</span>
+          {% endfor %}
+          {% if team_members_total > team_members | length %}
+          <span title="{{ t('teams-member-count', count=team_members_total) }}" style="width: 24px; height: 24px; border-radius: 50%; background: var(--surface-hover); color: var(--text-muted); display: inline-flex; align-items: center; justify-content: center; font-size: 0.55rem; font-weight: 600; flex-shrink: 0; border: 2px solid var(--surface); margin-left: -6px;">+{{ team_members_total - team_members | length }}</span>
           {% endif %}
         </div>
         {% endif %}
@@ -831,18 +805,18 @@
     {% endif %}
     <div class="slots-info-meta">
       <div class="slots-info-meta-item">
-        <svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg>
-        <span>{{ event_type.duration_min }} min</span>
+        <span class="slots-info-meta-icon">{{ ph.icon("clock", 15) }}</span>
+        <span>{{ duration_label(event_type.duration_min) }}</span>
       </div>
       {% if not (host_user_id is defined and host_user_id) %}
       <div class="slots-info-meta-item">
-        <svg class="ic" aria-hidden="true"><use href="#i-user"/></svg>
+        <span class="slots-info-meta-icon">{{ ph.icon("user", 15) }}</span>
         <span>{{ host_name }}</span>
       </div>
       {% endif %}
       {% if (event_type.location_value is defined and event_type.location_value) or (event_type.location_type is defined and (event_type.location_type == "jitsi_auto" or event_type.location_type == "webhook_auto" or event_type.location_type == "google_meet")) %}
       <div class="slots-info-meta-item">
-        {% if event_type.location_type is defined and event_type.location_type == "in_person" %}<svg class="ic" aria-hidden="true"><use href="#i-map-pin"/></svg>{% elif event_type.location_type is defined and event_type.location_type == "phone" %}<svg class="ic" aria-hidden="true"><use href="#i-phone"/></svg>{% else %}<svg class="ic" aria-hidden="true"><use href="#i-video"/></svg>{% endif %}
+        <span class="slots-info-meta-icon">{% if event_type.location_type is defined and event_type.location_type == "phone" %}{{ ph.icon("phone", 15) }}{% elif event_type.location_type is defined and event_type.location_type in ["jitsi_auto", "webhook_auto", "google_meet", "link"] %}{{ ph.icon("video-camera", 15) }}{% else %}{{ ph.icon("map-pin", 15) }}{% endif %}</span>
         {% if event_type.location_type is defined and event_type.location_type == "in_person" %}
           <span>{{ event_type.location_value }}</span>
         {% else %}
@@ -850,12 +824,24 @@
         {% endif %}
       </div>
       {% endif %}
+      {% if booking_window is defined and booking_window.notice and not booking_window.expired %}
+      <div class="slots-info-meta-item">
+        <span class="slots-info-meta-icon">{{ ph.icon("calendar-blank", 15) }}</span>
+        <span>{{ booking_window.notice }}</span>
+      </div>
+      {% endif %}
     </div>
 
     {% if tz_options is defined and tz_options %}
     <div class="slots-info-settings">
+      {% if embed_fixed_tz is defined and embed_fixed_tz %}
+      {# The owner fixed the timezone to the event's own: no picker (so no browser auto-detect either), just a note. #}
       <div class="slots-info-setting">
-        <label for="tz-select" class="slots-info-setting-label"><svg class="ic" aria-hidden="true"><use href="#i-globe"/></svg>{{ t("slots-tz-label") }}</label>
+        <span class="slots-info-setting-label slots-info-setting-note" id="tz-fixed-note">{{ ph.icon("globe", 14) }} {{ t("slots-tz-fixed", tz=embed_tz_label) }}</span>
+      </div>
+      {% else %}
+      <div class="slots-info-setting">
+        <label for="tz-select" class="slots-info-setting-label">{{ ph.icon("globe", 14) }} {{ t("slots-tz-label") }}</label>
         <select id="tz-select">
           {% for group in tz_options %}
             <optgroup label="{{ group.label }}">
@@ -866,10 +852,20 @@
           {% endfor %}
         </select>
       </div>
+      {% endif %}
     </div>
     {% endif %}
   </div>
 
+  {% if booking_window is defined and booking_window.expired %}
+  <!-- The bookable date range has ended: no calendar, no calendar data. -->
+  <div class="slots-main">
+    <div class="slot-empty" style="padding: 3rem 1rem;">
+      <div class="slot-empty-icon">&#128197;</div>
+      <div>{{ t("slots-no-longer-bookable") }}</div>
+    </div>
+  </div>
+  {% else %}
   <!-- Calendar data (extractable by AJAX) -->
   <script type="application/json" id="calendar-data">
   {
@@ -878,6 +874,7 @@
     },
     "availableDates": { {% for d in available_dates %}"{{ d }}":true{% if not loop.last %},{% endif %}{% endfor %} },
     "firstWeekday": {{ first_weekday }},
+    "weekStartDay": {{ week_start | default(0) }},
     "daysInMonth": {{ days_in_month }},
     "todayDate": "{{ today_date }}",
     "monthYear": "{{ month_year }}",
@@ -886,11 +883,14 @@
     "prevMonth": "{% if prev_month is defined and prev_month %}{{ prev_month }}{% endif %}",
     "hasNextMonth": {% if next_month is defined and next_month %}true{% else %}false{% endif %},
     "nextMonth": "{% if next_month is defined and next_month %}{{ next_month }}{% endif %}",
+    "firstBookableDate": "{% if booking_window is defined %}{{ booking_window.first_date }}{% endif %}",
+    "lastBookableDate": "{% if booking_window is defined %}{{ booking_window.last_date }}{% endif %}",
     "defaultCalendarView": "{{ default_calendar_view | default(value='month') }}",
     "deferredLoad": {% if deferred_load is defined and deferred_load %}true{% else %}false{% endif %},
-    "lang": {{ (lang | default('en')) | tojson }},
+    "lang": {{ (lang | default('en')) | html_lang | tojson }},
     "i18n": {
       "selectDate": {{ t("slots-select-date") | tojson }},
+      "inviteRequired": {{ t("slots-invite-required-title") | tojson }},
       "noTimesMonth": {{ t("slots-no-times-month") | tojson }},
       "noTimesDay": {{ t("slots-no-times-day") | tojson }},
       "clickHighlighted": {{ t("slots-click-highlighted") | tojson }},
@@ -945,11 +945,15 @@
       </div>
       <div class="cal-nav" id="main-cal-nav">
         {% if prev_month is defined and prev_month %}
-          <a href="{{ base }}?month={{ prev_month }}{% if guest_tz is defined and guest_tz %}&tz={{ guest_tz }}{% endif %}{% if invite_token is defined and invite_token %}&invite={{ invite_token }}{% endif %}" class="cal-nav-link" aria-label="{{ prev_month }}"><svg class="ic" aria-hidden="true"><use href="#i-chevron-left"/></svg></a>
+          <a href="{{ base }}?month={{ prev_month }}{% if guest_tz is defined and guest_tz %}&tz={{ guest_tz }}{% endif %}{% if invite_token is defined and invite_token %}&invite={{ invite_token }}{% endif %}" class="cal-nav-link">&larr;</a>
         {% else %}
-          <span class="disabled" aria-hidden="true"><svg class="ic" aria-hidden="true"><use href="#i-chevron-left"/></svg></span>
+          <span class="disabled">&larr;</span>
         {% endif %}
-        <a href="{{ base }}?month={{ next_month }}{% if guest_tz is defined and guest_tz %}&tz={{ guest_tz }}{% endif %}{% if invite_token is defined and invite_token %}&invite={{ invite_token }}{% endif %}" class="cal-nav-link" aria-label="{{ next_month }}"><svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
+        {% if next_month is defined and next_month %}
+          <a href="{{ base }}?month={{ next_month }}{% if guest_tz is defined and guest_tz %}&tz={{ guest_tz }}{% endif %}{% if invite_token is defined and invite_token %}&invite={{ invite_token }}{% endif %}" class="cal-nav-link">&rarr;</a>
+        {% else %}
+          <span class="disabled">&rarr;</span>
+        {% endif %}
       </div>
     </div>
 
@@ -957,13 +961,13 @@
       <!-- Month calendar panel -->
       <div class="cal-panel">
         <div class="cal-weekdays">
-          <div class="cal-weekday"><span class="cal-weekday-full">{{ t("slots-weekday-sun") }}</span><span class="cal-weekday-short">{{ t("slots-weekday-sun-short") }}</span></div>
-          <div class="cal-weekday"><span class="cal-weekday-full">{{ t("slots-weekday-mon") }}</span><span class="cal-weekday-short">{{ t("slots-weekday-mon-short") }}</span></div>
-          <div class="cal-weekday"><span class="cal-weekday-full">{{ t("slots-weekday-tue") }}</span><span class="cal-weekday-short">{{ t("slots-weekday-tue-short") }}</span></div>
-          <div class="cal-weekday"><span class="cal-weekday-full">{{ t("slots-weekday-wed") }}</span><span class="cal-weekday-short">{{ t("slots-weekday-wed-short") }}</span></div>
-          <div class="cal-weekday"><span class="cal-weekday-full">{{ t("slots-weekday-thu") }}</span><span class="cal-weekday-short">{{ t("slots-weekday-thu-short") }}</span></div>
-          <div class="cal-weekday"><span class="cal-weekday-full">{{ t("slots-weekday-fri") }}</span><span class="cal-weekday-short">{{ t("slots-weekday-fri-short") }}</span></div>
-          <div class="cal-weekday"><span class="cal-weekday-full">{{ t("slots-weekday-sat") }}</span><span class="cal-weekday-short">{{ t("slots-weekday-sat-short") }}</span></div>
+          {% set weekday_keys = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] %}
+          {% for offset in range(7) %}
+          {% set day = weekday_keys[((week_start | default(0)) + offset) % 7] %}
+          {% set full_key = "slots-weekday-" ~ day %}
+          {% set short_key = full_key ~ "-short" %}
+          <div class="cal-weekday" data-weekday="{{ ((week_start | default(0)) + offset) % 7 }}"><span class="cal-weekday-full">{{ t(full_key) }}</span><span class="cal-weekday-short">{{ t(short_key) }}</span></div>
+          {% endfor %}
         </div>
 
         <div class="cal-grid" id="cal-grid"></div>
@@ -971,7 +975,6 @@
 
       <!-- Slot list panel -->
       <div class="slot-panel">
-        <div class="slot-panel-inner">
         <div class="slot-panel-header">
           <div class="slot-panel-title" id="slot-panel-title">{{ t("slots-select-date") }}</div>
         </div>
@@ -984,11 +987,10 @@
           </div>
           {% else %}
           <div class="slot-empty">
-            <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-calendar"/></svg></div>
+            <div class="slot-empty-icon">&#128197;</div>
             <div>{{ t("slots-click-highlighted") }}</div>
           </div>
           {% endif %}
-        </div>
         </div>
       </div>
 
@@ -999,6 +1001,7 @@
       <div class="column-view" id="column-view"></div>
     </div>
   </div>
+  {% endif %}
 </div>
 
 <script>
@@ -1007,25 +1010,29 @@
   var calDataEl = document.getElementById('calendar-data');
   if (!calDataEl) return;
   var calData;
-  try { calData = JSON.parse(calDataEl.textContent); } catch(e) { console.error('Cascade Calendar: failed to parse calendar data', e); return; }
+  try { calData = JSON.parse(calDataEl.textContent); } catch(e) { console.error('calrs: failed to parse calendar data', e); return; }
   var slotData = calData.slotData;
   var availableDates = calData.availableDates;
   var firstWeekday = calData.firstWeekday;
+  var weekStartDay = calData.weekStartDay;
+  // A preference can change while this page is open. AJAX responses must
+  // update the headings and week anchor together with the month grid offset.
+  function updateCalendarLayout(newData) {
+    firstWeekday = newData.firstWeekday;
+    if (newData.weekStartDay === weekStartDay) return;
+    weekStartDay = newData.weekStartDay;
+    weekStart = null;
+    var headers = document.querySelector('.cal-weekdays');
+    Array.from(headers.children).sort(function(a, b) {
+      return (Number(a.dataset.weekday) + 7 - weekStartDay) % 7 -
+        (Number(b.dataset.weekday) + 7 - weekStartDay) % 7;
+    }).forEach(function(day) { headers.appendChild(day); });
+  }
+
   var daysInMonth = calData.daysInMonth;
   var todayDate = calData.todayDate;
   var monthYear = calData.monthYear;
   var hasPrevMonth = calData.hasPrevMonth;
-
-  // Sprite markup reused by the JS-rendered calendar chrome and empty states,
-  // so nothing in this view falls back to a glyph or an emoji.
-  var ICON_PREV = '<svg class="ic" aria-hidden="true"><use href="#i-chevron-left"/></svg>';
-  var ICON_NEXT = '<svg class="ic" aria-hidden="true"><use href="#i-chevron-right"/></svg>';
-  function emptyInner(icon, text) {
-    return '<div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-' + icon + '"/></svg></div><div>' + text + '</div>';
-  }
-  function emptyState(icon, text) {
-    return '<div class="slot-empty">' + emptyInner(icon, text) + '</div>';
-  }
 
   function decHtml(s) { var d = document.createElement('textarea'); d.innerHTML = s; return d.value; }
   var basePath = decHtml("{{ base }}");
@@ -1037,13 +1044,14 @@
   // non-clickable spans — used for logged-in team members viewing private/
   // internal team event types in availability-only mode.
   var canBook = {{ 'true' if can_book is not defined or can_book else 'false' }} || !!rescheduleBase;
-  // Embed mode threads ?embed=1&layout=...&theme=... through every
+  // Embed mode threads ?embed=1&layout=...&theme=...&brand=... through every
   // navigation so slot clicks, month nav, and the book form stay in the
   // chrome-stripped embed flow.
   var embedSuffix = decHtml("{{ embed_qs_amp | default('') }}");
 
   var i18n = calData.i18n || {};
   var dayLabels = i18n.weekdays || ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var inviteTitle = String(i18n.inviteRequired || 'Booking requires an invite link').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
   function formatTime(t) {
     return calrsFormat12h(t);
@@ -1173,7 +1181,6 @@
     el.hidden = !text;
   }
 
-
   // Timezone auto-detect + change
   var select = document.getElementById('tz-select');
   if (select) {
@@ -1197,6 +1204,9 @@
   // Build calendar grid
   var grid = document.getElementById('cal-grid');
   var selectedDate = null;
+  // Set when a day was activated from the keyboard: the grid it rebuilds
+  // (a month change) takes the focus back, which the old cell took with it.
+  var refocusGrid = false;
 
   function buildCalendar() {
     grid.innerHTML = '';
@@ -1206,27 +1216,60 @@
     var myYear = parseInt(myParts[0], 10);
     var myMonth = parseInt(myParts[1], 10);
 
-    // Previous month trailing days
-    var prevMonthLastDay = new Date(myYear, myMonth - 1, 0).getDate();
-    for (var i = 0; i < firstWeekday; i++) {
-      var pd = prevMonthLastDay - firstWeekday + 1 + i;
-      var cell = document.createElement('div');
-      cell.className = 'cal-cell other-month';
-      cell.textContent = pd;
-      grid.appendChild(cell);
+    var pm = myMonth - 1, py = myYear;
+    if (pm < 1) { pm = 12; py--; }
+    var nm = myMonth + 1, ny = myYear;
+    if (nm > 12) { nm = 1; ny++; }
+    function ym(y, m) { return y + '-' + (m < 10 ? '0' : '') + m; }
+
+    // A day is bookable only with a time left: a day whose times a booking
+    // frequency cap removed is still listed in availableDates.
+    function dayHasSlots(dateStr) {
+      return !!availableDates[dateStr] && (slotData[dateStr] || []).length > 0;
     }
 
-    // Current month days
-    for (var d = 1; d <= daysInMonth; d++) {
-      var dateStr = monthYear + '-' + (d < 10 ? '0' : '') + d;
+    // A cell that does something is reachable and usable from the keyboard.
+    function makeActionable(cell, action, rebuilds) {
+      cell.tabIndex = 0;
+      cell.setAttribute('role', 'button');
+      // Read out as the whole date: the number alone does not say the month.
+      try {
+        var p = cell.dataset.date.split('-');
+        cell.setAttribute('aria-label', new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'full' }).format(new Date(+p[0], +p[1] - 1, +p[2])));
+      } catch (e) {}
+      cell.addEventListener('click', action);
+      cell.addEventListener('keydown', function(e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          refocusGrid = !!rebuilds;
+          action();
+        }
+      });
+    }
+
+    // One day cell. Spill-over days of the neighbouring months read like this
+    // month's (the slot window covers the whole grid): bookable ones select the
+    // day, the others jump to their month.
+    function addDay(year, month, d, otherMonth) {
+      var dateStr = ym(year, month) + '-' + (d < 10 ? '0' : '') + d;
       var cell = document.createElement('div');
-      cell.className = 'cal-cell';
+      cell.className = 'cal-cell' + (otherMonth ? ' other-month' : '');
       cell.textContent = d;
       cell.dataset.date = dateStr;
+      // Name the neighbouring month once, on its first day shown.
+      if (otherMonth && dateStr >= todayDate && (month === nm ? d === 1 : !grid.querySelector('.cal-month-tag'))) {
+        var tag = document.createElement('span');
+        tag.className = 'cal-month-tag';
+        tag.setAttribute('aria-hidden', 'true');
+        try {
+          tag.textContent = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { month: 'short' }).format(new Date(year, month - 1, 1));
+        } catch (e) { tag.textContent = ''; }
+        cell.appendChild(tag);
+      }
 
       if (dateStr < todayDate) {
         cell.classList.add('past');
-      } else if (availableDates[dateStr]) {
+      } else if (dayHasSlots(dateStr)) {
         cell.classList.add('has-slots');
       }
 
@@ -1235,56 +1278,50 @@
       }
 
       if (cell.classList.contains('has-slots')) {
-        cell.addEventListener('click', (function(ds) {
-          return function() { selectDay(ds); };
-        })(dateStr));
+        makeActionable(cell, function() { selectDay(dateStr); });
+      } else if (otherMonth && dateStr >= todayDate &&
+                 (month === nm ? calData.hasNextMonth : hasPrevMonth)) {
+        cell.classList.add('to-month');
+        makeActionable(cell, function() { navigateMonth(year, month); }, true);
       }
 
       grid.appendChild(cell);
+    }
+
+    // Previous month trailing days
+    var prevMonthLastDay = new Date(myYear, myMonth - 1, 0).getDate();
+    for (var i = 0; i < firstWeekday; i++) {
+      addDay(py, pm, prevMonthLastDay - firstWeekday + 1 + i, true);
+    }
+
+    // Current month days
+    for (var d = 1; d <= daysInMonth; d++) {
+      addDay(myYear, myMonth, d, false);
     }
 
     // Next month leading days to fill the grid
     var totalCells = firstWeekday + daysInMonth;
     var remaining = (7 - (totalCells % 7)) % 7;
     for (var i = 1; i <= remaining; i++) {
-      var cell = document.createElement('div');
-      cell.className = 'cal-cell other-month';
-      cell.textContent = i;
-      grid.appendChild(cell);
+      addDay(ny, nm, i, true);
     }
-
-    // Other-month day click handlers
-    grid.querySelectorAll('.cal-cell.other-month').forEach(function(cell) {
-      cell.style.cursor = 'pointer';
-      var dayNum = parseInt(cell.textContent, 10);
-      var isPrev = dayNum > 15;
-      if (isPrev && !hasPrevMonth) {
-        cell.style.cursor = 'default';
-        return;
-      }
-      cell.addEventListener('click', function() {
-        if (isPrev) {
-          var pm = myMonth - 1, py = myYear;
-          if (pm < 1) { pm = 12; py--; }
-          navigateMonth(py, pm);
-        } else {
-          var nm = myMonth + 1, ny = myYear;
-          if (nm > 12) { nm = 1; ny++; }
-          navigateMonth(ny, nm);
-        }
-      });
-    });
 
     // Auto-select first available date
     var firstAvail = null;
     // availableDates can hold days outside this month (the week grid's
     // spill-over, or months merged by the week view): only pick one shown here.
     for (var key in availableDates) {
-      if (key.indexOf(monthYear + '-') !== 0) continue;
+      if (key.indexOf(monthYear + '-') !== 0 || !dayHasSlots(key)) continue;
       if (!firstAvail || key < firstAvail) firstAvail = key;
     }
     if (firstAvail) selectDay(firstAvail);
     else clearSlotPanel();
+
+    if (refocusGrid) {
+      refocusGrid = false;
+      var focusCell = grid.querySelector('.cal-cell.selected') || grid.querySelector('.cal-cell[tabindex]');
+      if (focusCell) focusCell.focus();
+    }
   }
 
   function clearSlotPanel() {
@@ -1292,7 +1329,7 @@
     if (titleEl) titleEl.textContent = i18n.selectDate || 'Select a date';
     showDayOffsetNote('');
     var listEl = document.getElementById('slot-list');
-    if (listEl) listEl.innerHTML = emptyState('calendar-x', i18n.noTimesMonth || 'No available times this month');
+    if (listEl) listEl.innerHTML = '<div class="slot-empty"><div class="slot-empty-icon">&#128197;</div><div>' + (i18n.noTimesMonth || 'No available times this month') + '</div></div>';
   }
 
   // Select day and show slots
@@ -1315,7 +1352,7 @@
 
     if (!slots || slots.length === 0) {
       showDayOffsetNote('');
-      listEl.innerHTML = emptyState('clock', i18n.noTimesDay || 'No available times this day');
+      listEl.innerHTML = '<div class="slot-empty"><div class="slot-empty-icon">&#128347;</div><div>' + (i18n.noTimesDay || 'No available times this day') + '</div></div>';
       return;
     }
     showDayOffsetNote(dayOffsetNote(dateStr));
@@ -1337,7 +1374,7 @@
       if (canBook) {
         html += '<a href="' + href + '" class="slot-pill">' + formatTime(s.start) + '</a>';
       } else {
-        html += '<span class="slot-pill" title="Booking requires an invite link" style="cursor: default; opacity: 0.85;">' + formatTime(s.start) + '</span>';
+        html += '<span class="slot-pill" title="' + inviteTitle + '" style="cursor: default; opacity: 0.85;">' + formatTime(s.start) + '</span>';
       }
     }
     listEl.innerHTML = html;
@@ -1366,9 +1403,9 @@
       if (!newDataEl) { window.location.href = url; return; }
 
       var newData = JSON.parse(newDataEl.textContent);
+      updateCalendarLayout(newData);
       slotData = newData.slotData;
       availableDates = newData.availableDates;
-      firstWeekday = newData.firstWeekday;
       daysInMonth = newData.daysInMonth;
       monthYear = newData.monthYear;
       hasPrevMonth = newData.hasPrevMonth;
@@ -1417,8 +1454,7 @@
       prevUrl += embedSuffix;
       var prev = document.createElement('a');
       prev.href = prevUrl;
-      prev.setAttribute('aria-label', data.prevMonth);
-      prev.innerHTML = ICON_PREV;
+      prev.innerHTML = '&larr;';
       prev.addEventListener('click', function(e) {
         e.preventDefault();
         var parts = data.prevMonth.split('-');
@@ -1428,24 +1464,29 @@
     } else {
       var span = document.createElement('span');
       span.className = 'disabled';
-      span.setAttribute('aria-hidden', 'true');
-      span.innerHTML = ICON_PREV;
+      span.innerHTML = '&larr;';
       nav.appendChild(span);
     }
-    var nextUrl = basePath + '?month=' + data.nextMonth;
-    if (guestTz) nextUrl += '&tz=' + encodeURIComponent(guestTz);
-    if (inviteToken) nextUrl += '&invite=' + encodeURIComponent(inviteToken);
-    nextUrl += embedSuffix;
-    var next = document.createElement('a');
-    next.href = nextUrl;
-    next.setAttribute('aria-label', data.nextMonth);
-    next.innerHTML = ICON_NEXT;
-    next.addEventListener('click', function(e) {
-      e.preventDefault();
-      var parts = data.nextMonth.split('-');
-      navigateMonth(parseInt(parts[0]), parseInt(parts[1]));
-    });
-    nav.appendChild(next);
+    if (data.hasNextMonth && data.nextMonth) {
+      var nextUrl = basePath + '?month=' + data.nextMonth;
+      if (guestTz) nextUrl += '&tz=' + encodeURIComponent(guestTz);
+      if (inviteToken) nextUrl += '&invite=' + encodeURIComponent(inviteToken);
+      nextUrl += embedSuffix;
+      var next = document.createElement('a');
+      next.href = nextUrl;
+      next.innerHTML = '&rarr;';
+      next.addEventListener('click', function(e) {
+        e.preventDefault();
+        var parts = data.nextMonth.split('-');
+        navigateMonth(parseInt(parts[0]), parseInt(parts[1]));
+      });
+      nav.appendChild(next);
+    } else {
+      var nspan = document.createElement('span');
+      nspan.className = 'disabled';
+      nspan.innerHTML = '&rarr;';
+      nav.appendChild(nspan);
+    }
   }
 
   // Handle browser back/forward
@@ -1493,11 +1534,10 @@
     return href;
   }
 
-  // Sunday of the week shown in the week view (Cascade weeks start on
-  // Sunday). It is anchored once (on the week containing today, or the 1st of
-  // a future month) and then moved by whole weeks. Deriving it from monthYear
-  // plus an offset broke as soon as a week navigation loaded another month,
-  // since monthYear moved the base.
+  // First day of the week shown in the week view. It is anchored once (on the
+  // week containing today, or the 1st of a future month) and then moved by
+  // whole weeks. Deriving it from monthYear plus an offset broke as soon as
+  // a week navigation loaded another month, since monthYear moved the base.
   var weekStart = null;
 
   function getWeekDates() {
@@ -1514,9 +1554,15 @@
       } else {
         anchor = new Date(year, month - 1, 1);
       }
+      // A bookable date range starting later this month: open on its week.
+      if (calData.firstBookableDate) {
+        var fb = new Date(calData.firstBookableDate + 'T00:00:00');
+        if (fb.getFullYear() === year && fb.getMonth() === month - 1 && fb > anchor) anchor = fb;
+      }
 
-      // Go back to Sunday
-      anchor.setDate(anchor.getDate() - anchor.getDay());
+      // Go back to the configured first day, keeping local date arithmetic.
+      var offset = (anchor.getDay() + 7 - weekStartDay) % 7;
+      anchor.setDate(anchor.getDate() - offset);
       weekStart = anchor;
     }
 
@@ -1569,7 +1615,7 @@
         if (canBook) {
           html += '<a href="' + buildSlotHref(slots[j]) + '" class="week-slot-pill"' + hidden + '>' + formatTime(slots[j].start) + '</a>';
         } else {
-          html += '<span class="week-slot-pill"' + hidden + ' title="Booking requires an invite link" style="cursor: default; opacity: 0.85;">' + formatTime(slots[j].start) + '</span>';
+          html += '<span class="week-slot-pill"' + hidden + ' title="' + inviteTitle + '" style="cursor: default; opacity: 0.85;">' + formatTime(slots[j].start) + '</span>';
         }
       }
       if (slots.length > maxVisible) {
@@ -1605,12 +1651,15 @@
     prevWeekStart.setDate(prevWeekStart.getDate() - 7);
     var prevWeekEnd = new Date(prevWeekStart);
     prevWeekEnd.setDate(prevWeekEnd.getDate() + 6);
-    var checkDate = new Date(todayDate + 'T00:00:00');
+    // Earliest bookable day: today, or the start of the bookable date range.
+    var earliest = todayDate;
+    if (calData.firstBookableDate && calData.firstBookableDate > earliest) earliest = calData.firstBookableDate;
+    var checkDate = new Date(earliest + 'T00:00:00');
 
     if (prevWeekEnd >= checkDate) {
       var prevBtn = document.createElement('a');
       prevBtn.href = '#';
-      prevBtn.innerHTML = ICON_PREV;
+      prevBtn.innerHTML = '&larr;';
       prevBtn.addEventListener('click', function(e) {
         e.preventDefault();
         var targetDate = new Date(dates[0].date);
@@ -1622,23 +1671,24 @@
     } else {
       var s = document.createElement('span');
       s.className = 'disabled';
-      s.setAttribute('aria-hidden', 'true');
-      s.innerHTML = ICON_PREV;
+      s.innerHTML = '&larr;';
       nav.appendChild(s);
     }
 
     // Next week: gated like the month view's arrow, so a booking horizon
     // stops week paging too. Allowed while the next week starts in the
-    // loaded month, or in the next month when the server says it exists.
+    // loaded month, or in the next month when the server says it exists,
+    // and never past the last bookable day (end of the bookable date range).
     var nextWeekStart = new Date(dates[6].date);
     nextWeekStart.setDate(nextWeekStart.getDate() + 1);
     var nextWeekMonth = nextWeekStart.getFullYear() + '-' + (nextWeekStart.getMonth() < 9 ? '0' : '') + (nextWeekStart.getMonth() + 1);
     var canGoNext = nextWeekMonth === monthYear ||
       (calData.hasNextMonth && calData.nextMonth === nextWeekMonth);
-    if (canGoNext) {
+    var lastDate = calData.lastBookableDate ? new Date(calData.lastBookableDate + 'T00:00:00') : null;
+    if (canGoNext && (!lastDate || nextWeekStart <= lastDate)) {
       var nextBtn = document.createElement('a');
       nextBtn.href = '#';
-      nextBtn.innerHTML = ICON_NEXT;
+      nextBtn.innerHTML = '&rarr;';
       nextBtn.addEventListener('click', function(e) {
         e.preventDefault();
         weekStart = nextWeekStart;
@@ -1648,8 +1698,7 @@
     } else {
       var n = document.createElement('span');
       n.className = 'disabled';
-      n.setAttribute('aria-hidden', 'true');
-      n.innerHTML = ICON_NEXT;
+      n.innerHTML = '&rarr;';
       nav.appendChild(n);
     }
   }
@@ -1674,6 +1723,7 @@
       if (!newDataEl) { cb(); return; }
 
       var newData = JSON.parse(newDataEl.textContent);
+      updateCalendarLayout(newData);
       // Merge slot data (keep existing months, add new)
       for (var key in newData.slotData) {
         slotData[key] = newData.slotData[key];
@@ -1683,7 +1733,6 @@
       }
       // Update month-specific state
       monthYear = newData.monthYear;
-      firstWeekday = newData.firstWeekday;
       daysInMonth = newData.daysInMonth;
       hasPrevMonth = newData.hasPrevMonth;
       calData.monthLabel = newData.monthLabel;
@@ -1725,7 +1774,7 @@
 
     var html = '';
     if (dates.length === 0) {
-      html += emptyState('calendar-x', i18n.noTimesMonth || 'No available times this month');
+      html += '<div class="slot-empty"><div class="slot-empty-icon">&#128197;</div><div>' + (i18n.noTimesMonth || 'No available times this month') + '</div></div>';
     } else {
       html += '<div class="column-days">';
       for (var i = 0; i < dates.length; i++) {
@@ -1737,7 +1786,7 @@
           if (canBook) {
             html += '<a href="' + buildSlotHref(d.slots[j]) + '" class="column-slot-pill">' + formatTime(d.slots[j].start) + '</a>';
           } else {
-            html += '<span class="column-slot-pill" title="Booking requires an invite link" style="cursor: default; opacity: 0.85;">' + formatTime(d.slots[j].start) + '</span>';
+            html += '<span class="column-slot-pill" title="' + inviteTitle + '" style="cursor: default; opacity: 0.85;">' + formatTime(d.slots[j].start) + '</span>';
           }
         }
         html += '</div></div>';
@@ -1758,8 +1807,7 @@
     if (calData.hasPrevMonth && calData.prevMonth) {
       var prev = document.createElement('a');
       prev.href = '#';
-      prev.setAttribute('aria-label', calData.prevMonth);
-      prev.innerHTML = ICON_PREV;
+      prev.innerHTML = '&larr;';
       prev.addEventListener('click', function(e) {
         e.preventDefault();
         var p = calData.prevMonth.split('-');
@@ -1769,21 +1817,26 @@
     } else {
       var s = document.createElement('span');
       s.className = 'disabled';
-      s.setAttribute('aria-hidden', 'true');
-      s.innerHTML = ICON_PREV;
+      s.innerHTML = '&larr;';
       nav.appendChild(s);
     }
 
-    var next = document.createElement('a');
-    next.href = '#';
-    next.setAttribute('aria-label', calData.nextMonth);
-    next.innerHTML = ICON_NEXT;
-    next.addEventListener('click', function(e) {
-      e.preventDefault();
-      var n = calData.nextMonth.split('-');
-      navigateMonth(parseInt(n[0]), parseInt(n[1]));
-    });
-    nav.appendChild(next);
+    if (calData.hasNextMonth && calData.nextMonth) {
+      var next = document.createElement('a');
+      next.href = '#';
+      next.innerHTML = '&rarr;';
+      next.addEventListener('click', function(e) {
+        e.preventDefault();
+        var n = calData.nextMonth.split('-');
+        navigateMonth(parseInt(n[0]), parseInt(n[1]));
+      });
+      nav.appendChild(next);
+    } else {
+      var ns = document.createElement('span');
+      ns.className = 'disabled';
+      ns.innerHTML = '&rarr;';
+      nav.appendChild(ns);
+    }
   }
 
   function switchView(view) {
@@ -1849,6 +1902,7 @@
       if (!newDataEl) throw new Error('calendar-data block not found in response');
 
       var newData = JSON.parse(newDataEl.textContent);
+      updateCalendarLayout(newData);
       slotData = newData.slotData;
       availableDates = newData.availableDates;
 
@@ -1864,9 +1918,9 @@
           return k.indexOf(monthYear + '-') === 0;
         });
         if (hasSlots) {
-          loader.innerHTML = emptyInner('calendar', i18n.clickHighlighted || 'Click a highlighted date to see available times');
+          loader.innerHTML = '<div class="slot-empty-icon">&#128197;</div><div>' + (i18n.clickHighlighted || 'Click a highlighted date to see available times') + '</div>';
         } else {
-          loader.innerHTML = emptyInner('ban', i18n.noAvailabilityParticipants || 'No availability found for all participants this month');
+          loader.innerHTML = '<div class="slot-empty-icon">&#128683;</div><div>' + (i18n.noAvailabilityParticipants || 'No availability found for all participants this month') + '</div>';
         }
         loader.id = '';
       }
@@ -1876,7 +1930,7 @@
       if (currentView === 'week') buildWeekView();
       else if (currentView === 'column') buildColumnView();
     }).catch(function(e) {
-      console.error('Cascade Calendar: deferred slot load failed', e);
+      console.error('calrs: deferred slot load failed', e);
       var loader = document.getElementById('deferred-loader');
       if (loader) {
         loader.innerHTML = '<div style="color:var(--error-text);">Failed to load availability. Please refresh the page.</div>';

@@ -32,6 +32,7 @@ slots-location-phone = Telefonikõne
 slots-location-google-meet = Google Meet
 
 slots-tz-label = Sinu ajavöönd
+slots-tz-fixed = Kellaajad on näidatud ajavööndis: { $tz }
 slots-time-format-label = Ajavorming
 tz-group-common = Levinud ajavööndid
 tz-region-africa = Aafrika
@@ -70,6 +71,10 @@ slots-weekday-sun-short = P
 slots-select-date = Vali kuupäev
 slots-loading-availability = Vabade aegade laadimine...
 slots-click-highlighted = Vabade aegade nägemiseks klõpsa esile tõstetud kuupäeval
+slots-bookable-range-both = Broneeritav { $from } kuni { $until }
+slots-bookable-range-from = Broneeritav alates { $from }
+slots-bookable-range-until = Broneeritav kuni { $until }
+slots-no-longer-bookable = Seda sündmust ei saa enam broneerida.
 slots-no-times-month = Sel kuul pole vabu aegu
 slots-no-times-day = Sel päeval pole vabu aegu
 slots-no-availability-participants = Sel kuul ei leidunud aega, mis sobiks kõigile osalejatele
@@ -86,8 +91,6 @@ book-email-placeholder = mari@example.com
 book-email-invalid = Palun sisesta täielik e-posti aadress koos domeeniga (nt mari@example.com).
 book-notes-label = Märkused
 book-notes-optional = (valikuline)
-book-firm-label = Firma
-book-firm-placeholder = Firma OÜ
 book-notes-placeholder = Kas on midagi, mida soovid arutada?
 book-additional-guests-label = Lisakülalised
 book-additional-guests-hint = (valikuline, kuni { $max })
@@ -186,7 +189,7 @@ action-error-page-title = Viga broneeringu toimingus
 
 # Host-initiated reschedule (booking_host_reschedule.html)
 
-host-resched-page-title = Muuda broneeringu aega — Cascade
+host-resched-page-title = Muuda broneeringu aega — calrs
 host-resched-heading = Muuda broneeringu aega
 host-resched-subtitle = See saadab külalisele { $guest } e-kirja palvega valida uus aeg.
 host-resched-currently = Praegu:
@@ -216,6 +219,56 @@ base-powered-by = Töötab platvormil
 profile-pick-event-type-invite = Aja broneerimiseks vali sündmuse tüüp.
 profile-no-event-type = Sündmuse tüüpe pole veel saadaval.
 
+duration-short-m = { $minutes } min
+duration-short-h = { $hours } h
+duration-short-hm = { $hours } h { $minutes } min
+duration-long-m =
+    { $minutes ->
+        [one] { $minutes } minut
+       *[other] { $minutes } minutit
+    }
+duration-long-h =
+    { $hours ->
+        [one] { $hours } tund
+       *[other] { $hours } tundi
+    }
+duration-long-hm =
+    { $hours ->
+        [one] { $hours } tund
+       *[other] { $hours } tundi
+    } { $minutes ->
+        [one] { $minutes } minut
+       *[other] { $minutes } minutit
+    }
+duration-long-d =
+    { $days ->
+        [one] { $days } päev
+       *[other] { $days } päeva
+    }
+# Public landing pages (/u/{username}, /team/{slug}).
+landing-with-one-of = ühega neist
+faces-and-more = ja veel { $count }
+landing-with-everyone = kõigiga
+landing-days-range = { $first }–{ $last }
+landing-days-every = iga päev
+landing-on-request-hint = Iga päring kinnitatakse käsitsi enne broneerimist.
+landing-how-it-works = Vali teema ja sobiv aeg, kinnituse saad e-postiga.
+landing-based-in = Asukoht: { $place }
+landing-speaks = Keeled: { $languages }
+landing-meetings = Kohtumised
+landing-hours-vary = Tavaliselt saadaval { $days } ({ $zone } aja järgi), kellaajad on päeviti erinevad
+landing-time-range = %1–%2
+landing-time-range-next = %1 kuni järgmise päeva %2
+landing-other-meetings = Muud kohtumised
+landing-hours-heading = Tavaliselt saadaval ({ $zone } aja järgi)
+landing-hours-heading-yours = Tavaliselt saadaval (sinu aja järgi)
+landing-hours-toggle = Minu aeg
+landing-hours-toggle-hint = Näita neid aegu sinu ajavööndis
+landing-days-every-short = Iga päev
+landing-days-span = { $first }–{ $last }
+landing-host-confirms = Korraldaja kinnitab
+list-and = { $first } ja { $last }
+
 # Month and weekday names + per-locale date format patterns.
 # Used by server-side date formatters in src/i18n.rs.
 
@@ -231,6 +284,18 @@ common-month-9 = september
 common-month-10 = oktoober
 common-month-11 = november
 common-month-12 = detsember
+common-month-short-1 = jaan
+common-month-short-2 = veebr
+common-month-short-3 = märts
+common-month-short-4 = apr
+common-month-short-5 = mai
+common-month-short-6 = juuni
+common-month-short-7 = juuli
+common-month-short-8 = aug
+common-month-short-9 = sept
+common-month-short-10 = okt
+common-month-short-11 = nov
+common-month-short-12 = dets
 
 common-weekday-long-mon = esmaspäev
 common-weekday-long-tue = teisipäev
@@ -247,10 +312,11 @@ common-weekday-long-sun = pühapäev
 #   ES: abril 2026  /  martes, 12 de marzo de 2026
 common-format-month-year = { $month } { $year }
 common-format-long-date = { $weekday }, { $day }. { $month } { $year }
+common-format-date = { $day }. { $month } { $year }
 
 # Email signatures and shared bits (src/email.rs)
 
-email-signature = — Cascade
+email-signature = — calrs
 email-action-reschedule = Muuda aega
 email-action-cancel-booking = Tühista broneering
 
@@ -280,8 +346,8 @@ email-cancel-ics-attached-html = Kalendritühistus on selle kirja manuses.
 
 # Confirmation email: notice-window policy lines (src/email.rs)
 
-email-confirm-cancel-notice = Pane tähele: tühistamine nõuab vähemalt { $minutes } minutit etteteatamist.
-email-confirm-reschedule-notice = Pane tähele: aja muutmine nõuab vähemalt { $minutes } minutit etteteatamist.
+email-confirm-cancel-notice = Pane tähele: tühistamine nõuab vähemalt { $duration } etteteatamist.
+email-confirm-reschedule-notice = Pane tähele: aja muutmine nõuab vähemalt { $duration } etteteatamist.
 
 # Event type form: cancel/reschedule minimum notice (templates/event_type_form.html)
 
@@ -306,17 +372,31 @@ event-type-form-notice-unit-hours = tundi
 event-type-form-notice-unit-days = päeva
 event-type-form-booking-horizon-label = Broneerimishorisont
 event-type-form-booking-horizon-help = Mitu päeva ette saavad külalised broneerida. Tühi tähendab piiranguta, 0 ainult tänast päeva.
+event-type-form-bookable-range-label = Broneeritav ajavahemik
+event-type-form-bookable-from = alates
+event-type-form-bookable-until = kuni
+event-type-form-bookable-range-help = Broneerida saab ainult neil päevadel. Jäta tühjaks, kui piirangut pole vaja. Üksikute päevade erinevate aegade jaoks kasuta erandeid.
+event-type-form-bookable-range-past-warning = See ajavahemik on juba lõppenud. Sündmuse tüüpi enam avalikult ei näidata.
+event-type-form-bookable-range-too-far-warning = See ajavahemik algab rohkem kui aasta pärast. Külalised saavad broneerida kõige rohkem aasta ette, seega avaneb broneerimine { $date }.
+event-type-form-bookable-range-horizon-warning = Broneerimishorisont lõpeb enne selle ajavahemiku algust. Külalised saavad broneerida alates { $date }.
+event-type-form-bookable-range-bookings-outside =
+    { $count ->
+        [one] 1 olemasolev broneering jääb väljapoole broneeritavat ajavahemikku.
+       *[other] { $count } olemasolevat broneeringut jäävad väljapoole broneeritavat ajavahemikku.
+    }
+event-type-form-bookable-range-bookings-link = Vaata broneeringuid
+event-type-form-saved = Salvestatud.
 
 # Booking confirmation: cancel/reschedule policy notices (templates/confirmed.html)
 
-confirmed-cancel-notice-info = Tühistamine nõuab enne kohtumist vähemalt { $minutes } minutit etteteatamist.
-confirmed-reschedule-notice-info = Aja muutmine nõuab enne kohtumist vähemalt { $minutes } minutit etteteatamist.
+confirmed-cancel-notice-info = Tühistamine nõuab enne kohtumist vähemalt { $duration } etteteatamist.
+confirmed-reschedule-notice-info = Aja muutmine nõuab enne kohtumist vähemalt { $duration } etteteatamist.
 
 # Booking action blocked page (templates/booking_action_blocked.html)
 
 booking-blocked-title-cancel = Seda broneeringut ei saa enam veebis tühistada
 booking-blocked-title-reschedule = Selle broneeringu aega ei saa enam veebis muuta
-booking-blocked-body = Korraldaja nõuab vähemalt { $minutes } minutit etteteatamist. Kui sa ei saa osaleda, kirjuta otse aadressil <a href="mailto:{ $host_email }">{ $host_email }</a>.
+booking-blocked-body = Korraldaja nõuab vähemalt { $duration } etteteatamist. Kui sa ei saa osaleda, kirjuta otse aadressil <a href="mailto:{ $host_email }">{ $host_email }</a>.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -343,6 +423,23 @@ nav-section-admin = Haldus
 nav-admin-panel = Halduspaneel
 nav-sign-out = Logi välja
 nav-release-notes = Vaata versiooni märkmeid
+dash-skip-to-content = Liigu sisu juurde
+dash-open-menu = Ava menüü
+dash-shortcuts-title = Kiirklahvid
+dash-shortcut-search = Otsi sellelt lehelt
+dash-shortcut-new = Loo uus
+dash-shortcut-save = Salvesta vorm
+dash-shortcut-close = Sulge menüüd ja aknad
+dash-shortcut-help = Näita seda abi
+dash-shortcut-go = Mine: { $page }
+dash-shortcut-then = siis
+dash-close = Sulge
+dash-copied = Link kopeeriti lõikelauale
+dash-copy-manual = Kopeeri see link:
+dash-confirm-again = Kinnitamiseks klõpsa uuesti
+dash-unsaved = Salvestamata muudatused
+dash-no-matches = Otsingule ei vasta midagi.
+dash-more-actions = Rohkem toiminguid
 
 # Timezone mismatch banner (templates/dashboard_base.html)
 
@@ -360,41 +457,131 @@ editor-nothing-to-preview = Eelvaateks pole midagi
 # Dashboard overview (templates/dashboard_overview.html)
 
 overview-page-title = Töölaud
-overview-welcome = Tere, { $name }
-overview-public-page = Avalik leht:
-overview-avail-banner-title = Vaikimisi saadavus
 overview-avail-banner-body = Sinu vaikimisi tööajaks määrati E–R kell 9.00–17.00. Seda kasutatakse siis, kui teised kaasavad sind dünaamilistesse rühmakohtumistesse.
 overview-avail-banner-cta = Vaata oma saadavus üle
 overview-dismiss = Peida
-overview-getting-started = Alustamine
-overview-getting-started-help = Broneeringute vastuvõtmiseks tee läbi need sammud.
 overview-step-connect-calendar = Ühenda kalender
 overview-step-first-event-type = Loo oma esimene sündmuse tüüp
-overview-step-share-link = Jaga oma broneerimislinki
 overview-pending-approval = Ootab kinnitust
-overview-booking-with = { $title } külalisega { $guest }
-overview-badge-pending = ootel
-overview-guest-booked = Külalise broneeritud:
 overview-confirm = Kinnita
 overview-decline = Lükka tagasi
-overview-stat-event-types = Sündmuse tüübid
-overview-stat-upcoming = Tulevased broneeringud
-overview-stat-pending = Kinnitust ootavad
-overview-stat-sources = Kalendriallikad
-overview-quick-actions = Loo uus sündmuse tüüp
-overview-action-public-title = Avalik broneerimisleht
-overview-action-public-desc = Jaga linki — igaüks saab valida aja ja sinuga kohtumise broneerida.
-overview-action-team-title = Meeskonna ajaplaneerimine
-overview-action-team-desc = Jaga broneeringud meeskonnaliikmete vahel või leia aeg, mil kõik on vabad.
-overview-action-team-desc-empty = Loo esmalt meeskond ja seejärel seadista ühised sündmuse tüübid.
-overview-action-private-title = Privaatne, ainult kutsega
-overview-action-private-desc = Loo ühekordsed lingid kindlatele kontaktidele. Keegi teine broneerida ei saa.
-overview-action-shared-title = Jagatud kutselingid
-overview-action-shared-desc = Iga meeskonna kolleeg saab luua broneerimislinke ja neid väljapoole jagada.
-overview-action-reason-calendar = Ühenda esmalt kalender
-overview-action-reason-ask-admin = Palu haldajal meeskond luua
-overview-action-reason-team-admin = Nõuab meeskonda — loo esmalt üks
-overview-action-reason-team-member = Nõuab meeskonda — küsi haldajalt
+overview-copy-link = Kopeeri broneerimislink
+overview-chart-title = Kohtumised nädalas
+overview-chart-this-week = See nädal
+overview-chart-week-of = Nädal alates { $date }
+overview-series-confirmed = Kinnitatud
+overview-series-pending = Ootel
+overview-series-cancelled = Tühistatud või tagasi lükatud
+overview-view-data = Näita tabelina
+overview-table-week = Nädal
+overview-types-title = Kohtumise tüübi järgi
+overview-types-other = Muud tüübid
+overview-agenda-title = Järgmisena
+overview-agenda-today = Täna
+overview-agenda-tomorrow = Homme
+overview-agenda-join = Liitu
+overview-agenda-empty = Järgmise 14 päeva jooksul kohtumisi pole. Jaga oma broneerimislinki, et neid saada.
+overview-agenda-all = Kõik broneeringud
+nav-main-label = Põhinavigatsioon
+dash-shortcuts-short = Kiirklahvid
+dash-hint-to-decide = { $count } otsustada
+dash-hint-failing = { $count } tõrkega
+common-format-day-date = { $weekday }, { $day }. { $month }
+common-format-short-date = { $day }. { $month }
+bookings-summary = Eelseisvad: { $upcoming }. Ootavad sinu otsust: { $pending }. Ajad vööndis { $tz }.
+sources-state-failing = Tõrge
+troubleshoot-previous-day = Eelmine päev
+troubleshoot-next-day = Järgmine päev
+overview-new-meeting-type = Uus sündmuse tüüp
+overview-step-connect = Ühenda
+overview-step-create = Loo
+overview-links-title = Sinu broneerimislingid
+overview-open-calendar = Ava oma kalender
+overview-week-title = See nädal
+overview-week-closed = suletud
+overview-week-total = broneeritud { $booked }
+overview-week-short = N{ $week }
+overview-time-range = { $from } kuni { $to }
+overview-until = kuni { $time }
+overview-expires = Aegub { $when }
+overview-guest-and-more = { $name } ja veel { $count }
+overview-greeting-night = Tere, { $name }
+overview-greeting-morning = Tere hommikust, { $name }
+overview-greeting-afternoon = Tere päevast, { $name }
+overview-greeting-evening = Tere õhtust, { $name }
+overview-mast-date = { $date }, nädal { $week }
+overview-sum-now = Sinu kohtumine külalisega { $guest } kestab kuni { $time }.
+overview-sum-today = Täna kohtud külalisega { $guest } kell { $time }.
+overview-sum-tomorrow = Homme kohtud külalisega { $guest } kell { $time }.
+overview-sum-later = Sinu järgmine kohtumine on külalisega { $guest }, { $day } kell { $time }.
+overview-sum-more-today = { $count ->
+    [one] Täna on pärast seda veel üks kohtumine.
+   *[other] Täna on pärast seda veel { $count } kohtumist.
+}
+overview-sum-none = Järgmise 14 päeva jooksul pole midagi broneeritud.
+overview-sum-pending = { $count ->
+    [one] Üks taotlus ootab sinu vastust.
+   *[other] { $count } taotlust ootavad sinu vastust.
+}
+overview-sum-guests = { $count ->
+    [one] { $name } ja veel üks
+   *[other] { $name } ja veel { $count }
+}
+overview-hero-title = Järgmisena
+overview-when-now = Praegu, kuni { $time }
+overview-when-minutes = { $count ->
+    [one] 1 minuti pärast
+   *[other] { $count } minuti pärast
+}
+overview-when-hours = { $count ->
+    [one] 1 tunni pärast
+   *[other] { $count } tunni pärast
+}
+overview-when-today-night = hiljem öösel
+overview-when-today-morning = täna hommikul
+overview-when-today-afternoon = täna pärastlõunal
+overview-when-today-evening = täna õhtul
+overview-when-tomorrow-night = homme vara hommikul
+overview-when-tomorrow-morning = homme hommikul
+overview-when-tomorrow-afternoon = homme pärastlõunal
+overview-when-tomorrow-evening = homme õhtul
+overview-when-weekday-night = { $day }, vara hommikul
+overview-when-weekday-morning = { $day }, hommikul
+overview-when-weekday-afternoon = { $day }, pärastlõunal
+overview-when-weekday-evening = { $day }, õhtul
+overview-when-days = { $count ->
+    [one] 1 päeva pärast
+   *[other] { $count } päeva pärast
+}
+overview-pulse-held = { $count ->
+    [one] Üks kohtumine viimase 30 päeva jooksul, { $time } külalistega.
+   *[other] { $count } kohtumist viimase 30 päeva jooksul, { $time } külalistega.
+}
+overview-pulse-held-vs = { $count ->
+    [one] Üks kohtumine viimase 30 päeva jooksul, { $time } külalistega; eelneval 30 päeval { $prev }.
+   *[other] { $count } kohtumist viimase 30 päeva jooksul, { $time } külalistega; eelneval 30 päeval { $prev }.
+}
+overview-pulse-booked = { $count ->
+    [one] Samal ajal saabus üks uus broneering.
+   *[other] Samal ajal saabus { $count } uut broneeringut.
+}
+overview-pulse-booked-only = { $count ->
+    [one] Viimase 30 päeva jooksul saabus üks uus broneering.
+   *[other] Viimase 30 päeva jooksul saabus { $count } uut broneeringut.
+}
+overview-links-page = Sinu leht
+overview-agenda-nothing-else = Järgmise 14 päeva jooksul rohkem midagi pole.
+overview-setup-count = { $count ->
+    [one] 1 asi seadistada
+   *[other] { $count } asja seadistada
+}
+overview-ruler-booked = Broneeritud
+overview-ruler-pending = Ootab otsust
+overview-ruler-unavailable = Pole saadaval (sinu kalender)
+overview-key-open = Broneerimiseks avatud
+overview-ruler-unreadable = Korduv sündmus, mida calrs ei oska lugeda
+overview-ruler-unreadable-tip = Ettevaatusest loetud hõivatuks. Tõrkeotsing näitab, mis sündmusega on tegu.
+overview-figures-title = Viimased 30 päeva
 
 # Dashboard bookings (templates/dashboard_bookings.html)
 
@@ -402,7 +589,6 @@ bookings-page-title = Broneeringud
 bookings-pending-approval = Ootab kinnitust
 bookings-available-to-claim = Saab üle võtta
 bookings-upcoming = Tulevased broneeringud
-bookings-with = { $title } külalisega { $guest }
 bookings-guest-booked = Külalise broneeritud:
 bookings-resource = Ressurss:
 bookings-confirm = Kinnita
@@ -418,6 +604,31 @@ bookings-confirm-cancel = Kinnita tühistamine
 bookings-back = Tagasi
 bookings-empty = Tulevasi broneeringuid veel pole.<br>Jaga oma { $link }, et teised saaksid sinuga aja broneerida.
 bookings-empty-link-label = sündmuse tüüpide linke
+bookings-search-placeholder = Otsi külalisi, e-posti või kohtumisi
+bookings-recent = Viimased 30 päeva
+bookings-cancelled = Tühistatud ja tagasi lükatud
+
+# Host notes on a booking (templates/booking_notes.html, bookings page, overview, host emails)
+
+host-notes-title = Korraldajate märkmed
+host-notes-hint = Neid näevad selle broneeringu korraldajad, meeskonnaliige, kes selle üle võttis, ja administraator, kui ta tegutseb ühe korraldajana. Neid ei näidata kunagi külalisele ega lisata kutsesse ega kalendrisündmusesse.
+host-notes-placeholder = Näiteks: mida kõnes räägiti, mida ette valmistada.
+host-notes-save = Salvesta märkmed
+host-notes-saved = Märkmed salvestatud.
+host-notes-too-long = Korraldajate märkmed võivad olla kuni { $max } tähemärki pikad.
+host-notes-conflict = Neid märkmeid muudeti pärast selle lehe avamist. Salvestatud versioon on näidatud allpool; uuesti salvestamine asendab selle välja tekstiga.
+host-notes-current = Salvestatud versioon:
+host-notes-last-edit = Viimati muutis { $name }, { $when }
+host-notes-last-edit-anon = Viimati muudetud { $when }
+host-notes-edit = Muuda märget
+host-notes-marker = Korraldajate märge
+host-notes-cleared = (kustutatud)
+host-notes-last-edit-as = Viimati muutis { $name } (administraator, kasutajana { $host }), { $when }
+dash-not-found-title = Ei leitud
+dash-not-found-body = Seda lehte pole olemas või sellel kontol pole sellele ligipääsu.
+host-notes-from-guest = Külaliselt:
+bookings-host-notes = Korraldajate märkmed:
+email-detail-host-notes = Korraldajate märkmed:
 
 # Dashboard teams listing (templates/dashboard_teams.html)
 
@@ -432,6 +643,8 @@ teams-empty = Meeskondi veel pole.
 teams-empty-admin = { $link }, et oma meeskonnaga koos töötada.
 teams-empty-admin-link-label = Loo üks
 teams-empty-member = Meeskondi loovad haldajad. Palu neil luua meeskond ja lisada sind liikmeks.
+teams-subtitle = Inimesed, kes jagavad kohtumisi, broneeritakse kordamööda või kõik koos.
+teams-search-placeholder = Filtreeri nime või lingi järgi
 
 # Dashboard invite links (templates/dashboard_internal.html)
 
@@ -439,7 +652,6 @@ invite-links-page-title = Kutselingid
 invite-links-heading = Kutselingid
 invite-links-new = Uus sisemine sündmus
 invite-links-help = Loo sisemistele sündmuse tüüpidele ühekordseid broneerimislinke. Iga sisse loginud kolleeg saab siin linke luua ja jagada.
-invite-links-duration = { $minutes } min
 invite-links-hosted-by = Korraldab { $host }
 invite-links-get-link = Hangi link
 invite-links-invites = Kutsed
@@ -462,6 +674,7 @@ sources-heading = Kalendriallikad
 sources-add = Lisa
 sources-last-sync = Viimane sünkroonimine:
 sources-sync-failing = Sünkroonimine ebaõnnestub alates { $since } UTC: { $error }
+sources-sync-check-password = Kalendriserver lükkas sinu sisselogimisandmed tagasi. Vali „{ $edit }“, kontrolli kasutajanime ja salvesta praegune parool.
 sources-sync = Sünkrooni
 sources-full-resync = Täielik uuestisünkroonimine
 sources-full-resync-title = Tühjenda vahemälu ja lae kõik sündmused serverist uuesti
@@ -472,10 +685,28 @@ sources-edit = Muuda
 sources-remove = Eemalda
 sources-remove-confirm = Kas eemaldada allikas „{ $name }“? See kustutab kõik sellest allikast sünkroonitud sündmused.
 sources-no-write-calendar = Kirjutamiskalendrit pole valitud. Kinnitatud broneeringud jäävad calrsi ega jõua sellesse kalendrisse. Kirjutamise sisselülitamiseks vali allpool üks.
+sources-write-calendar-read-only = Kalender, kuhu broneeringud kirjutatakse, on nüüd kirjutuskaitstud, nii et need ei jõua sinna. Vali allpool kalender, kuhu saad kirjutada.
+sources-write-calendar-refused = See kalender ei saa broneeringuid vastu võtta: see pole selle allika kalender või ei saa konto sinna kirjutada. Vali mõni teine.
+sources-microsoft-not-ready = calrs pole seda kalendrit veel lõpuni lugenud. Seni ei näita sinu broneerimislehed vaba aega. See võtab pärast ühendamist kuni umbes minuti; kui kauem, selgitab ülalolev sünkroonimisviga põhjust.
 sources-write-bookings-to = Kirjuta broneeringud kalendrisse:
 sources-write-none = Mitte ükski (ära kirjuta)
 sources-empty = Ühtegi kalendriallikat pole ühendatud. { $link }, et saadavust kontrollida.
 sources-empty-link-label = Lisa üks
+sources-subtitle = Kalendrid, mida calrs loeb, et teada, millal sa oled hõivatud, ja kuhu see uued broneeringud kirjutab.
+sources-never-synced = Pole kunagi sünkroonitud
+sources-calendars = Kalendrid
+sources-calendars-synced = Sünkroonitud kalendrid: { $synced } / { $total }
+source-calendars-page-title = Sünkroonitavad kalendrid
+source-calendars-heading = Sünkroonitavad kalendrid
+source-calendars-back = Tagasi kalendriallikate juurde
+source-calendars-help = Vali, milliseid allika { $name } kalendreid calrs sünkroonib. Märkimata kalendreid ei laadita kunagi alla ja need ei blokeeri sinu saadavust.
+source-calendars-select-all = Vali kõik
+source-calendars-select-none = Tühista kõik valikud
+source-calendars-write-badge = Broneeringud kirjutatakse siia
+source-calendars-write-hint = Kinnitatud broneeringud kirjutatakse sellesse kalendrisse, olenemata sellest, kas seda sünkroonitakse.
+source-calendars-save = Salvesta
+source-calendars-saved = Salvestatud. Äsja märgitud kalendrid laaditakse alla järgmisel sünkroonimisel; nende kohe allalaadimiseks kasuta allikate lehel nuppu Sünkrooni.
+source-calendars-empty = Selle allika kalendreid pole veel leitud. Käivita sünkroonimine, et need leida.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -486,8 +717,11 @@ event-types-badge-disabled = välja lülitatud
 event-types-badge-internal = sisemine
 event-types-badge-private = privaatne
 event-types-badge-resources = ressursid
+event-types-badge-active = aktiivne
+event-types-badge-expired = aegunud
+event-types-badge-range-from = alates { $date }
+event-types-badge-range-until = kuni { $date }
 event-types-send-invites = Saada kutsed
-event-types-duration = { $minutes } min
 event-types-mode-collective = ühine
 event-types-mode-round-robin = kordamööda
 event-types-edit = Muuda
@@ -503,10 +737,11 @@ event-types-delete = Kustuta
 event-types-delete-confirm = Kas kustutada sündmuse tüüp „{ $title }“? Seda ei saa tagasi võtta.
 event-types-duplicate = Dubleeri
 event-types-duplicate-title = { $title } (koopia)
-event-types-duplicate-failed-title = Dubleerimine ebaõnnestus
-event-types-duplicate-no-slug = Selle sündmuse tüübi uue koopia jaoks pole vaba identifikaatorit.
 event-types-empty = Sündmuse tüüpe veel pole. { $link }, et hakata broneeringuid vastu võtma.
 event-types-empty-link-label = Loo üks
+event-types-subtitle = Kohtumised, mida sinuga broneerida saab. Kopeeri link või manusta see oma veebilehele.
+event-types-search-placeholder = Filtreeri pealkirja või lingi järgi
+event-types-switch-label = Võtab broneeringuid vastu
 
 # Markdown editor toolbar (templates/settings.html, templates/team_form.html)
 
@@ -522,6 +757,7 @@ editor-preview = Eelvaade
 
 settings-page-title = Seaded
 settings-heading = Profiil ja seaded
+settings-subtitle = Sinu avalik profiil, keel, ajavöönd ja vaikimisi tööaeg.
 settings-public-page-label = Sinu avalik broneerimisleht
 settings-copy = Kopeeri
 settings-copied = Kopeeritud!
@@ -566,6 +802,8 @@ settings-add-window = Lisa ajavahemik
 settings-remove-window = Eemalda ajavahemik
 settings-save = Salvesta seaded
 settings-appearance = Välimus
+settings-card-profile = Profiil
+settings-card-languages = Keeled
 settings-theme-system = Süsteemi järgi
 settings-theme-light = Hele
 settings-theme-dark = Tume
@@ -610,6 +848,11 @@ auth-error-email-invalid = Palun sisesta kehtiv e-posti aadress
 auth-error-email-domain = See e-posti domeen ei ole lubatud
 auth-error-password-length = Parool peab olema vähemalt 12 tähemärki pikk
 auth-error-email-taken = See e-posti aadress on juba registreeritud
+auth-sso-linked-elsewhere = Selle e-posti aadressiga konto on juba seotud teise SSO identiteediga. Võta ühendust haldajaga.
+auth-sso-local-mfa = Selle e-posti aadressiga konto on juba olemas ja kasutab kaheastmelist autentimist, seega ei saa seda automaatselt SSO-ga siduda. Võta ühendust haldajaga.
+auth-sso-no-account = Selle e-posti aadressiga kontot ei ole ja uusi kontosid automaatselt ei looda. Võta ühendust haldajaga.
+auth-sso-unverified = Sinu identiteedipakkuja ei ole sinu e-posti aadressi kinnitanud. Palu haldajal see pakkuja juures kinnitada ja proovi siis uuesti.
+auth-sso-no-email = Sinu identiteedipakkuja ei saatnud e-posti aadressi. Palu haldajal see calrsiga jagada ja proovi siis uuesti.
 auth-error-create-failed = Konto loomine ebaõnnestus
 
 # Calendar source test and write-back setup (templates/source_test.html, templates/source_write_setup.html)
@@ -663,14 +906,13 @@ team-profile-empty = Sündmuse tüüpe pole veel saadaval.
 troubleshoot-page-title = Tõrkeotsing
 troubleshoot-empty = Sündmuse tüüpe ei leitud. { $link }, et alustada saadavuse tõrkeotsingut.
 troubleshoot-empty-link-label = Loo üks
-troubleshoot-empty-team-only = Isiklikke ega kollektiivseid sündmuse tüüpe ei leitud. Ringjaotusega meeskonna sündmuse tüüpe siin ei toetata.
 troubleshoot-subtitle = Vaata, miks sündmuse { $title } ajad on vabad või blokeeritud
-troubleshoot-duration = { $minutes } min
-troubleshoot-buffer-before = { $minutes } min puhvrit enne
-troubleshoot-buffer-after = { $minutes } min puhvrit pärast
-troubleshoot-min-notice = { $minutes } min etteteatamist
+troubleshoot-buffer-before = { $duration } puhvrit enne
+troubleshoot-buffer-after = { $duration } puhvrit pärast
+troubleshoot-min-notice = { $duration } etteteatamist
 troubleshoot-blocked-override = Blokeeritud kuupäevaerandiga (vaba päev)
 troubleshoot-custom-hours-active = Muudetud kellaaegade erand on aktiivne (asendab nädalareeglid)
+troubleshoot-microsoft-not-ready = Sinu Microsofti kalender pole veel esimest sünkroonimist lõpetanud: seni on iga aeg hõivatud. Vaata kalendriallikaid.
 troubleshoot-legend-available = Vaba
 troubleshoot-legend-calendar-event = Kalendrisündmus
 troubleshoot-legend-booking = Broneering
@@ -684,9 +926,10 @@ troubleshoot-none-no-rules = Sellel nädalapäeval saadavuse reegleid pole. Seda
 troubleshoot-none-all-bookable = Saadavuse aegade sees pole ühtegi blokeeritud aega. Kõik ajad on broneeritavad.
 troubleshoot-label-outside = Väljaspool saadavust
 troubleshoot-label-available = Vaba
-troubleshoot-label-min-notice = Vähim etteteatamine ({ $minutes } min)
+troubleshoot-label-min-notice = Vähim etteteatamine ({ $duration })
 troubleshoot-label-beyond-horizon = Väljaspool broneerimishorisonti ({ $days } päeva)
-troubleshoot-label-buffer = Puhver ({ $minutes } min)
+troubleshoot-label-outside-date-range = Väljaspool broneeritavat ajavahemikku
+troubleshoot-label-buffer = Puhver ({ $duration })
 troubleshoot-label-resource-busy = Ressurss hõivatud: { $names }
 troubleshoot-detail-around = Selle ümber: { $label }
 troubleshoot-detail-around-booking = Külalise { $guest } broneeringu ümber
@@ -700,7 +943,7 @@ invites-back-teams = Tagasi meeskondade juurde
 invites-back-event-types = Tagasi sündmuse tüüpide juurde
 invites-intro = Saada kutselinke sündmusele { $title }
 invites-capped = <strong>Sisestus piirati { $max } saajale korraga.</strong> Saada ülejäänud järgmise partiiga.
-invites-failed-hint = — üksikasjad leiad serveri logidest.
+invites-failed-hint = Üksikasjad leiad serveri logidest.
 invites-quick-link = Kiirlink
 invites-quick-link-help = Loo ühekordne link ja kopeeri see lõikelauale.
 invites-get-link = Hangi link
@@ -762,6 +1005,7 @@ source-form-heading-edit = Muuda kalendriallikat
 source-form-heading-add = Ühenda kalender
 source-form-subtitle-edit = Uuenda ühendust. Jäta parool tühjaks, et praegune alles jääks. Pärast aadressi või kasutajanime muutmist käivita sünkroonimine, et leitud kalendrite loend värskeneks.
 source-form-subtitle-add = Ühenda CalDAV-server või Microsoft Exchange (EWS), et calrs saaks broneerimisel saadavust kontrollida.
+source-form-server-title = CalDAV- või Exchange'i server
 source-form-backend = Taustsüsteem
 source-form-preset = Eelseadistus
 source-form-connect-google = Ühenda Google’iga
@@ -790,6 +1034,8 @@ source-form-help-icloud = <strong>iCloud</strong> — Kasuta <code>https://calda
 source-form-help-zimbra = <strong>Zimbra</strong> — Kasuta oma Zimbra serveri DAV-lõpp-punkti.<br> Tavaliselt: <code>https://mail.example.com/dav/</code>
 source-form-help-sogo = <strong>SOGo</strong> — Kasuta SOGo DAV-lõpp-punkti.<br> Tavaliselt: <code>https://mail.example.com/SOGo/dav/</code>
 source-form-help-radicale = <strong>Radicale</strong> — Kasuta serveri juuraadressi.<br> Tavaliselt: <code>https://cal.example.com/</code>
+source-form-help-baikal = <strong>Baikal</strong>: Kasuta oma Baikali serveri DAV-lõpp-punkti.<br> Tavaliselt: <code>https://cal.example.com/dav.php/</code>
+source-form-help-kerio = <strong>Kerio Connect</strong>: Kasuta oma Kerio Connecti serveri CalDAV-lõpp-punkti.<br> Tavaliselt: <code>https://mail.example.com/caldav/</code><br> Kerio loetleb kõik kalendrid, mida tellid. Pärast allika lisamist vali nupuga <em>Kalendrid</em>, milliseid sünkroonida.
 source-form-help-exchange = <strong>Microsoft Exchange (EWS)</strong>. Kasuta SOAP-lõpp-punkti:<br> <code>https://mail.example.com/EWS/Exchange.asmx</code><br> Kasutajanimi on postkasti aadress; parool peab lubama HTTP Basicut üle TLS-i (kui teie keskkonnas on Basic keelatud, luba see teeninduspostkastil).<br> Vali kindlasti ka ülalolevast taustsüsteemi menüüst <strong>Microsoft Exchange (EWS)</strong>.
 source-form-help-google = <strong>Google’i kalender</strong>: ühendus OAuth2 kaudu. Parooli pole vaja.<br>
 source-form-help-other = Sisesta oma CalDAV-serveri <strong>DAV-i juuraadress</strong> — mitte üksiku kalendri oma ega avalikku linki.<br> calrs leiab sinu kalendrid ise PROPFINDi abil (RFC 4791).
@@ -827,7 +1073,7 @@ team-form-submit = Loo meeskond
 # Team settings (templates/team_settings.html)
 
 team-settings-page-title = Seaded
-team-settings-subtitle = Meeskonna seaded — neid saavad muuta meeskonna haldajad.
+team-settings-subtitle = Meeskonna seaded: neid saavad muuta meeskonna haldajad.
 team-settings-public-url = Avalik aadress
 team-settings-public-url-help = Selle lingi kaudu saab broneerida igaüks.
 team-settings-invite-link = Kutselink
@@ -838,6 +1084,7 @@ team-settings-description-placeholder = Räägi sellest meeskonnast...
 team-settings-description-help = Kuvatakse meeskonna avalikul broneerimislehel. Toetab **rasvast**, *kaldkirja* ja [linke](url).
 team-settings-visibility-help = Avalikud meeskonnad on näha meeskonna profiililehel. Privaatsed vajavad kutselinki.
 team-settings-members-help = Halda selle meeskonna koosseisu. Lisa üksikuid kasutajaid või seo OIDC-rühmi automaatseks sünkroonimiseks.
+team-settings-time-off-help = Liikmete planeeritud eemalolekud sinu ajavööndis, { $timezone }. Nende märkmed jäävad privaatseks.
 team-settings-role-member = Liige
 team-settings-role-admin = Haldaja
 team-settings-oidc-group = OIDC-rühm
@@ -852,6 +1099,7 @@ team-settings-delete-confirm = Kas kustutada meeskond „{ $name }“? Seda ei s
 
 etf-heading-edit = Muuda sündmuse tüüpi
 etf-heading-new = Uus sündmuse tüüp
+etf-disabled-banner = See sündmuse tüüp on välja lülitatud, seega ei saa keegi seda veel broneerida.
 etf-team = Meeskond
 etf-team-hint = (valikuline — jäta tühjaks isikliku sündmuse tüübi jaoks)
 etf-team-personal = Isiklik
@@ -924,7 +1172,7 @@ etf-view-week-short = nädala
 etf-view-column-short = veeru
 etf-default-view-help = Vaade, mida külalised esimesena näevad. Nad saavad seda igal ajal vahetada.
 etf-conflict-calendars = Konfliktide kontrolli kalendrid
-etf-conflict-calendars-help = Vali, milliseid kalendreid konfliktide suhtes kontrollida. Kui ühtegi ei vali, kasutatakse kõiki.
+etf-conflict-calendars-help = Vali, milliseid kalendreid konfliktide suhtes kontrollida. Kui ühtegi ei vali, kontrollitakse sinu hõivatud kalendreid, kuid mitte kolleegide jagatud kalendreid: vali kõik kalendrid, mis peaksid blokeerima, ka jagatud.
 etf-no-resources = Ühtegi jagatud ressurssi pole veel seadistatud. Lisa { $link } mõni (demolabor, koosolekuruum), et seda siin nõuda.
 etf-section-access = Ligipääs ja teavitused
 etf-visibility-public = Avalik — nähtav sinu profiilil
@@ -935,6 +1183,9 @@ etf-vis-internal = Sisemine
 etf-reminder = Broneeringu meeldetuletus
 etf-reminder-none = Meeldetuletust ei saadeta
 etf-reminder-help = Saada enne kohtumist meeldetuletuskiri nii sinule kui ka külalisele.
+etf-guest-footer = E-kirja jalus
+etf-guest-footer-placeholder = nt Küsimused? Telefon: +372 600 0000
+etf-guest-footer-help = Lisatakse iga e-kirja lõppu, mille külaline selle broneeringu kohta saab, igas keeles. Asendab administraatori määratud vaikejaluse. Ainult rasvane kiri, kursiiv ja lingid.
 etf-dynamic-group = Dünaamiline rühmalink
 etf-dynamic-group-help = Loo ühekordne kohtumislink, mis kontrollib sinu ja teiste kasutajate saadavust.
 etf-dynamic-group-search = Otsi lisatavat kasutajat...
@@ -942,6 +1193,8 @@ etf-dynamic-group-note = Näidatakse ainult kasutajaid, kes lubavad dünaamilisi
 etf-dynamic-group-url = Rühmalingi aadress
 etf-watcher-teams = Jälgivad meeskonnad
 etf-watcher-teams-help = Valitud meeskondi teavitatakse igast broneeringust. Nende liikmed saavad broneeringu üle võtta, et sellel osaleda.
+etf-watcher-team-locked = See pole sinu meeskond, see jääb alles
+etf-watcher-team-private = Privaatne meeskond
 etf-save = Salvesta muudatused
 etf-create = Loo sündmuse tüüp
 etf-js-loading = Laadimine...
@@ -955,7 +1208,6 @@ etf-period-month = Kuus
 etf-period-year = Aastas
 
 # Event type form: runtime summary hints (templates/event_type_form.html)
-
 
 # %1 and %2 are substituted client-side; the values are only known once a field is edited.
 
@@ -1016,15 +1268,27 @@ etf-webhook-hint = Iga broneeringu kohtumisaadress võetakse webhookist, mille h
 # Admin panel (templates/admin.html)
 
 admin-page-title = Haldus
-admin-heading = Halduse töölaud
 admin-action-refused = Toiming keelati:
 admin-error-last-admin = See on viimane aktiivne administraator. Anna esmalt administraatori õigused kellelegi teisele või lülita mõni teine administraator sisse.
 admin-logo = Ettevõtte logo
-admin-logo-help = Kuvatakse avalikel broneerimislehtedel. Soovitatav: PNG või SVG, kuni 2 MB.
+admin-logo-help = Kuvatakse avalikel broneerimislehtedel. PNG, JPEG, GIF või WebP, kuni 2 MB.
+admin-logo-light = Hele teema
+admin-logo-dark = Tume teema
+admin-logo-dark-help = Valikuline. Kuvatakse, kui külastaja kasutab tumedat teemat; ilma selleta kasutatakse mõlema teema puhul heledat logo.
+admin-logo-refused = Logo jäi salvestamata. Laadi üles PNG-, JPEG-, GIF- või WebP-pilt suurusega kuni 2 MB.
+admin-favicon = Favicon
+admin-favicon-help = Kuvatakse brauseri vahekaartidel ja järjehoidjates. Soovitatav: ruudukujuline PNG, vähemalt 32×32 pikslit, kuni 512 KB. Kui seda pole, kuvatakse calrsi krabi.
+admin-favicon-saved = Favicon on salvestatud.
+admin-favicon-refused = Favicon jäi salvestamata. Laadi üles PNG-, JPEG-, GIF- või WebP-pilt suurusega kuni 512 KB.
+admin-upload-save-failed = Faili ei õnnestunud serveri andmekataloogi kirjutada. Üksikasjad leiad serveri logist.
+
+# User and team avatar uploads (#307)
+avatar-upload-refused = Pilti ei salvestatud. Laadi üles PNG-, JPEG-, GIF- või WebP-pilt, mille suurus on kuni 2 MB.
+avatar-upload-save-failed = Pilti ei õnnestunud serverisse salvestada. Proovi hiljem uuesti või palu administraatoril serveri logi kontrollida.
 admin-company-link = Ettevõtte link
 admin-company-link-help = Avalikel broneerimislehtedel viib logo sellele aadressile. Jäta tühjaks, kui linki pole vaja.
 admin-theme = Teema
-admin-theme-help = Vali kõigile lehtedele värviteema. Hele ja tume režiim lülituvad sellest sõltumatult — teemad sobituvad mõlemaga.
+admin-theme-help = Vali kõigile lehtedele värviteema. Hele ja tume režiim lülituvad sellest sõltumatult; teemad sobituvad mõlemaga.
 admin-theme-default = Vaikimisi
 admin-theme-default-desc = Puhas sinine
 admin-theme-nord-desc = Arktiline härmatis
@@ -1041,7 +1305,7 @@ admin-color-bg = Taust
 admin-color-surface = Pind
 admin-color-text = Tekst
 admin-save-theme = Salvesta teema
-admin-users = Kasutajad ({ $count })
+admin-users = Kasutajad
 admin-user-filter = Filtreeri nime või e-posti järgi…
 admin-badge-admin = haldaja
 admin-badge-disabled = välja lülitatud
@@ -1053,7 +1317,7 @@ admin-enable = Lülita sisse
 admin-delete = Kustuta
 admin-no-users-match = Ükski kasutaja ei vasta filtrile.
 admin-no-users = Kasutajaid veel pole.
-admin-groups = Rühmad ({ $count })
+admin-groups = Rühmad
 admin-group-filter = Filtreeri rühma nime järgi…
 admin-group-name = Rühma nimi
 admin-weight = kaal:
@@ -1069,6 +1333,14 @@ admin-base-url = Baasaadress
 admin-base-url-help = Selle paigalduse avalik aadress. Kasutatakse OIDC-ümbersuunamistes ja e-kirjade linkides (kinnita/lükka tagasi, tühista, meeldetuletused).
 admin-private-hosts = Lubatud privaathostide loend
 admin-private-hosts-help = Komadega eraldatud hostinimed, mis tohivad CalDAV-i ja EWS-i allikate puhul osutada privaatsetele või reserveeritud IP-aadressidele (erand SSRF-kaitsest). Lisa ainult hoste, mida ise haldad (näiteks kalendriserver samas Dockeri võrgus). Jäta tühjaks, et kaitse kehtiks kõigi hostide kohta.
+admin-trusted-proxies = Usaldatud puhverserverid
+admin-trusted-proxies-help = Pöördpuhverserverite aadressid või CIDR-vahemikud, kelle X-Forwarded-For päist usaldatakse klientide eristamisel päringupiirangute jaoks. Jäta tühjaks vaikeväärtuse jaoks (tagasisilmuse, privaatsed, unikaalsed kohalikud ja lingikohalikud vahemikud: puhverserver samas masinas või samas Dockeri võrgus). Sisesta none, kui calrs on otse kättesaadav, et klient ei saaks end teise aadressina esitleda.
+admin-trusted-proxies-everyone = Usaldatud puhverserverid: „{ $entry }“ usaldaks iga aadressi ja iga klient saaks end teisena esitleda. Sisesta selle asemel oma puhverserveri aadress või vahemik.
+admin-trusted-proxies-invalid = Usaldatud puhverserverid: „{ $entry }“ ei ole IP-aadress ega CIDR-vahemik.
+admin-german-formal = Saksakeelne pöördumisviis
+admin-german-formal-du = Mitteametlik (du)
+admin-german-formal-sie = Viisakas (Sie)
+admin-german-formal-help = Kuidas lehed ja e-kirjad pöörduvad külastajate poole, kelle brauser küsib saksa keelt. Kes on valinud keele jaotises Profiil ja seaded, jääb oma valiku juurde.
 admin-unset-env = Eemalda keskkonnamuutuja, et seda siit muuta.
 admin-save-system = Salvesta süsteemi seaded
 admin-status = Olek:
@@ -1087,7 +1359,7 @@ admin-issuer-url = Väljastaja aadress
 admin-client-id-label = Kliendi ID
 admin-client-secret = Kliendi saladus
 admin-keep-current-hint = (jäta tühjaks, et praegune alles jääks)
-admin-keep-current-set-hint = (jäta tühjaks, et praegune alles jääks — praegu on määratud)
+admin-keep-current-set-hint = (jäta tühjaks, et praegune alles jääks, praegu on määratud)
 admin-keep-unchanged = Jäta tühjaks, et midagi ei muutuks
 admin-oidc-auto-register = Registreeri uued OIDC kasutajad automaatselt
 admin-save-oidc = Salvesta OIDC seaded
@@ -1176,6 +1448,8 @@ admin-sms-test-checked = Pääsuandmed aktsepteeritud.
 admin-sms-test-error = SMS-lüüs lükkas päringu tagasi.
 admin-sms-captcha-warning = Broneerimisvorm on avalik ja saaja numbri annab külaline, seega on captchata SMS avatud edastuskanal, mille eest võib arve tulla sinule. Seadista ülal captcha ja piira sihtriike oma lüüsi enda seadetes.
 admin-sms-sent-today = Täna saadetud:
+admin-sms-segments-today = Täna arveldatud segmente:
+admin-sms-unknown-today = Lüüsilt vastuseta, limiidi sisse arvestatud:
 admin-sms-of-cap = { $cap }-st
 admin-sms-config-error = Viga SMS-i seadistuses:
 admin-sms-gateway = Lüüs:
@@ -1188,8 +1462,8 @@ admin-sms-docs = { $provider } API dokumentatsioon
 admin-sms-country = Vaikimisi riigi suunakood
 admin-sms-country-hint = (kasutatakse, kui külalised sisestavad kohaliku numbri)
 admin-sms-daily-cap = Päevalimiit
-admin-sms-daily-cap-hint = (sõnumeid päevas kogu paigalduse kohta, 0 tähendab piiranguta)
-admin-sms-daily-cap-help = Limiidi ületamisel lõpetab calrs lühisõnumite saatmise ja jätkab e-kirjadega, nii et ükski broneering ei ebaõnnestu otsa saanud SMS-eelarve tõttu.
+admin-sms-daily-cap-hint = (arveldatavaid SMS-segmente UTC-päevas kogu paigalduse kohta, 0 tähendab piiranguta)
+admin-sms-daily-cap-help = Kuni 160 märgiga sõnum on üks segment, või kuni 70 märki, kui selles on GSM-tähestikku mittekuuluv märk; pikema sõnumi eest arveldatakse üks segment iga 153 märgi (67) kohta ning ka testsõnumid lähevad arvesse. Limiidi ületamisel lõpetab calrs lühisõnumite saatmise ja jätkab e-kirjadega, nii et ükski broneering ei ebaõnnestu otsa saanud SMS-eelarve tõttu.
 admin-save-sms = Salvesta SMS-i seaded
 admin-send-test-sms = Saada testsõnum numbrile
 admin-send-test-sms-hint-check = (jäta tühjaks, et kontrollida ainult pääsuandmeid)
@@ -1199,15 +1473,166 @@ admin-sms-clear-confirm = Kas kustutada andmebaasi salvestatud SMS-i seadistus?
 admin-sms-allow-all = Luba igal kasutajal oma sündmuse tüüpidel SMS sisse lülitada
 admin-sms-allow-all-help = Vaikimisi väljas: lühisõnumid kulutavad siin seadistatud konto krediiti, seega tohivad sündmuse tüübi SMS-režiimi lülitada ainult haldajad.
 admin-save-policy = Salvesta reegel
-admin-page-of = Lehekülg %1 / %2
-admin-show-more-js = Näita veel %1
-admin-show-fewer = Näita vähem
+admin-guest-footer = Külalistele saadetavate e-kirjade jalus
+admin-guest-footer-help = Lühike tekst, mis lisatakse igale külalistele ja osalejatele saadetavale e-kirjale: kinnitused, meeldetuletused, tühistamised jne. Võõrustajale ja broneeringu üle võtnud meeskonnaliikmele saadetavaid e-kirju see ei muuda.
+admin-guest-footer-default = Vaikejalus
+admin-guest-footer-default-help = Kasutatakse, kui sündmuse tüübil pole oma jalust. Sama tekst saadetakse kõigis keeltes. Ainult rasvane kiri, kursiiv ja lingid.
+admin-guest-footer-allow-all = Luba igal kasutajal määrata jalus oma sündmuse tüüpidele
+admin-guest-footer-allow-all-help = Vaikimisi väljas: jalus lahkub selle serveri nime all, seega saavad selle kirjutada ainult administraatorid. Sündmuse tüübil määratud jalus asendab ülaltoodud vaikejaluse.
+admin-save-guest-footer = Salvesta jalus
+
+# Admin panel: overview, section tabs, users table (templates/admin.html)
+
+admin-copy = Kopeeri
+admin-copied = Kopeeritud
+admin-sections = Halduse jaotised
+admin-tab-overview = Ülevaade
+admin-tab-users = Kasutajad
+admin-tab-access = Sisselogimine ja turvalisus
+admin-tab-notifications = E-post ja SMS
+admin-tab-meetings = Koosolekulingid
+admin-tab-resources = Ressursid
+admin-tab-branding = Välimus
+admin-tab-system = Süsteem
+admin-att-title = Vajab tähelepanu
+admin-mast-users = { $count ->
+    [one] { $count } kasutaja
+   *[other] { $count } kasutajat
+}
+admin-mast-bookings = { $count ->
+    [one] { $count } broneering
+   *[other] { $count } broneeringut
+}
+admin-mast-attention = { $count ->
+    [one] { $count } asi vajab tähelepanu.
+   *[other] { $count } asja vajab tähelepanu.
+}
+admin-mast-clear = Miski ei vaja tähelepanu.
+admin-sev-failing = Tõrge
+admin-sev-missing = Puudub
+admin-sev-off = Väljas
+admin-sev-exposed = Avatud
+admin-sev-expiring = Aegub
+admin-sev-stale = Vananenud
+admin-fig-title = Põhinäitajad
+admin-chart-week-short = Näd { $week }
+admin-chart-now = praegu
+admin-chart-ended-key = Tühistatud või tagasi lükatud, loetud iga nädala all
+admin-pct = { $value }%
+admin-att-review = Vaata üle
+admin-att-smtp-error = Keskkonnast tulev SMTP seadistus on vigane: ühtegi e-kirja ei saadeta.
+admin-att-smtp-missing = E-post pole seadistatud: külalised ja võõrustajad ei saa kinnitusi, meeldetuletusi ega tühistusteateid.
+admin-att-smtp-disabled = E-posti saatmine on välja lülitatud.
+admin-att-sources-failing = Kalendriallikad, mille sünkroonimine ebaõnnestub
+admin-att-writeback = Eelseisvad broneeringud, mis puuduvad võõrustaja kalendrist
+admin-att-sms-captcha = SMS on seadistatud ilma captchata: avalikku broneerimisvormi saab kasutada tasuliste sõnumite saatmiseks.
+admin-att-resources-failing = Ressursivood, mille sünkroonimine ebaõnnestub
+admin-att-pending-expiring = Ootel taotlused, mis aeguvad 24 tunni jooksul
+admin-att-sources-stale = Kalendriallikad, mida pole sünkroonitud üle 24 tunni
+admin-att-base-url = Avalik baas-URL on määramata: e-kirjade lingid ja ühekordse sisselogimise ümbersuunamised ei pruugi töötada.
+admin-kpi-bookings = Broneeringud, viimased 30 päeva
+admin-kpi-prev = Eelmised 30 päeva: { $count }
+admin-kpi-upcoming = Eelseisvad kohtumised
+admin-kpi-upcoming-week = Järgmised 7 päeva: { $count }
+admin-kpi-pending = Ootel taotlused
+admin-kpi-pending-expiring = Aeguvad 24 tunni jooksul: { $count }
+admin-kpi-pending-none = Midagi ei oota kinnitamist
+admin-kpi-pending-ok = Ükski ei aegu 24 tunni jooksul
+admin-kpi-active = Aktiivsed kasutajad
+admin-kpi-active-sub = Sisse loginud viimase 30 päeva jooksul, kõigist lubatud kontodest
+admin-chart-weekly = Broneeringud nädalas
+admin-chart-weekly-help = Igal nädalal tehtud broneeringud viimase 12 nädala jooksul, praeguse oleku järgi.
+admin-series-confirmed = Kinnitatud
+admin-series-pending = Ootel
+admin-series-ended = Tühistatud või tagasi lükatud
+admin-chart-bar-label = Nädal alates { $week }: kinnitatud { $confirmed }, ootel { $pending }, tühistatud või tagasi lükatud { $ended }
+admin-chart-table = Näita tabelina
+admin-chart-week = Nädal alates
+admin-chart-total = Kokku
+admin-chart-empty = Viimase 12 nädala jooksul pole broneeringuid.
+admin-status-title = Broneeringud oleku järgi
+admin-status-empty = Broneeringuid veel pole.
+admin-st-cancelled = Tühistatud
+admin-st-declined = Tagasi lükatud
+admin-svc-title = Teenused
+admin-svc-email = E-post (SMTP)
+admin-svc-sms = SMS
+admin-svc-oidc = Ühekordne sisselogimine (OIDC)
+admin-svc-google = Google'i kalender
+admin-svc-microsoft = Microsoft 365 / Outlook.com
+admin-svc-registration = Iseregistreerimine
+admin-svc-jitsi = Jitsi koosolekulingid
+admin-svc-webhook = Koosolekute veebihaak
+admin-svc-base-url = Avalik baas-URL
+admin-state-error = viga
+admin-top-event-types = Enim broneeritud sündmuse tüübid
+admin-top-hosts = Kõige hõivatumad võõrustajad
+admin-top-help = Viimase 90 päeva jooksul tehtud kinnitatud broneeringud.
+admin-top-empty = Viimase 90 päeva jooksul pole kinnitatud broneeringuid.
+admin-top-team = meeskond
+admin-health-title = Kalendrite seisund
+admin-health-help = Iga kalendriallika sünkroonimise olek ja broneeringud, mida ei õnnestunud võõrustaja kalendrisse kirjutada.
+admin-health-healthy = Korras
+admin-health-failing = Vigased
+admin-health-stale = Sünkroonimata 24 h
+admin-health-disabled = Välja lülitatud
+admin-health-writeback-count = Ebaõnnestunud kirjutamised
+admin-health-no-sources = Ühtegi kalendriallikat pole veel ühendatud.
+admin-health-failing-title = Allikad, mille sünkroonimine ebaõnnestub
+admin-health-col-source = Allikas
+admin-health-col-owner = Omanik
+admin-health-col-error = Viimane viga
+admin-health-col-since = Vigane alates
+admin-health-attempts = Ebaõnnestunud katsed: { $count }
+admin-health-owner-hint = Saadavust arvutatakse edasi viimase õnnestunud sünkroonimise põhjal. Omanik näeb viga oma kalendriallikate lehel ja saab e-kirja, kui see püsib.
+admin-health-writeback-title = Broneeringud, mis puuduvad võõrustaja kalendrist
+admin-health-col-booking = Broneering
+admin-health-col-host = Võõrustaja
+admin-health-col-retry = Uuesti proovimine
+admin-health-retrying = proovitakse uuesti
+admin-health-retry-exhausted = katsed ammendatud
+admin-health-resources-title = Ressursivood, mille sünkroonimine ebaõnnestub
+admin-inv-title = Ülevaade arvudes
+admin-inv-users = Kasutajakontod
+admin-inv-users-sub = Haldajad: { $admins }, välja lülitatud: { $disabled }
+admin-inv-signin-sub = Parool: { $local }, SSO: { $sso }
+admin-inv-new-users = Uued kontod, 30 päeva
+admin-inv-mfa-sub = Kohalikud kontod, millel on kaheastmeline autentimine
+admin-inv-teams = Meeskonnad
+admin-inv-groups-sub = OIDC rühmad: { $count }
+admin-inv-event-types = Sündmuse tüübid
+admin-inv-event-types-sub = Lubatud: { $enabled }, meeskonna: { $team }
+admin-inv-bookings = Broneeringud
+admin-inv-bookings-sub = Kinnitatud: { $count }
+admin-inv-sources = Kalendriallikad
+admin-inv-sources-sub = Lubatud: { $count }
+admin-inv-resources-failing = Vigased vood: { $count }
+admin-inv-sms = SMS, viimased 30 päeva
+admin-inv-sms-today = täna: { $count }
+admin-users-filter-label = Filtreeri kasutajaid
+admin-filter-all = Kõik
+admin-filter-admins = Haldajad
+admin-filter-disabled = Välja lülitatud
+admin-filter-never = Pole kunagi sisse loginud
+admin-provider-local = Parool
+admin-provider-oidc = SSO
+admin-col-user = Kasutaja
+admin-col-role = Roll
+admin-col-signin = Sisselogimine
+admin-col-last = Viimane sisselogimine
+admin-col-created = Liitus
+admin-col-actions = Toimingud
+admin-user-actions = Toimingud: { $name }
+admin-role-user = liige
+admin-badge-mfa = 2FA
+admin-delete-confirm-btn = Kustuta jäädavalt
+admin-users-shown = %1 / %2 kasutajat
 
 # Admin panel: strings carrying markup or literal braces (templates/admin.html)
 
 admin-delete-user-confirm = Kas kustutada kasutaja { $email } jäädavalt?{"\u000A"}{"\u000A"}See eemaldab tema kasutajakonto, ajaplaneerimise profiili, kalendriallikad, sündmuse tüübid ja kõik andmed, mis kuuluvad ainult temale. Varasemad broneeringud kustutatakse koos tema sündmuse tüüpidega.{"\u000A"}{"\u000A"}OIDC/SSO kasutajate puhul: kui automaatne registreerumine on sees, luuakse see inimene järgmisel sisselogimisel uuesti.{"\u000A"}{"\u000A"}Seda ei saa tagasi võtta.
 admin-system-settings-help = Avalik aadress ja võrguturbe seaded. Neid saab määrata ka keskkonnamuutujatega <code>CALRS_BASE_URL</code> ja <code>CALRS_ALLOW_PRIVATE_HOSTS</code>. Kui keskkonnamuutuja on määratud, <strong>on sellel eelis</strong> allpool oleva väärtuse ees.
-admin-set-by-env = — määratud keskkonnast ({ $var }), tühistab salvestatud väärtuse
+admin-set-by-env = määratud keskkonnast ({ $var }), tühistab salvestatud väärtuse
 admin-google-help = Google’i kalendri sidumiseks loo OAuth2 pääsuandmed <a href="https://console.cloud.google.com/apis/credentials" target="_blank" style="color: var(--accent);">Google Cloud Console’is</a>. Luba <strong>CalDAV API</strong> (hõivatud aegade lugemiseks ja broneeringute kirjutamiseks) ning <strong>Google Calendar API</strong> (Google Meeti linkide jaoks) ja lisa seejärel { $redirect_uri } lubatud ümbersuunamisaadressiks.
 admin-room-pattern-help = Saadaolevad kohatäited: <code>{"{"}username{"}"}</code> (korraldaja), <code>{"{"}event{"}"}</code> (sündmuse tüübi identifikaator), <code>{"{"}date{"}"}</code> (AAAAKKPP), <code>{"{"}random{"}"}</code> (8 märki). Vaikimisi: { $default }.
 admin-room-pattern-warning = Ilma kohatäiteta <code>{"{"}random{"}"}</code> on ruumi nimi ettearvatav: kaks külalist, kes broneerivad sama sündmuse tüübi samal päeval, satuvad ühte ruumi ja näevad teineteise kohtumist. Püsivad ruumid on lubatud (näiteks üks isiklik ruum korraldaja kohta), kuid lülita see sisse ainult siis, kui mõistad tagajärgi.
@@ -1221,12 +1646,6 @@ admin-sms-env-error-help = Paranda keskkonnamuutujad <code>CALRS_SMS_*</code> v�
 admin-sms-env-managed = Hallatakse <strong>keskkonnamuutujatega</strong> (need on andmebaasist ülimuslikud). Muuda muutujaid <code>CALRS_SMS_*</code> või eemalda need, et hallata SMS-i siit.
 admin-sms-env-help = Teise võimalusena seadista keskkonnamuutujatega (need on siinsest ülimuslikud): <code>CALRS_SMS_PROVIDER</code>, <code>CALRS_SMS_API_KEY</code>, <code>CALRS_SMS_API_SECRET</code>, <code>CALRS_SMS_SENDER</code>, <code>CALRS_SMS_BASE_URL</code>, <code>CALRS_SMS_DAILY_CAP</code>, <code>CALRS_SMS_DEFAULT_COUNTRY_CODE</code>.
 admin-sms-trial-warning = <strong>Twilio prooviredžiim on sees</strong> (<code>CALRS_SMS_TWILIO_TRIAL</code>). Külalised saavad tegeliku sõnumi asemel Twilio eelmääratud malli <code>sms_appointment_reminders</code> ja kohale jõuavad ainult sinu Twilio konsoolis kinnitatud numbrid. See on abivahend proovikontode testimiseks. Eemalda muutuja, enne kui hakkad broneeringuid vastu võtma.
-
-admin-show-more =
-    { $count ->
-        [one] Näita veel { $count }
-       *[other] Näita veel { $count }
-    }
 
 # Calendar source form: backend picker (templates/source_form.html)
 
@@ -1253,6 +1672,8 @@ form-error-event-type-duration = Kestus peab olema täisarv minuteid vahemikus 1
 form-error-event-type-number = Puhvrid, vähim etteteatamisaeg, meeldetuletus ja lisakülaliste arv peavad olema täisarvud, 0 või rohkem.
 form-error-event-type-horizon = Broneerimishorisont peab olema täisarv päevi, 0 või rohkem. Piirangu puudumisel jäta väli tühjaks.
 form-error-location-required = Asukoha andmed on kohustuslikud (näiteks videokõne link, telefoninumber või aadress).
+form-error-bookable-range-order = Lõppkuupäev peab olema alguskuupäeval või hiljem.
+form-error-bookable-range-invalid = Sisesta kuupäevad kujul AAAA-KK-PP.
 form-error-not-team-admin = Sa ei ole selle meeskonna haldaja.
 form-error-no-account = Ajaplaneerimise profiili ei leitud. Palun võta ühendust haldajaga.
 form-error-all-fields-required = Kõik väljad on kohustuslikud.
@@ -1291,6 +1712,7 @@ error-access-denied = Ligipääs keelatud.
 error-slot-unavailable = See aeg ei ole enam saadaval.
 error-slot-too-soon = See aeg ei ole enam saadaval (liiga lühikese etteteatamisega).
 error-slot-beyond-horizon = See aeg jääb broneerimisaknast välja.
+error-slot-not-yet-bookable = Seda aega ei saa veel broneerida.
 error-invite-required = See sündmuse tüüp nõuab kutselinki.
 error-invite-invalid = Vigane kutselink.
 error-invite-expired = See kutselink on aegunud.
@@ -1304,8 +1726,6 @@ error-too-many-requests = Liiga palju päringuid. Palun proovi hiljem uuesti.
 error-no-members-available = Ükski meeskonnaliige ei ole sel ajal saadaval.
 error-dynamic-group-public-only = Dünaamilised rühmalingid on saadaval ainult avalike sündmuse tüüpide puhul.
 error-user-not-found = Kasutajat ei leitud.
-error-title-not-found = Ei leitud
-error-title-too-many-attempts = Liiga palju katseid
 
 # Booking action error page: titles (templates/booking_action_error.html)
 
@@ -1348,6 +1768,7 @@ validate-email-length = E-posti aadress peab olema 1 kuni 255 tähemärki pikk.
 validate-email-invalid = Palun sisesta kehtiv e-posti aadress.
 validate-notes-length = Märkused ei tohi olla pikemad kui 5000 tähemärki.
 validate-date-too-far = Rohkem kui aasta ette ei saa broneerida.
+validate-guest-footer-too-long = E-kirja jalus võib olla kuni 500 tähemärki pikk.
 
 # Additional guests and dynamic group links (src/web/mod.rs)
 
@@ -1371,8 +1792,16 @@ email-pending-expired-status = Taotlus aegus
 email-pending-expired-headline = Sinu broneerimistaotlus aegus: korraldaja ei vastanud õigel ajal. Vali palun muu aeg.
 email-pending-expired-action = Vali muu aeg
 bae-body-host-busy = Korraldaja (või vajalik meeskonnaliige) ei ole sel ajal enam vaba. Palu külalisel valida mõni muu aeg.
+bae-body-host-not-synced = Ühe korraldaja Microsofti kalender pole veel esimest sünkroonimist lõpetanud, seega ei tea calrs, kas see aeg on vaba. Proovi minuti pärast uuesti või vaata allika sünkroonimisviga kalendriallikate all.
 bookings-error-generic = Midagi läks valesti.
+bookings-error-no-bookable-dates = Sellel sündmuse tüübil pole enam broneeritavaid kuupäevi, nii et külaline ei saaks uut aega valida. Pikenda kõigepealt selle kuupäevavahemikku.
+bookings-error-reschedule-pending = Külaliselt on juba palutud uus aeg valida ja ta pole veel vastanud.
+bookings-error-reschedule-resend-too-soon = Palve saadeti külalisele vähem kui tund tagasi. Proovi hiljem uuesti.
+bookings-resend-reschedule = Saada palve uuesti
+bookings-resend-reschedule-hint = Saada külalisele sama link uuesti (kõige rohkem kord tunnis)
 troubleshoot-detail-pending-request = { $title } (ootel taotlus)
+troubleshoot-detail-claimed-booking = { $title } (üle võetud broneering)
+troubleshoot-detail-unsupported-recurrence = { $calendar } (kordusreegel, mida calrs ei oska lugeda, loetakse algusest peale hõivatuks)
 etf-pending-blocks-slot = Ootel taotlused blokeerivad aja
 etf-pending-blocks-slot-help = Kuni taotlus ootab sinu vastust, ei saa keegi teine seda aega broneerida, ei selles ega sinu teistes sündmuse tüüpides.
 etf-pending-expiry = Taotluste aegumine
@@ -1388,11 +1817,9 @@ etf-pending-expiry-hours =
 # Host, watcher and remaining guest emails (src/email.rs, #209)
 
 email-footer-sent-by = Saatja:
-email-footer-note = Automaatne broneerimisteavitus. Halda oma broneeringuid Cascade’i töölaual.
 email-sender-via = { $host } { $instance } kaudu
 email-date-at-time = { $date } kell { $time }
 email-detail-phone = Telefon:
-email-detail-firm = Firma:
 email-detail-expires = Aegub:
 email-detail-new-date = Uus kuupäev:
 email-detail-new-time = Uus kellaaeg:
@@ -1418,16 +1845,16 @@ email-host-confirmed-message = Kinnitasid broneeringu külalisega { $guest }.
 email-host-confirmed-footer = Sündmus on lisatud sinu kalendrisse.
 email-host-sync-failure-subject = Vajab tegutsemist: sündmuse { $event } kalendrit ei uuendatud ({ $date })
 email-host-sync-failure-heading = Sinu kalendrit ei uuendatud
-email-host-sync-failure-intro = See broneering nihkus, kuid Cascade ei saanud sündmust sinu Google'i kalendris uuendada. Külalisel on uus aeg, sinu kalender näitab endiselt vana.
+email-host-sync-failure-intro = See broneering nihkus, kuid calrs ei saanud sündmust sinu Google'i kalendris uuendada. Külalisel on uus aeg, sinu kalender näitab endiselt vana.
 email-host-sync-failure-action = Ava sündmus Google'i kalendris ja nihuta see ülaltoodud ajale. Nihuta olemasolevat sündmust, ära loo seda uuesti, muidu lakkab külalisel juba olev Google Meeti link töötamast.
 email-writeback-failure-subject = Vajalik tegevus: { $event } ({ $date }) puudub su kalendrist
 email-writeback-failure-heading = Broneering puudub su kalendrist
-email-writeback-failure-intro = Cascade ei saanud seda broneeringut ka mitme katse järel su kalendrisse lisada. Broneering on kinnitatud ja külalisel on kutse.
-email-writeback-failure-action = Lisa sündmus ise oma kalendrisse, et sa sellest ilma ei jääks, ja kontrolli calrsis kalendriallikat. Cascade proovib veel mõne tunni; selle broneeringu kohta sa seda kirja enam ei saa.
+email-writeback-failure-intro = calrs ei saanud seda broneeringut ka mitme katse järel su kalendrisse lisada. Broneering on kinnitatud ja külalisel on kutse.
+email-writeback-failure-action = Lisa sündmus ise oma kalendrisse, et sa sellest ilma ei jääks, ja kontrolli calrsis kalendriallikat. calrs proovib veel mõne tunni; selle broneeringu kohta sa seda kirja enam ei saa.
 email-detail-error = Viga:
 email-source-failure-subject = Vajalik tegevus: kalendriallikas „{ $source }“ ei sünkrooni
 email-source-failure-heading = Kalendriallikas lõpetas sünkroonimise
-email-source-failure-intro = Cascade ei ole saanud seda kalendriallikat üle tunni aja sünkroonida. Su broneerimislehed pakuvad endiselt aegu, kuid need põhinevad viimasel õnnestunud sünkroonimisel, nii et pärast seda lisatud või nihutatud sündmusi ei arvestata.
+email-source-failure-intro = calrs ei ole saanud seda kalendriallikat üle tunni aja sünkroonida. Su broneerimislehed pakuvad endiselt aegu, kuid need põhinevad viimasel õnnestunud sünkroonimisel, nii et pärast seda lisatud või nihutatud sündmusi ei arvestata.
 email-source-failure-action = Kontrolli allikat kalendriallikate lehel: tavaliselt on põhjus aegunud parool või tühistatud ligipääs. Sellest allikast kuuled uuesti ainult siis, kui see taastub ja siis jälle katki läheb.
 email-detail-source = Kalendriallikas:
 email-detail-failing-since = Vigane alates:
@@ -1475,3 +1902,585 @@ email-invite-message = { $host } kutsus sind broneerima: { $event }
 email-invite-link = Klõpsa alloleval lingil, et aeg valida:
 email-invite-action = Vali aeg
 email-cancel-reason-calendar-deleted = Korraldaja kustutas kalendrisündmuse.
+
+# Embed snippet generator (templates/embed.html)
+embed-page-title = Manustamine — { $title }
+embed-heading = Manustamine: { $title }
+embed-subtitle = Loo koodijupp, et manustada see sündmuse tüüp oma veebisaidile.
+embed-warn-internal = Tähelepanu: see sündmuse tüüp on <strong>sisemine</strong>. Manustatud lehe külastajad vajavad broneerimiseks kehtivat kutselinki — loodud koodijupp seda ei sisalda. Otse manustamiseks kaalu nähtavuse muutmist avalikuks.
+embed-warn-private = Tähelepanu: see sündmuse tüüp on <strong>privaatne</strong>. Manustatud lehe külastajad vajavad broneerimiseks kehtivat kutselinki — loodud koodijupp seda ei sisalda. Otse manustamiseks kaalu nähtavuse muutmist avalikuks.
+embed-warn-private-team = Tähelepanu: see meeskond on <strong>privaatne</strong>. Manustatud lehe külastajad ei saa ilma meeskonna kutselingita broneerida — loodud koodijupp seda ei sisalda. Otse manustamiseks kaalu meeskonna muutmist avalikuks.
+embed-need-username = Enne selle sündmuse tüübi manustamist pead määrama <strong>kasutajanime</strong> — manustamislink on { $path }. { $link } ja tule siis tagasi.
+embed-need-username-link = Määra seadetes kasutajanimi
+embed-username-placeholder = kasutajanimi
+embed-tab-inline = Lehe sees
+embed-tab-floating = Hõljuv nupp
+embed-tab-element = Elemendi klõps
+embed-layout = Paigutus
+embed-theme = Teema
+embed-theme-auto = Automaatne (külastaja järgi)
+embed-brand-color = Brändi värv
+embed-use-org-color = Kasuta organisatsiooni värvi
+embed-fix-time-format = Fikseeritud kellaaja vorming (peidab 12h/24h lüliti)
+embed-fixed-tz = Näita kellaaegu sündmuse ajavööndis (peidab ajavööndi valiku)
+embed-fixed-tz-hint = Sobib kohapealsetele kohtumistele. Külastajad näevad sündmuse kohalikku aega koos ajavööndi nimega.
+embed-button-text = Nupu tekst
+embed-button-default = Broneeri kohtumine
+embed-button-position = Nupu asukoht
+embed-pos-bottom-right = All paremal
+embed-pos-bottom-left = All vasakul
+embed-pos-top-right = Üleval paremal
+embed-pos-top-left = Üleval vasakul
+embed-button-colors = Nupu värvid
+embed-button-fg-placeholder = tekst
+embed-button-colors-hint = Taust / tekst
+embed-show-icon = Näita kalendri ikooni
+embed-element-help = Lisa koodijupp oma saidile üks kord ja lisa siis näidatud data-atribuudid igale klõpsatavale elemendile (nupp, link, div), mis peab broneerimisakna avama.
+embed-snippet = Koodijupp
+embed-loading = Laadimine…
+embed-preview = Reaalajas eelvaade
+embed-preview-back = tagasi eelvaatesse
+embed-preview-floating-hint = Klõpsa nuppu, et broneerimisakent simuleerida
+embed-preview-element-hint = Näidispäästikud — lisa oma saidil koodijupi data-atribuudid mis tahes elemendile. Klõpsa ükskõik kumba, et akent proovida:
+embed-preview-text-link = või klõpsa seda tekstilinki
+embed-snippet-attr-comment = Lisa need atribuudid oma lehe mis tahes klõpsatavale elemendile:
+
+# Leftovers in partly translated pages (host reschedule, impersonation banner, slots, team settings)
+host-resched-when = { $date } kell { $start } – { $end }
+base-impersonating = Toimetad kasutajana { $name }
+slots-rescheduling-banner = Ümberajastamine: { $title } (praegu { $date } kell { $time })
+slots-invite-required-title = Broneerimiseks on vaja kutselinki
+team-settings-slug-url = Kasutatakse meeskonna URL-is: { $url }
+team-event-type-no-teams = Meeskondi veel pole.
+team-event-type-not-team-admin = Sa ei ole ühegi meeskonna administraator.
+
+# Google Calendar connection errors (src/web/sources.rs)
+google-error-not-configured = Google’i kalendri liidestus pole seadistatud. Palu administraatoril sisestada haldusvaates Google’i OAuth2 andmed.
+google-error-no-base-url = Avalik baas-URL pole seadistatud. Määra see enne OAuth2 voogude kasutamist keskkonnamuutujaga CALRS_BASE_URL või haldusvaates jaotises Süsteemi seaded.
+google-error-authorization = Google’i autoriseerimine ebaõnnestus: { $error }
+google-error-token-exchange = Tokeni vahetus ebaõnnestus: { $error }
+google-error-account-email = Google’i konto e-posti aadressi ei õnnestunud hankida: { $error }
+
+# Admin panel notices (src/web/admin.rs)
+admin-resource-feed-invalid = Vigane voo URL: { $error }
+admin-resource-feed-check-failed = Voo kontroll ebaõnnestus: { $error }
+admin-resource-caldav-invalid = Vigane CalDAV URL: { $error }
+admin-resource-credentials-failed = Mandaate ei õnnestunud salvestada: { $error }
+admin-resource-added = Ressurss „{ $name }“ lisatud. Sündmusi vahemälus: { $count }.
+admin-resource-updated = Ressurss uuendatud. Sündmusi vahemälus: { $count }.
+admin-resource-deleted = Ressurss kustutatud.
+admin-resource-not-found = Ressurssi ei leitud.
+admin-resource-synced = Voog sünkroonitud. Sündmusi vahemälus: { $count }.
+admin-resource-sync-error = Sünkroonimine ebaõnnestus: { $error }
+admin-resource-no-caldav-url = CalDAV URL-i pole seadistatud ja seda ei õnnestunud voo URL-ist tuletada.
+admin-resource-no-write-credentials = Kirjutamise mandaate pole saadaval (teenusekontot pole ja ühelgi nõusoleku andnud liikmel pole sobivat kalendriallikat).
+admin-resource-write-passed = Kirjutamistest õnnestus kasutajaga { $user } (loodud: { $created }, koristatud: { $cleaned }).
+admin-resource-write-verified = kinnitatud
+admin-resource-write-unverified = kinnitamata
+admin-resource-write-check-calendar = kontrolli ressursi kalendrit
+admin-resource-write-failed = Kirjutamistest ebaõnnestus. Viimane viga: { $error }
+admin-base-url-invalid = Baas-URL peab olema absoluutne http(s) URL, nt https://cal.example.com
+admin-company-link-invalid = Ettevõtte link peab algama http:// või https://
+admin-smtp-host-required = SMTP host on kohustuslik.
+admin-smtp-from-invalid = Sisesta kehtiv saatja e-posti aadress.
+admin-smtp-port-invalid = SMTP port peab olema arv vahemikus 1–65535.
+admin-smtp-tls-invalid = TLS-režiim peab olema „starttls“, „tls“ või „none“.
+admin-smtp-password-required = SMTP esmakordsel seadistamisel on parool kohustuslik.
+admin-sms-switch-needs-secret = SMS-lüüsi vahetamiseks pead sisestama selle lüüsi mandaadi.
+admin-sms-settings-invalid = SMS-i seaded: { $error }.
+admin-sms-sender-format = Numbriline SMS-i saatja peab olema rahvusvahelises vormingus, nt +37251234567.
+admin-sms-not-configured = SMS pole seadistatud.
+admin-sms-load-failed = SMS-i seadistust ei õnnestunud laadida.
+admin-sms-check-accepted = Lüüs aktsepteeris mandaadid.
+admin-sms-bad-number = See telefoninumber ei ole kasutatav.
+admin-sms-test-body = calrs-i testsõnum. Sinu SMS-lüüs töötab.
+admin-sms-test-accepted = Lüüs võttis testsõnumi vastu.
+admin-sms-test-over-cap = Tänane SMS-limiit on täis, seega testsõnumit ei saadetud. Testsõnumid lähevad päevalimiidi sisse nagu kõik teised.
+admin-sms-test-ledger-failed = SMS-ide kasutust ei õnnestunud salvestada, seega testsõnumit ei saadetud.
+
+## Local multi-factor authentication
+
+mfa-title = Kaheastmeline autentimine
+mfa-invalid = Kontrollimine ebaõnnestus. Kontrolli oma parooli või koodi. Iga koodi saab kasutada ainult ühe korra; vajadusel oota uut koodi. Pärast liiga paljusid katseid oota 15 minutit. Kui seadistamine aegus, alusta uuesti.
+mfa-restart = Tagasi sisselogimise juurde
+mfa-manage = Halda kaheastmelist autentimist
+mfa-recovery-help = Hoia neid taastekoode turvalises kohas. Neid näidatakse ainult üks kord. Iga kood asendab autentimisrakenduse koodi üheks kasutuskorraks. Uued taastekoodid asendavad kõik varasemad koodid.
+mfa-continue = Jätka töölauale
+mfa-continue-consent = Jätka kinnituslehele
+mfa-enabled = Kaheastmeline autentimine on lubatud.
+mfa-disabled = Kaheastmeline autentimine on keelatud.
+mfa-required-help = Sinu administraator nõuab kohalikele kontodele kaheastmelist autentimist. Sa ei saa seda keelata.
+mfa-code = Autentimisrakenduse kood või taastekood
+mfa-regenerate = Loo uued taastekoodid
+mfa-disable = Keela kaheastmeline autentimine
+mfa-enable = Seadista kaheastmeline autentimine
+mfa-changes-help = Muudatused nõuavad sinu parooli. Autentimise keelamine või taastekoodide asendamine nõuab ka koodi ja logib teised seansid välja.
+mfa-back = Tagasi seadete juurde
+mfa-setup-help = Skanni see QR-kood autentimisrakendusega või sisesta allolev võti käsitsi. Seadistamise lõpetamiseks sisesta kuuekohaline kood. Seadistamine aegub 10 minuti pärast.
+mfa-qr-alt = Autentimisrakenduse seadistamise QR-kood
+mfa-login-help = Sisesta kood oma autentimisrakendusest või kasuta üht salvestatud taastekoodi. See sisselogimine aegub 10 minuti pärast.
+mfa-totp-code = Kuuekohaline autentimisrakenduse kood
+mfa-verify = Kontrolli
+mfa-policy-help = See reegel kehtib kohalikele kontodele. SSO kasutab identiteedipakkuja MFA-d. Kohalikud administraatorid peavad enne reegli muutmist MFA seadistama. MFA nõudmine logib välja kohalikud seansid, mis pole MFA-d läbinud, ning nõuab seadistamist järgmisel sisselogimisel.
+mfa-policy = Kohalike kontode MFA reegel
+mfa-optional = Valikuline
+mfa-required = Kohustuslik
+mfa-save-policy = Salvesta MFA reegel
+
+# First day of the week (#330)
+week-start-label = Nädala esimene päev
+week-start-inherit-site = Kasuta saidi vaikeväärtust
+week-start-inherit-owner = Kasuta omaniku vaikeväärtust
+
+## Booking directory and personal favorites
+
+directory-title = Kohtumiste kataloog
+directory-help = Leia kolleegi või meeskonna kohtumise link. Lisa sageli jagatavad kohtumised lemmikutesse, et näha neid oma töölaual.
+directory-search = Otsi inimese, meeskonna või kohtumise pealkirja järgi
+directory-find = Otsi
+directory-favorites-only = Ainult lemmikud
+directory-favorites = Lemmikkohtumised
+directory-browse = Sirvi kataloogi
+directory-generate = Loo kutselink
+directory-invite-help = Ühekordne kutse, kehtib 7 päeva.
+directory-add = Lisa { $title } lemmikutesse
+directory-remove = Eemalda { $title } lemmikutest
+directory-added = Lisatud lemmikutesse.
+directory-removed = Eemaldatud lemmikutest.
+directory-error = Toimingut ei saanud lõpule viia. Värskenda lehte ja proovi uuesti.
+directory-manual-copy = Kopeeri see link käsitsi:
+directory-empty = Kohtumisi ei leitud. Proovi teist otsingut.
+directory-favorites-empty = Lemmikuid ei leitud. Lisa kohtumised kataloogist lemmikutesse, et neid siin näha.
+directory-with-hosts = Kellega: { $names }
+
+microsoft-calendar-title = Microsoft 365 / Outlook.com kalender
+microsoft-calendar-help = Ühenda Microsofti kalender delegeeritud nõusolekuga. Microsofti konto võib erineda calrs-i sisselogimiskontost. Kohapealse Exchange'i jaoks kasuta allpool EWS-i.
+microsoft-calendar-connect = Ühenda Microsofti kalender
+microsoft-calendar-unconfigured = Administraator peab esmalt Microsofti rakenduse seadistama.
+microsoft-admin-help = Registreeri veebirakendus täpselt selle ümbersuunamise URI-ga. Taotle delegeeritud õigusi Calendars.ReadWrite, User.Read ja offline_access, mitte rakenduse õigusi. Iga kasutaja ühendab oma konto. Kaudset autoriseerimist ega avaliku kliendi voogu pole vaja.
+microsoft-tenant-label = Microsofti rentnik
+microsoft-tenant-help = common lubab teadlikult töö-, kooli- ja isiklikke kontosid, kui rakenduse registreering toetab mõlemat liiki. organizations lubab töö-/koolikontosid, consumers isiklikke kontosid. Rentniku UUID või kinnitatud domeen piirab juurdepääsu.
+microsoft-admin-save = Salvesta Microsofti seaded
+microsoft-error-impersonation = Microsofti kalendrit ei saa ühendada teise kasutajana tegutsemise ajal.
+microsoft-error-start = Microsofti autoriseerimist ei saanud alustada. Kontrolli rakenduse seadeid, avalikku HTTPS-i baasaadressi ja seda, et allikas kuulub sinu kontole.
+microsoft-error-state = Microsofti autoriseerimisolek on vigane, aegunud või juba kasutatud või sinu seanss on muutunud. Alusta ühendamist uuesti.
+microsoft-error-consent = Microsofti autoriseerimine jäi pooleli. Alusta uuesti ja luba kalendri lugemine ja muutmine, profiili lugemine ning võrguühenduseta juurdepääs.
+microsoft-error-connect = Microsofti kalendrit ei saanud ühendada. Kontrolli seadeid ja õigusi. Uuesti ühendamisel vali algne Microsofti konto; teise konto jaoks lisa uus allikas.
+microsoft-error-sync = Microsoft on ühendatud, kuid sünkroonimine ebaõnnestus. Kontrolli, et kontol on Exchange Online'i või Outlook.com-i kalender. Naase kalendriallikate juurde ja proovi uuesti sünkroonida või ühendada.
+microsoft-error-selection = Microsoft on ühendatud, kuid kalendrivalikut ei saanud laadida. Naase kalendriallikate juurde.
+microsoft-error-settings = Microsofti seadeid ei salvestatud. Kontrolli kliendi UUID-d, rentnikku ja andmebaasile juurdepääsu. Tühi saladuse väli säilitab olemasoleva saladuse.
+microsoft-error-heading = Microsofti kalendrit ei ühendatud
+microsoft-error-settings-heading = Microsofti seadeid ei salvestatud
+microsoft-error-back-admin = Tagasi halduspaneelile
+source-test-microsoft-ok = Ühendus Microsofti kalendriga on korras.
+source-test-microsoft-failed = Ühendus Microsofti kalendriga ebaõnnestus. Kontrolli juurdepääsu kalendrile või ühenda uuesti.
+source-test-microsoft-credentials = Microsofti kalendri volitusi ei õnnestunud laadida. Ühenda oma konto uuesti.
+microsoft-callback-needs-https = Registreeritava tagasisuunamis-URL-i nägemiseks määra avalikuks baas-URL-iks HTTPS-päritolu ilma rajata.
+source-form-backend-ews = Kohapealne Microsoft Exchange (EWS)
+
+# Global Exchange (EWS) impersonation: admin card and managed sources
+sources-admin-managed = Administraatori hallatav
+sources-admin-managed-title = Administraatori seadistatud
+sources-locked-notice = Sinu administraator haldab Exchange'i tsentraalselt. Täiendavate kalendriallikate lisamine on keelatud.
+sources-locked-by-admin = Administraator on isiklike kalendriallikate lisamise keelanud. Sinu Exchange'i kalendrit hallatakse tsentraalselt.
+sources-managed-no-edit = Selle kalendriallika on seadistanud administraator ja seda ei saa muuta.
+sources-managed-no-remove = Selle kalendriallika on seadistanud administraator ja seda ei saa eemaldada.
+sources-managed-global-disabled = Seda allikat haldab administraator, kuid globaalne Exchange on keelatud.
+admin-ews-title = Exchange (EWS): globaalne esindamine
+admin-ews-help = Seadista üks Exchange Web Servicesi lõpp-punkt ja teenusekonto, millel on RBAC-roll <code>ApplicationImpersonation</code>. Iga kasutaja kalendrit loetakse siis esindamise kaudu ning neil pole vaja mandaate sisestada. PowerShell Exchange'is: <code>New-ManagementRoleAssignment -Name CalrsImpersonation -Role ApplicationImpersonation -User svc-calrs@sinudomeen</code>.
+admin-ews-endpoint = Lõpp-punkt
+admin-ews-managed-count = Hallatavad allikad:
+admin-ews-enable = Luba globaalne Exchange esindamise kaudu
+admin-ews-url = EWS-i lõpp-punkti URL
+admin-ews-username = Teenusekonto kasutajanimi
+admin-ews-password = Teenusekonto parool
+admin-ews-password-keep = (jäta tühjaks, et praegune säilitada)
+admin-ews-password-unchanged = (muutmata)
+admin-ews-password-placeholder = teenusekonto parool
+admin-ews-domain = Postkastide domeen
+admin-ews-optional = (valikuline)
+admin-ews-domain-help = Täida mõlemad, kui calrsile teadaolevad aadressid (AD UPN, OIDC e-post) on teises domeenis kui Exchange'i postkastid. Ümber kirjutatakse ainult täpselt kasutajate domeenis olev aadress, kohalik osa jääb samaks: <code>alice@example.local</code> → <code>alice@example.com</code>. Mis tahes muu domeeni aadresse kasutatakse muutmata. Jäta mõlemad tühjaks, et esindada iga kasutaja calrsi aadressi muutmata kujul.
+admin-ews-auto = Seadista automaatselt kõigile kasutajatele (olemasolevad + tulevased)
+admin-ews-auto-help = Märgituna saab iga aktiivne usaldusväärse aadressiga kasutaja hallatava Exchange'i allika: käsuga calrs user create loodud kontod, SSO-kontod, mille e-posti identiteedipakkuja on kinnitanud, ja allpool kinnitatud aadressid. Salvestamine käivitab toimingu kohe.
+admin-ews-lock = Takista tavakasutajatel oma kalendriallikate lisamist
+admin-ews-lock-help = Administraatoreid see ei piira. Kasutajate juba lisatud allikad jäävad alles, kuni te need kustutate.
+admin-ews-disable-note = Kui funktsioon on välja lülitatud, jäävad hallatud allikad alles, kuid neid ei sünkroonita ja neisse ei kirjutata ühtegi broneeringut. Uuesti sisselülitamine jätkab nendega.
+admin-ews-remove = Eemalda hallatud allikad ja kustuta teenusekonto parool
+admin-ews-remove-confirm = Kas kustutada kõik hallatud Exchange'i allikad koos kalendrite ja hõivatud aegadega, mille calrs neist salvestas, ning salvestatud teenusekonto parool? Globaalne Exchange lülitatakse välja. Postkastidesse juba kirjutatud broneeringud jäävad sinna.
+admin-ews-notice-removed = Eemaldatud hallatud allikaid: { $count }. Teenusekonto parool on kustutatud ja globaalne Exchange on välja lülitatud. Postkastidesse juba kirjutatud broneeringud jäävad sinna.
+admin-ews-notice-https-required = EWS-i lõpp-punkt peab kasutama https://: teenusekonto parool saadetakse iga päringuga. Midagi ei salvestatud.
+admin-ews-notice-password-cleared = Seaded salvestati. Lõpp-punkt või teenusekonto muutus, seega salvestatud parool kustutati: see tuleb uuesti sisestada, enne kui globaalne Exchange töötab.
+admin-ews-notice-source-removed = Hallatud allikas eemaldati koos salvestatud kalendrite ja hõivatud aegadega.
+admin-ews-row-remove = Eemalda
+admin-ews-row-remove-confirm = Kas eemaldada kasutaja { $email } hallatud Exchange'i allikas koos salvestatud kalendrite ja hõivatud aegadega? Automaatne loomine loob selle uuesti järgmisel salvestamisel, kinnitamisel või SSO-sisselogimisel; konto peatamine hoiab selle ära.
+admin-ews-trust-no-mailbox = puudub (aadress ei vasta ühelegi postkastile)
+admin-ews-notice-selections-reset = Mõne hallatud allika loetav postkast muutus, seega nende kalendrid tuvastatakse uuesti. Sündmuse tüübid, mille kalendrivalik lähtestati: { $count } (loetletud serveri logis).
+admin-ews-notice-reconfirm = Domeeni asendus seob nüüd mõned kinnitatud aadressid teise postkastiga. Uuesti kinnitamist vajavaid aadresse: { $count } (vt allolevat loendit).
+admin-ews-row-taken-over = Üle võetud kasutajalt { $user } { $when }
+admin-ews-notice-trust-changed = Midagi ei kinnitatud: selle konto aadress või postkast, mille see avab, on pärast lehe kuvamist muutunud. Vaata loend uuesti üle.
+sources-managed-user-untrusted = Seda allikat haldab administraator, kuid konto aadress pole veel kinnitatud, seega seda ei sünkroonita.
+sources-managed-user-suspended = Seda allikat haldab administraator, kuid konto on keelatud, seega seda ei sünkroonita.
+admin-ews-save = Salvesta EWS-i seaded
+admin-ews-save-provision = Salvesta &amp; seadista kohe kõigile kasutajatele
+admin-ews-status-title = Sünkroonimise olek kasutajate kaupa
+admin-ews-status-summary = Sünkroonimisel on { $ok } / { $total } hallatavat postkasti. Kasutaja, kellel pole Exchange'i postkasti (nt kohalik administraatorikonto), näitab alati viga. See on ootuspärane.
+admin-ews-col-user = Kasutaja
+admin-ews-col-mailbox = Postkast
+admin-ews-col-last-sync = Viimane sünkroonimine
+admin-ews-col-status = Olek
+admin-ews-row-disabled = keelatud
+admin-ews-row-synced = Sünkroonitud
+admin-ews-row-never = Pole kunagi sünkroonitud
+admin-ews-row-no-mailbox = Exchange'i postkasti pole
+admin-ews-notice-saved = Exchange'i seaded salvestatud.
+admin-ews-notice-provisioned = Exchange'i seaded salvestatud. Loodud hallatavaid allikaid: { $count }.
+admin-ews-notice-invalid-url = EWS-i lõpp-punkti URL ei sobi (ainult http(s), privaatne aadress ainult lubatud loendist). Midagi ei salvestatud.
+admin-ews-notice-incomplete = Globaalse Exchange'i lubamiseks täida lõpp-punkti URL, teenusekonto ja selle parool. Midagi ei salvestatud.
+admin-ews-notice-provision-failed = Seaded salvestati, kuid hallatavate allikate seadistamine ebaõnnestus. Vaata serveri logi.
+admin-ews-registration-warning = Vaba registreerumine on lubatud. Nii loodud kontod ei saa kunagi hallatavat Exchange'i allikat, isegi mitte valikuga „seadista kohe kõigile kasutajatele“: miski ei tõesta, et aadress kuulub neile. Kui soovid mõnele neist postkasti anda, kinnita tema aadress allpool või käivita calrs user trust-email, kui tead, et see kuulub sellele inimesele.
+admin-ews-from-domain = Kasutajate domeen
+admin-ews-notice-override-domains = Domeeni asendus vajab mõlemat domeeni, kumbki lihtne domeen nagu example.com: see, millega sinu kasutajad sisse logivad, ja nende postkastide domeen. Midagi ei salvestatud.
+admin-ews-notice-trusted = Aadress kinnitatud. Kuni globaalne Exchange on sees, luuakse kasutaja hallatav allikas kohe: vaata olekutabelit.
+admin-ews-row-suspended = Konto keelatud: ei sünkroonita
+admin-ews-row-untrusted = Aadress kinnitamata: ei sünkroonita
+admin-ews-row-conflict = Seadistamata: teise kasutaja allikas loeb seda postkasti juba
+admin-ews-trust-title = Kinnitamist ootavad aadressid
+admin-ews-trust-help = Nendel lubatud domeenide aktiivsetel kontodel on aadress, mille eest keegi pole vastutanud (vaba registreerumine või loodud enne seda kontrolli), seega ei saa nad hallatavat Exchange'i allikat. Kinnita aadress ainult siis, kui tead, et see kuulub sellele inimesele: kinnitamisel loeb calrs tema jaoks selle postkasti kalendrit.
+admin-ews-trust-confirm = Kinnita
+admin-ews-search = Otsi kasutaja või postkasti järgi
+admin-ews-no-match = Ükski hallatav postkast ega kinnitamist ootav aadress ei vasta otsingule.
+admin-ews-conflicts-more = Postkast on juba teise kasutaja kasutuses: kuvatakse { $shown } / { $total }.
+admin-ews-http-warning = Lõpp-punkt kasutab http://: teenusekonto parool saadetakse krüptimata kujul. Eelista https://.
+# Time off (templates/time_off.html, src/web/time_off.rs, troubleshoot view)
+
+nav-time-off = Eemalolekud
+time-off-page-title = Eemalolekud
+time-off-heading = Eemalolekud
+time-off-subtitle = Perioodid, mil sa broneeringuid vastu ei võta. Kõik sinu pakutavad sündmuse tüübid, nii isiklikud kui ka meeskonna omad, arvestavad nendega. Külalised näevad ainult, et need ajad pole saadaval.
+time-off-upcoming = Plaanitud
+time-off-empty = Eemalolekuid pole plaanitud.
+time-off-kept-notice = Perioodi jäävad juba tehtud broneeringud säilivad: eemaloleku lisamine ei tühista midagi. Vajadusel tühista või muuda neid jaotises Broneeringud.
+time-off-pending-notice = Perioodi jäävaid sinu kinnitust ootavaid taotlusi ei saa enam kinnitada: lükka need tagasi või kustuta enne eemalolek.
+time-off-in-progress = Käimas
+time-off-entered-in = Sisestatud ajavööndis { $timezone }
+time-off-delete = Kustuta
+time-off-delete-confirm = Kas kustutada see eemalolek? Selle ajad muutuvad taas broneeritavaks.
+time-off-add-heading = Lisa eemalolek
+time-off-from = Alates
+time-off-to = Kuni
+time-off-time-optional = Kellaaeg (valikuline)
+time-off-times-help = Jäta kellaajad tühjaks, et blokeerida terved päevad, mõlemad kuupäevad kaasa arvatud. Kellaajad on sinu ajavööndis, { $timezone }.
+time-off-label = Märkus (valikuline)
+time-off-label-help = Seda näed ainult sina, siin ja jaotises Tõrkeotsing. Külalised ja meeskonnakaaslased ei näe seda kunagi.
+time-off-team-admins-notice = Sinu meeskondade haldajad ja instantsi haldajad näevad sinu eemalolekute kuupäevi ja kellaaegu, kuid mitte kunagi märget.
+time-off-add-submit = Lisa eemalolek
+time-off-added = Eemalolek lisatud.
+time-off-deleted = Eemalolek kustutatud.
+time-off-range = { $start } kuni { $end }
+time-off-at = { $date } kell { $time }
+time-off-same-day = { $date }, { $start } kuni { $end }
+time-off-from-time = { $date }, alates { $time }
+time-off-until-time = { $date }, kuni { $time }
+time-off-impersonating = Vaatad seda lehte kasutajana { $name }. Eemalolekud on siin sinu jaoks ainult loetavad ja märkused on peidetud.
+time-off-error-date = Sisesta kuupäevad kujul AAAA-KK-PP ja kellaajad kujul TT:MM.
+time-off-error-order = Lõpp peab olema pärast algust.
+time-off-error-too-long = Periood võib kesta kõige rohkem aasta.
+time-off-error-past = See periood on juba lõppenud.
+time-off-error-label = Märkus võib olla kõige rohkem 200 tähemärki.
+time-off-error-too-many = Sul on juba 100 plaanitud perioodi. Kustuta mõned, enne kui uusi lisad.
+time-off-hint = Et blokeerida kuupäevi kõigis sündmuse tüüpides korraga, kasuta lehte { $link }.
+troubleshoot-label-time-off = Eemalolek
+troubleshoot-legend-time-off = Eemalolek
+
+directory-all-favorites = Kõik lemmikud
+pager-label = Lehed
+pager-range = { $from } kuni { $to }, kokku { $total }
+pager-previous = Eelmine
+pager-next = Järgmine
+admin-users-search = Otsi
+admin-figures-cached = Broneeringute arvud arvutati { $seconds } s tagasi.
+
+# OAuth connection consent (templates/auth/consent.html)
+oauth-title = Ühenda rakendus
+oauth-intro = Kas lubad sellel rakendusel kasutada calrs-i kasutajana { $email }? Nime määrab rakenduse arendaja. Kontrolli enne lubamist tagasisuunamise aadressi.
+oauth-events = Loe sündmuste tüüpe, millele sul on juurdepääs
+oauth-blocks = Loe oma kalendri hõivatud aegu
+oauth-invites = Loo broneerimiskutse linke oma õigustega
+oauth-allow = Luba juurdepääs
+oauth-deny = Keeldu
+
+# Connected apps (templates/dashboard_apps.html, admin user menu)
+
+apps-page-title = Ühendatud rakendused
+apps-heading = Ühendatud rakendused
+apps-subtitle = Rakendused, millel lubasid sinu nimel tegutseda, näiteks MCP kaudu ühendatud tehisintellekti assistendid. Juurdepääsu tühistamine jõustub kohe.
+apps-approved = Kinnitatud { $date }
+apps-last-used = Viimati kasutatud { $date }
+apps-never-used = Pole veel kasutatud
+apps-revoke = Tühista
+apps-revoke-confirm = Kas tühistada rakenduse { $name } juurdepääs? Uuesti ühendamiseks tuleb rakendus uuesti kinnitada.
+apps-revoked = Juurdepääs tühistatud.
+apps-empty = Ühtegi rakendust pole ühendatud. MCP-klient küsib sinu kinnitust esimesel ühendamisel.
+oauth-slots = Loe sinu hallatavate sündmuste tüüpide broneeritavaid aegu
+oauth-bookings-read = Loe broneeringuid, mille võõrustaja sa oled, koos külaliste andmetega
+oauth-bookings-write = Broneeri, tühista ja muuda aega sinu hallatavatel sündmuste tüüpidel, saates külalistele e-kirju
+oauth-api-closed = See rakendus soovib kasutada REST API-t, mida selles keskkonnas saavad kasutada ainult haldajad. Seda ei saa kinnitada.
+api-tokens-page-title = API-võtmed
+api-tokens-heading = API-võtmed
+api-tokens-subtitle = Võtmed, millega sinu enda skriptid kutsuvad calrsi REST API-t sinu nimel. Võti töötab, kuni see aegub või sa selle tühistad.
+api-tokens-not-allowed = Selles keskkonnas saavad API-võtmeid luua ainult haldajad.
+api-tokens-new = Uus võti
+api-tokens-name = Nimi
+api-tokens-name-hint = Milleks see on, näiteks CRM-i sünkroonimine
+api-tokens-scopes = Õigused
+api-tokens-expiry = Aegub
+api-tokens-expiry-7 = 7 päeva pärast
+api-tokens-expiry-30 = 30 päeva pärast
+api-tokens-expiry-90 = 90 päeva pärast
+api-tokens-expiry-365 = Aasta pärast
+api-tokens-expiry-never = Mitte kunagi
+api-tokens-create = Loo võti
+api-tokens-created = Kopeeri see võti kohe: seda näidatakse ainult üks kord.
+api-tokens-created-on = Loodud { $date }
+api-tokens-expires-on = Aegub { $date }
+api-tokens-never-expires = Ei aegu kunagi
+api-tokens-revoke-confirm = Kas tühistada { $name }? Seda kasutavad skriptid lakkavad kohe töötamast.
+api-tokens-revoked = Võti tühistatud.
+api-tokens-empty = API-võtmeid veel pole.
+api-tokens-error-name = Anna võtmele kuni 100 märgi pikkune nimi.
+api-tokens-error-scope = Vali vähemalt üks õigus.
+api-tokens-error-limit = Sul on juba 20 võtit. Tühista enne üks.
+api-tokens-docs = Võtme kasutamist kirjeldab calrsi dokumentatsiooni REST API peatükk.
+api-docs-title = API viide
+api-docs-subtitle = Kõik calrsi REST API otspunktid, nagu see keskkond neid ise kirjeldab.
+api-docs-closed = Selles keskkonnas saavad REST API-t kasutada ainult haldajad.
+api-docs-try = Päringu proovimiseks vali Authorize ja kleebi isiklik API-võti. See leht ei saada kunagi sinu seanssi API-le.
+api-docs-tokens = API-võtmed
+api-docs-spec = OpenAPI dokument (JSON)
+api-docs-guide = REST API juhend
+api-docs-noscript = Interaktiivne viide vajab JavaScripti. OpenAPI dokument kirjeldab sama API-t.
+admin-api-tokens = API-võtmed
+admin-api-tokens-allow-all = Luba kõigil kasutajatel REST API-t kasutada
+admin-api-tokens-allow-all-help = Vaikimisi väljas: isiklikke juurdepääsuvõtmeid luua või rakendusi OAuthi kaudu REST API-ga ühendada saavad ainult haldajad, sest mõlemad loevad külaliste andmeid. Väljalülitamine peatab teiste kasutajate võtmed ja API-rakendused, kuni see uuesti sisse lülitatakse. MCP-kliente see ei mõjuta.
+admin-revoke-apps = Tühista ühendatud rakendused ({ $count })
+
+# Write destination per event type (#47)
+etf-write-destination = Kirjuta kinnitatud broneeringud kalendrisse
+etf-write-destination-default = Vaikimisi (allika seadistus)
+etf-write-destination-help = Ainult selle sündmuse tüübi jaoks. Vaikimisi kirjutatakse need iga sinu allika kirjutuskalendrisse. Meeskonna sündmuse tüübi puhul kehtib see ainult broneeringutele, mida sina juhid.
+etf-write-destination-team = Iga liige valib ise lehel { $link }, kuhu tema juhitavad broneeringud kirjutatakse.
+sources-destinations-heading = Broneeringud sündmuse tüübi kaupa
+sources-destinations-help = Vali iga sündmuse tüübi jaoks kalender, kuhu selle kinnitatud broneeringud kirjutatakse. Meeskonna sündmuse tüübi puhul kehtib see broneeringutele, mida sina juhid; teised liikmed valivad oma. Juba kirjutatud broneeringud liiguvad järgmisel kirjutamisel: ümberajastamisel, kinnitamisel, uuel katsel või ülevõtmisel.
+sources-destinations-saved = Salvestatud. Uued broneeringud lähevad siin valitud kalendritesse.
+write-destination-not-yours = Midagi ei salvestatud: vali üks oma kalendritest sündmuse tüübi jaoks, mida sa juhid.
+write-destination-unavailable = { $name } (pole saadaval)
+write-destination-refused = See kalender lükkas viimase broneeringu tagasi ({ $error }), mistõttu kirjutati see allika seadistuse järgi. Järgmine broneering proovib uuesti.
+# Booking webhooks (templates/webhooks.html, admin card, #168)
+webhooks-title = Veebihaagid
+webhooks-back = Tagasi sündmuse tüüpide juurde
+webhooks-subtitle = calrs saadab neile aadressidele allkirjastatud JSON-sõnumi, kui broneering tehakse, seda taotletakse, see kinnitatakse, lükatakse tagasi, aegub, tühistatakse või viiakse üle.
+webhooks-not-allowed = Selles instantsis on veebihaagid ainult administraatoritele.
+webhooks-endpoints = Sihtaadressid
+webhooks-empty = Veebihaake veel pole. Lisa allpool üks, et calrs teavitaks teist süsteemi sinu broneeringutest.
+webhooks-scope = Saada sündmused
+webhooks-scope-personal = Kõik minu isiklikud sündmuse tüübid
+webhooks-scope-event-type = Sündmuse tüüp: { $title }
+webhooks-scope-team-event-type = Sündmuse tüüp: { $title } ({ $team })
+webhooks-added-by = Lisas { $name }
+webhooks-state-off = Välja lülitatud
+webhooks-never-sent = Midagi pole veel saadetud
+webhooks-state-ok = Viimane saatmine õnnestus
+webhooks-state-failing = Viimane saatmine ebaõnnestus
+webhooks-queued =
+    { $count ->
+        [one] 1 saadetis ootab uut katset
+       *[other] { $count } saadetist ootavad uut katset
+    }
+webhooks-gave-up =
+    { $count ->
+        [one] 1 saadetisest loobuti pärast kõiki katseid
+       *[other] { $count } saadetisest loobuti pärast kõiki katseid
+    }
+webhooks-send-test = Saada test
+webhooks-enable = Lülita sisse
+webhooks-disable = Lülita välja
+webhooks-delete = Eemalda
+webhooks-delete-confirm = Kas eemaldada see veebihaak? Veel ootavad saadetised jäetakse ära.
+webhooks-edit = Muuda
+webhooks-url = URL
+webhooks-url-hint = (https)
+webhooks-secret = Allkirja saladus
+webhooks-secret-hint = (vähemalt { $min } märki, allkirjastab iga päringu, seda ei näidata enam kunagi)
+webhooks-save = Salvesta
+webhooks-add = Lisa veebihaak
+webhooks-add-submit = Lisa veebihaak
+webhooks-privacy-note = Iga sõnum sisaldab külalise nime, e-posti, telefoninumbrit ja märkmeid. Saada see ainult süsteemile, mida usaldad nende andmetega.
+webhooks-notice-created = Veebihaak lisatud. Kasuta nuppu „Saada test“, et kontrollida, kas see jõuab kohale.
+webhooks-notice-updated = Veebihaak salvestatud.
+webhooks-notice-deleted = Veebihaak eemaldatud.
+webhooks-notice-enabled = Veebihaak sisse lülitatud.
+webhooks-notice-disabled = Veebihaak välja lülitatud. Veel oodanud saadetised jäeti ära.
+webhooks-notice-test-ok = Test kohale toimetatud: sihtaadress vastas olekuga 2xx.
+webhooks-error-url = Sisesta täielik URL, näiteks https://hooks.example.com/calrs.
+webhooks-error-https = URL peab algama https:// abil. Lihtne http töötab ainult lubatud privaathostide loendis oleva hosti puhul.
+webhooks-error-credentials = Eemalda URL-ist kasutajanimi ja parool: calrsi autendib allkirja saladus.
+webhooks-error-secret = Allkirja saladus peab olema 16 kuni 256 märki pikk.
+webhooks-error-scope = Sa ei saa sellele sündmuse tüübile veebihaaki lisada.
+webhooks-error-limit = Sellel ulatusel on juba maksimaalselt 10 veebihaaki.
+webhooks-error-test = Testi ei toimetatud kohale. Põhjus on näha veebihaagi juures.
+admin-webhooks = Broneeringute veebihaagid
+admin-webhooks-help =
+    { $count ->
+        [one] Selles instantsis on seadistatud 1 veebihaak.
+       *[other] Selles instantsis on seadistatud { $count } veebihaaki.
+    }
+admin-webhooks-allow-all = Luba igal kasutajal veebihaake lisada
+admin-webhooks-allow-all-help = Vaikimisi väljas: veebihaak saadab külaliste nimed, e-posti aadressid ja telefoninumbrid kasutaja valitud aadressile, seega saavad neid lisada ainult administraatorid. Väljalülitamine peatab teiste kasutajate lisatud veebihaagid.
+admin-webhooks-manage = Halda oma veebihaake
+webhooks-events = Sündmused
+webhooks-events-all = Kõik sündmused
+webhooks-event-created = Broneeritud (kinnitatud)
+webhooks-event-requested = Taotletud (ootab kinnitust)
+webhooks-event-confirmed = Kinnitatud
+webhooks-event-declined = Tagasi lükatud
+webhooks-event-expired = Vastuseta aegunud
+webhooks-event-cancelled = Tühistatud
+webhooks-event-rescheduled = Üle viidud
+webhooks-error-events = Vali vähemalt üks sündmus.
+webhooks-error-test-limit = Liiga palju teste lühikese aja jooksul. Oota paar minutit ja proovi uuesti.
+webhooks-added-by-former = Lisas endine liige
+webhooks-signature-help = Iga päring on allkirjastatud: <code>X-Calrs-Signature: sha256=&lt;hex&gt;</code> on töötlemata sisu HMAC-SHA256, mille võti on allkirja saladus. Sisu ja vastuvõtja kontrolle kirjeldab calrsi dokumentatsiooni leht Webhooks.
+webhooks-state-suspended = Peatatud: selle lisaja ei saa enam seda sündmuse tüüpi hallata. Võta see üle, et seda jätkata.
+webhooks-adopt = Võta üle
+webhooks-notice-adopted = Veebihaak üle võetud ja jätkatud.
+webhooks-event-claimed = Jälgija võttis üle
+webhooks-error-address = Seda aadressi ei saa kasutada: calrs saadab ainult avalikele internetiaadressidele, välja arvatud juhul, kui host on lubatud privaathostide loendis.
+webhooks-adopt-help = Ülevõtmine teeb selle sinu omaks ja jätkab seda. Kinnita aadress, kuhu see saadab, ja määra uus allkirja saladus: selle lisaja võib vana teada. Veel ootavad saadetised jäetakse ära.
+webhooks-error-not-suspended = Üle võtta saab ainult peatatud veebihaaki.
+webhooks-error-new-secret = URL osutab nüüd teisele hostile: sisesta ka uus allkirja saladus.
+webhooks-url-masked-hint = (täielikku URL-i näeb ainult selle lisaja: salvestamiseks sisesta see uuesti)
+
+# Booking questions (#210): booking form, answers, event type editor
+
+book-question-choose = Vali üks
+book-question-pick-one = Märgi vähemalt üks kast.
+book-question-read-policy = Loe põhimõtteid
+book-question-new-tab = (avaneb uuel vahelehel)
+answer-yes = Jah
+answer-no = Ei
+answer-agreed = Nõustus
+answer-not-agreed = Ei nõustunud
+answer-you-agreed = Sa nõustusid
+answer-you-did-not-agree = Sa ei nõustunud
+answer-agreed-recorded-by = Nõustus, salvestas { $name }
+answer-recorded-for-you-by = Sinu eest salvestas { $name }
+bookings-answers = Vastused
+validate-notes-required = Palun lisa korraldajale märkus.
+validate-question-required = Palun vasta küsimusele „{ $question }”.
+validate-question-too-long = Vastus küsimusele „{ $question }” on liiga pikk.
+validate-question-unknown-option = Vastus küsimusele „{ $question }” ei ole pakutud valikute seas.
+validate-questions-invalid = Broneerimisküsimusi ei õnnestunud lugeda. Laadi leht uuesti ja proovi veel kord.
+validate-questions-too-many = Sündmuse tüüp võib esitada kõige rohkem { $max } broneerimisküsimust.
+validate-question-kind = Küsimus { $position }: see küsimuse liik pole saadaval.
+validate-question-kind-change = Küsimus { $position }: salvestatud küsimus säilitab oma liigi. Eemalda see ja lisa uus.
+validate-question-label-empty = Küsimus { $position }: küsimus on tühi.
+validate-question-label-too-long = Küsimus { $position }: küsimus on liiga pikk (200 tähemärki, märkeruudu puhul 1000).
+validate-question-help-too-long = Küsimus { $position }: abitekst on liiga pikk (kõige rohkem 500 tähemärki).
+validate-question-options-few = Küsimus { $position }: anna vähemalt kaks valikut.
+validate-question-options-many = Küsimus { $position }: kõige rohkem 30 valikut.
+validate-question-option-empty = Küsimus { $position }: üks valik on tühi.
+validate-question-option-too-long = Küsimus { $position }: üks valik on liiga pikk (kõige rohkem 200 tähemärki).
+validate-question-option-duplicate = Küsimus { $position }: kahel valikul on sama tekst.
+validate-question-link = Küsimus { $position }: põhimõtete link peab olema täielik aadress, mis algab https:// või http://.
+etf-section-booking-form = Broneerimisvorm
+etf-booking-form-help = Külalised annavad alati oma nime ja e-posti aadressi. Lisa küsimused, mida see sündmuse tüüp vajab: külalised vastavad neile broneerides ja vastused jõuavad sinuni koos broneeringuga.
+etf-notes-mode = Märkuste väli
+etf-notes-mode-off = Peidetud
+etf-notes-mode-optional = Valikuline
+etf-notes-mode-required = Kohustuslik
+etf-q-empty = Küsimusi veel pole.
+etf-q-add = Lisa küsimus
+etf-q-kind = Liik
+etf-q-kind-short-text = Lühike tekst
+etf-q-kind-long-text = Pikk tekst
+etf-q-kind-single-choice = Üks valik
+etf-q-kind-multiple-choice = Mitu valikut
+etf-q-kind-checkbox = Märkeruut
+etf-q-label = Küsimus
+etf-q-help = Abitekst
+etf-q-required = Kohustuslik
+etf-q-options = Valikud
+etf-q-option = Valik %1
+etf-q-add-option = Lisa valik
+etf-q-remove-option = Eemalda see valik
+etf-q-consent = See ruut salvestab nõusoleku (privaatsuspoliitika, salvestamine)
+etf-q-link = Põhimõtete link
+etf-q-link-help = Valikuline. Kuvatakse ruudu all ja avaneb uuel vahelehel.
+etf-q-in-calendar = Kirjuta vastus kalendrisündmusesse
+etf-q-in-calendar-help = Lülita tundlike vastuste puhul välja: kõik, kes saavad sinu kalendrit lugeda, näeksid neid.
+etf-q-not-in-calendar = Ei ole kalendrisündmuses
+etf-q-consent-word = Nõusolek
+etf-q-edit = Muuda
+etf-q-done = Valmis
+etf-q-move-up = Liiguta üles
+etf-q-move-down = Liiguta alla
+etf-q-remove = Eemalda
+etf-q-untitled = Pealkirjata küsimus
+etf-q-kind-locked = Salvestatud küsimus säilitab oma liigi.
+etf-q-limit = Kõige rohkem %1 küsimust.
+etf-q-preview = Vaata broneerimislehte
+etf-q-key = Veebikonksude võti: %1
+etf-hint-questions-one = 1 küsimus
+etf-hint-questions-other = %1 küsimust
+etf-hint-no-questions = Küsimusi pole
+
+# Language names, for the languages a host speaks (landing.rs).
+language-name-en = inglise
+language-name-fr = prantsuse
+language-name-de = saksa
+language-name-es = hispaania
+language-name-it = itaalia
+language-name-pt = portugali
+language-name-nl = hollandi
+language-name-pl = poola
+language-name-et = eesti
+language-name-ar = araabia
+language-name-zh = hiina
+language-name-ja = jaapani
+language-name-ko = korea
+language-name-ru = vene
+language-name-uk = ukraina
+language-name-sv = rootsi
+language-name-da = taani
+language-name-nb = norra
+language-name-fi = soome
+language-name-cs = tšehhi
+language-name-ro = rumeenia
+language-name-el = kreeka
+language-name-tr = türgi
+language-name-hi = hindi
+language-name-he = heebrea
+language-name-hu = ungari
+
+# Sections and order of the landing pages (landing.rs, event type form, settings).
+etf-section = Jaotis
+etf-section-placeholder = Alustuseks
+etf-section-help = Sama jaotisega kohtumised on avalikul lehel selle alla koondatud, nii nagu see on kirjutatud.
+etf-section-order-link = Muuda järjekorda
+settings-based-in = Asukoht
+settings-based-in-placeholder = Pariis, Prantsusmaa
+settings-based-in-help = Linn või piirkond, mida näidatakse sinu avalikul lehel nime all.
+settings-speaks = Keeled, mida räägid
+settings-speaks-help = Näidatakse sinu avalikul lehel nime all, iga külastaja keeles.
+page-order-heading = Sinu lehe järjekord
+page-order-team-heading = Lehe { $team } järjekord
+page-order-subtitle = Jaotised ja kohtumised on avalikul lehel selles järjekorras. Kohtumise jaotise saab määrata selle seadetes.
+page-order-back = Tagasi
+page-order-empty = Kohtumisi veel pole.
+page-order-up = Liiguta üles
+page-order-down = Liiguta alla
+page-order-section-up = Liiguta { $section } üles
+page-order-section-down = Liiguta { $section } alla
+page-order-type-up = Liiguta { $title } üles
+page-order-type-down = Liiguta { $title } alla
+page-order-not-listed = Avalikul lehel pole (välja lülitatud, sisemine või privaatne)

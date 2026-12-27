@@ -1,20 +1,21 @@
 //! Which TCP peers may tell calrs who the client is, through
 //! `X-Forwarded-For` (#85).
 //!
-//! The per-address rate limits (sign-in, two-factor codes, bookings) need
-//! the client's address. Behind a reverse proxy the TCP peer is the proxy,
-//! and the client is in `X-Forwarded-For`; exposed directly, the peer is the
-//! client and any `X-Forwarded-For` is whatever the client chose to send.
-//! So the header is believed only when the peer is a trusted proxy, and only
-//! back to the first hop that is not one.
+//! The per-address rate limits (sign-in, two-factor codes, bookings, OAuth)
+//! need the client's address. Behind a reverse proxy the TCP peer is the
+//! proxy, and the client is in `X-Forwarded-For`; exposed directly, the peer
+//! is the client and any `X-Forwarded-For` is whatever the client chose to
+//! send. So the header is believed only when the peer is a trusted proxy,
+//! and only back to the first hop that is not one.
 //!
-//! The list comes from `CALRS_TRUSTED_PROXIES` when set, else the default:
-//! the loopback, private (RFC 1918), unique local (`fc00::/7`) and
-//! link-local ranges, where a proxy on the same host or Docker network
-//! lives. `none` trusts no peer.
+//! The list comes from `CALRS_TRUSTED_PROXIES` when set, else from the admin
+//! System settings (`auth_config.trusted_proxies`), else the default: the
+//! loopback, private (RFC 1918), unique local (`fc00::/7`) and link-local
+//! ranges, where a proxy on the same host or Docker network lives. `none`
+//! trusts no peer.
 
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 /// One address range, `addr/prefix`. A bare address is a single host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +120,7 @@ impl TrustedProxies {
         self.0.iter().any(|range| range.contains(ip))
     }
 
-    /// The list as the startup log shows it.
+    /// The list as it is written back to the admin form.
     pub fn describe(&self) -> String {
         if self.0.is_empty() {
             return "none".to_string();
@@ -141,6 +142,14 @@ pub enum ListError {
     TrustsEveryone(String),
 }
 
+impl ListError {
+    pub fn entry(&self) -> &str {
+        match self {
+            ListError::Invalid(entry) | ListError::TrustsEveryone(entry) => entry,
+        }
+    }
+}
+
 impl std::fmt::Display for ListError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -151,6 +160,7 @@ impl std::fmt::Display for ListError {
 }
 
 static FROM_ENV: OnceLock<Option<TrustedProxies>> = OnceLock::new();
+static FROM_DB: RwLock<Option<TrustedProxies>> = RwLock::new(None);
 
 /// `CALRS_TRUSTED_PROXIES`, read once. An unusable value trusts no peer
 /// (and says so in the log): failing open would hand every client a forged
@@ -170,16 +180,56 @@ fn from_env() -> Option<&'static TrustedProxies> {
         .as_ref()
 }
 
-/// Whether `CALRS_TRUSTED_PROXIES` decides the list (the default otherwise).
+/// Whether `CALRS_TRUSTED_PROXIES` is forcing the value.
 pub fn set_by_env() -> bool {
     from_env().is_some()
 }
 
-/// The list in force: the environment's, else the default.
+/// The list in force: the environment's, else the saved one, else the
+/// default.
 pub fn current() -> TrustedProxies {
-    from_env()
-        .cloned()
+    if let Some(list) = from_env() {
+        return list.clone();
+    }
+    FROM_DB
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
         .unwrap_or_else(TrustedProxies::default_ranges)
+}
+
+/// The saved value as the admin form shows it, empty when none is saved.
+/// Read from this instance's database rather than the process-wide cache,
+/// so the form always shows what was stored.
+pub async fn saved(pool: &sqlx::SqlitePool) -> String {
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT trusted_proxies FROM auth_config WHERE id = 'singleton'")
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    match raw.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        None => String::new(),
+        Some(raw) => TrustedProxies::parse(raw)
+            .map(|list| list.describe())
+            .unwrap_or_else(|_| raw.to_string()),
+    }
+}
+
+/// Caches the saved value (`auth_config.trusted_proxies`). NULL or empty
+/// means the default; a value the admin form would refuse is treated like a
+/// bad environment value.
+pub fn set_from_db(raw: Option<&str>) {
+    let list = raw.filter(|r| !r.trim().is_empty()).map(|r| {
+        TrustedProxies::parse(r).unwrap_or_else(|e| {
+            tracing::error!(error = %e, "saved trusted proxies refused; trusting no proxy");
+            TrustedProxies::none()
+        })
+    });
+    if let Ok(mut g) = FROM_DB.write() {
+        *g = list;
+    }
 }
 
 /// The client address a request names, given the TCP peer and the
@@ -281,6 +331,12 @@ impl ClientAddress {
             ClientAddress::Unparseable => "unparseable",
             ClientAddress::Unknown => "unknown",
         }
+    }
+
+    /// Whether the address is one client's rather than one shared by every
+    /// client behind a proxy (or unparseable, or unknown).
+    pub fn is_individual(&self) -> bool {
+        matches!(self, ClientAddress::Direct(_) | ClientAddress::Forwarded(_))
     }
 }
 
@@ -414,6 +470,8 @@ mod tests {
             walk(peer, &[], &trusted),
             ClientAddress::Proxy("127.0.0.1".into())
         );
+        assert!(!ClientAddress::Proxy("127.0.0.1".into()).is_individual());
+        assert!(ClientAddress::Direct("203.0.113.9".into()).is_individual());
     }
 
     #[test]
@@ -464,6 +522,7 @@ mod tests {
             let got = client_address(peer, &[line], &trusted);
             assert_eq!(got, ClientAddress::Unparseable, "{line:?}");
             assert_eq!(got.ip(), "unparseable");
+            assert!(!got.is_individual());
         }
         // Garbage left of the client the proxy named is never reached.
         assert_eq!(

@@ -24,7 +24,7 @@ use super::{factory, SendReceipt, SmsConfig, SmsError, SmsProvider};
 pub struct WebhookProvider {
     url: String,
     sender: String,
-    secret: String,
+    secret: zeroize::Zeroizing<String>,
 }
 
 impl WebhookProvider {
@@ -77,7 +77,7 @@ impl SmsProvider for WebhookProvider {
             .body(body)
             .send()
             .await
-            .map_err(|e| SmsError::Transport(e.to_string()))?;
+            .map_err(super::request_error)?;
 
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
@@ -116,7 +116,7 @@ mod tests {
         let provider = WebhookProvider {
             url,
             sender: "calrs".to_string(),
-            secret: "s3cret".to_string(),
+            secret: "s3cret".to_string().into(),
         };
         assert!(provider.send("+33612345678", "hello").await.is_err());
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);

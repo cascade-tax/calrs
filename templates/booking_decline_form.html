@@ -1,28 +1,26 @@
 {% extends "base.html" %}
 
 {% block title %}{{ t("decline-page-title") }}{% endblock %}
-{% block head %}{% include "_booking_action_head.html" %}{% endblock %}
 
 {% block content %}
+{% include "partials/public_logo.html" %}
 <div class="card">
-  <div class="action-lead">
-    <h1>{{ t("decline-heading") }}</h1>
-    <p class="subtitle">{{ t("decline-subtitle") }}</p>
-  </div>
+  <h1>{{ t("decline-heading") }}</h1>
+  <p class="subtitle">{{ t("decline-subtitle") }}</p>
 
-  <div class="card-sunken action-facts">
-    <div class="detail"><strong>{{ t("confirmed-detail-event") }}</strong> {{ event_title }}</div>
-    <div class="detail"><strong>{{ t("confirmed-detail-date") }}</strong> {{ date_label }}</div>
-    <div class="detail"><strong>{{ t("confirmed-detail-time") }}</strong> {{ start_time }} – {{ end_time }}</div>
-    <div class="detail"><strong>{{ t("common-detail-guest") }}</strong> {{ guest_name }} &lt;{{ guest_email }}&gt;</div>
-  </div>
+  <div class="detail"><strong>{{ t("confirmed-detail-event") }}</strong> {{ event_title }}</div>
+  <div class="detail"><strong>{{ t("confirmed-detail-date") }}</strong> {{ date_label }}</div>
+  <div class="detail"><strong>{{ t("confirmed-detail-time") }}</strong> {{ start_time | time12h }} – {{ end_time | time12h }}</div>
+  <div class="detail"><strong>{{ t("common-detail-guest") }}</strong> {{ guest_name }} &lt;{{ guest_email }}&gt;</div>
+</div>
 
-  <form method="post" class="action-form">
+<div class="card">
+  <form method="post">
     <div class="form-group">
       <label for="reason">{{ t("cancel-reason-label") }} <span class="hint">{{ t("common-reason-optional") }}</span></label>
-      <textarea id="reason" name="reason" placeholder="{{ t('decline-reason-placeholder-guest') }}"></textarea>
+      <textarea id="reason" name="reason" maxlength="5000" placeholder="{{ t('decline-reason-placeholder-guest') }}"></textarea>
     </div>
-    <button type="submit" class="btn btn-block btn-danger-fill">{{ t("decline-button") }}</button>
+    <button type="submit" class="btn" style="background: var(--error-text); color: var(--surface);">{{ t("decline-button") }}</button>
   </form>
 </div>
 {% endblock %}

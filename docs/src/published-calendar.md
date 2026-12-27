@@ -6,7 +6,7 @@ calendar” links and any public HTTPS URL that returns an iCalendar file.
 
 ## Connect a feed
 
-1. Open **Dashboard > Calendar sources > Add source**.
+1. Open **Dashboard > Calendar sources > Add**.
 2. Choose **Published calendar (ICS)** as the backend.
 3. Enter a display name and paste one of:
    - the direct HTTPS `.ics` URL;
@@ -17,8 +17,16 @@ calendar” links and any public HTTPS URL that returns an iCalendar file.
 Cascade extracts and normalizes the feed URL, validates it, downloads the
 calendar, and syncs its current and future events immediately. Past one-off
 events, past recurrence overrides, and recurring series that can no longer
-produce an occurrence are discarded. Booking pages refresh a stale feed on
-demand after five minutes.
+produce an occurrence are discarded; a past override is kept when it still
+frees a future time. The feed then syncs in the background like any other
+source, and booking pages refresh a stale feed on demand after five minutes.
+
+With **Skip connection test** checked, the feed is saved without being
+fetched, and its events appear after the next sync. A plain `http://` URL, or
+one with a username or password in it, is refused.
+
+To change the link later, use **Edit** on the source. Leaving the URL empty
+keeps the current feed.
 
 ## Privacy and permissions
 

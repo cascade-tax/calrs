@@ -176,6 +176,42 @@ async fn fetch_busy_times_empty_calendar() {
     assert!(busy.is_empty(), "No events or bookings → no busy times");
 }
 
+/// A Microsoft source that has not delivered its first snapshot makes the
+/// host busy for the whole window, and a window reaching past the Graph sync
+/// window is busy from its end: either way calrs never read that time.
+#[tokio::test]
+async fn an_unread_microsoft_calendar_blocks_rather_than_frees() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, _) = seed_test_data(&pool).await;
+    sqlx::query("INSERT INTO caldav_sources (id, account_id, name, url, username, provider_type) VALUES ('ms', ?, 'M', 'https://graph.microsoft.com/v1.0', 'u', 'microsoft')")
+        .bind(&account_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let today = chrono::Utc::now().date_naive();
+    let (start, end) = (
+        today.and_hms_opt(0, 0, 0).unwrap() + chrono::Duration::days(1),
+        today.and_hms_opt(0, 0, 0).unwrap() + chrono::Duration::days(8),
+    );
+    let busy = |start, end| fetch_busy_times_for_user(&pool, &user_id, start, end, Tz::UTC, None);
+    assert_eq!(busy(start, end).await, [(start, end)]);
+
+    sqlx::query("UPDATE caldav_sources SET last_full_sync = datetime('now') WHERE id = 'ms'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(busy(start, end).await.is_empty());
+
+    let far = start + chrono::Duration::days(800);
+    let blocked = busy(start, far).await;
+    assert_eq!(blocked.len(), 1);
+    assert!(
+        blocked[0].0 > start + chrono::Duration::days(700),
+        "{blocked:?}"
+    );
+    assert_eq!(blocked[0].1, far);
+}
+
 #[tokio::test]
 async fn fetch_busy_times_includes_bookings() {
     let pool = setup_test_db().await;
@@ -235,6 +271,92 @@ async fn fetch_busy_times_ignores_cancelled_bookings() {
         busy.is_empty(),
         "Cancelled bookings should not block availability"
     );
+}
+
+#[test]
+fn buffers_must_fit_the_busy_window_even_for_old_event_types() {
+    use crate::booking_window::{valid_buffers, MAX_BUFFER_MINUTES as MAX};
+    let day = Utc::now().date_naive() + Duration::days(7);
+    let (start, end) = slot_busy_window(day, 0, 1, MAX, MAX);
+    assert!(valid_buffers(MAX, MAX));
+    assert!(start.date() < day - Duration::days(366));
+    assert!(end.date() > day + Duration::days(366));
+    let rules = [(
+        day.weekday().num_days_from_sunday() as i32,
+        "09:00".into(),
+        "10:00".into(),
+    )];
+    let slots = |before, after| {
+        compute_slots_from_rules(
+            &rules,
+            60,
+            60,
+            before,
+            after,
+            0,
+            7,
+            1,
+            BookingWindow::default(),
+            Tz::UTC,
+            Tz::UTC,
+            BusySource::Individual(vec![]),
+            &[],
+        )
+    };
+    assert_eq!(slots(MAX, MAX)[0].slots.len(), 1);
+    assert!(slots(MAX + 1, 0).is_empty());
+    assert!(slots(0, i32::MAX).is_empty());
+}
+
+/// #484: a buffer can reach into an adjacent day even though the
+/// appointment fits entirely inside the day displayed.
+#[tokio::test]
+async fn long_buffers_keep_calendar_conflicts_on_both_sides_of_the_grid() {
+    let pool = setup_test_db().await;
+    let (user, account, et) = seed_test_data(&pool).await;
+    let day = Utc::now().date_naive() + Duration::days(7);
+    for (date, start, end) in [
+        (day - Duration::days(1), "230000", "233000"),
+        (day + Duration::days(1), "003000", "010000"),
+    ] {
+        let date = date.format("%Y%m%d");
+        seed_synced_event(
+            &pool,
+            &account,
+            &format!("{date}T{start}"),
+            &format!("{date}T{end}"),
+            "UTC",
+            "OPAQUE",
+        )
+        .await;
+    }
+    let (start, end) = slot_busy_window(day, 0, 1, 180, 180);
+    let busy = fetch_busy_times_for_user(&pool, &user, start, end, Tz::UTC, Some(&et)).await;
+    let rules = [(
+        day.weekday().num_days_from_sunday() as i32,
+        "01:30".into(),
+        "22:30".into(),
+    )];
+    let days = compute_slots_from_rules(
+        &rules,
+        60,
+        60,
+        180,
+        180,
+        0,
+        7,
+        1,
+        BookingWindow::default(),
+        Tz::UTC,
+        Tz::UTC,
+        BusySource::Individual(busy),
+        &[],
+    );
+    // 01:30 and 21:30 overlap the neighbouring events. At 02:30 and
+    // 20:30 the padded range only touches the event boundary.
+    let slots = &days[0].slots;
+    assert_eq!(slots.first().unwrap().start, "02:30");
+    assert_eq!(slots.last().unwrap().start, "20:30");
 }
 
 #[tokio::test]
@@ -324,7 +446,7 @@ async fn compute_slots_basic_availability() {
         0,  // no min notice
         1,  // start from tomorrow
         14, // 14 days ahead
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -374,7 +496,7 @@ async fn compute_slots_with_busy_event() {
         0,
         days_to_monday,
         1, // just 1 day
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -421,7 +543,7 @@ async fn compute_slots_with_buffer() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -490,7 +612,7 @@ async fn compute_slots_frequency_limit_per_day_drops_capped_day() {
         0,
         days_to_monday,
         5,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -566,7 +688,7 @@ async fn compute_slots_frequency_limit_per_week_drops_whole_week() {
         0,
         days_to_monday,
         5,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -633,7 +755,7 @@ async fn compute_slots_frequency_limit_ignores_cancelled_bookings() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -707,7 +829,7 @@ async fn compute_slots_frequency_limit_multiple_caps_each_checked() {
         0,
         days_to_monday,
         5,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -988,7 +1110,7 @@ async fn apply_frequency_limit_filter_per_member_keeps_slots_when_one_member_fre
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -1053,7 +1175,7 @@ async fn apply_frequency_limit_filter_per_member_drops_slots_when_all_members_ca
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -1107,7 +1229,7 @@ async fn apply_frequency_limit_filter_per_member_on_personal_event_type_degrades
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -1207,7 +1329,7 @@ async fn apply_frequency_limit_filter_mixed_per_member_and_wide_fire_independent
         0,
         days_to_monday,
         14,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -1278,7 +1400,7 @@ async fn compute_slots_no_weekend_slots() {
         0,
         days_to_sat,
         2, // just Sat + Sun
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -1323,7 +1445,7 @@ async fn compute_slots_group_any_member_free() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -1376,7 +1498,7 @@ async fn compute_slots_group_all_busy_blocks() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -1425,7 +1547,7 @@ async fn compute_slots_team_requires_all_free() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -1471,7 +1593,7 @@ async fn compute_slots_team_all_free_allows() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -1520,7 +1642,7 @@ fn compute_slots_terminates_with_window_ending_at_23_00() {
         0,
         start,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         busy,
@@ -2086,7 +2208,7 @@ async fn compute_slots_blocked_override_skips_day() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2135,7 +2257,7 @@ async fn compute_slots_custom_hours_override() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2185,7 +2307,7 @@ async fn compute_slots_custom_interval_fewer_slots() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2244,7 +2366,7 @@ async fn compute_slots_custom_interval_15_min() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2302,7 +2424,7 @@ async fn compute_slots_interval_greater_than_duration() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![(busy_start, busy_end)]),
@@ -2350,7 +2472,7 @@ async fn compute_slots_null_interval_defaults_to_duration() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2397,7 +2519,7 @@ async fn compute_slots_interval_zero_defaults_to_duration() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2449,7 +2571,7 @@ async fn compute_slots_interval_with_buffer_overlap() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![(busy_start, busy_end)]),
@@ -2594,7 +2716,7 @@ async fn compute_slots_with_min_notice_filters_near_slots() {
         480, // 8 hours notice
         0,   // start from today
         1,   // just today
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2633,7 +2755,7 @@ async fn compute_slots_with_buffer_reduces_available() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![(busy_start, busy_end)]),
@@ -2651,7 +2773,7 @@ async fn compute_slots_with_buffer_reduces_available() {
         0,
         days_to_monday,
         1,
-        None,
+        BookingWindow::default(),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![(busy_start, busy_end)]),
@@ -2673,10 +2795,18 @@ async fn compute_slots_with_buffer_reduces_available() {
 
 /// Availability on every weekday, wide enough that "today" still has slots
 /// left whatever time of day the suite runs.
-fn horizon_rules() -> Vec<(i32, String, String)> {
+pub(super) fn horizon_rules() -> Vec<(i32, String, String)> {
     (0..7)
         .map(|d| (d, "00:00".to_string(), "23:30".to_string()))
         .collect()
+}
+
+/// A booking window carrying only a rolling horizon.
+pub(super) fn horizon_window(horizon: Option<i32>) -> BookingWindow {
+    BookingWindow {
+        horizon_days: horizon,
+        ..BookingWindow::default()
+    }
 }
 
 fn horizon_slots(horizon: Option<i32>, start_offset: i32, days_ahead: i32) -> Vec<SlotDay> {
@@ -2689,7 +2819,7 @@ fn horizon_slots(horizon: Option<i32>, start_offset: i32, days_ahead: i32) -> Ve
         0,
         start_offset,
         days_ahead,
-        horizon,
+        horizon_window(horizon),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2757,7 +2887,7 @@ fn compute_slots_min_notice_past_horizon_yields_no_slots() {
         60 * 24 * 5,
         0,
         20,
-        Some(1),
+        horizon_window(Some(1)),
         Tz::UTC,
         Tz::UTC,
         BusySource::Individual(vec![]),
@@ -2812,6 +2942,148 @@ fn horizon_last_date_survives_an_absurdly_large_horizon() {
         None,
         "a horizon past the representable calendar is effectively unlimited"
     );
+}
+
+#[tokio::test]
+async fn google_out_of_office_blocks_in_host_timezone_and_respects_calendar_selection() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, et_id) = seed_test_data(&pool).await;
+    seed_synced_event(
+        &pool,
+        &account_id,
+        "20261024T220000Z",
+        "20261025T230000Z",
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    sqlx::query("UPDATE events SET google_out_of_office = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let paris: Tz = "Europe/Paris".parse().unwrap();
+    let start = dt(2026, 10, 25, 9, 0);
+    let end = dt(2026, 10, 25, 17, 0);
+    let busy = fetch_busy_times_for_user(&pool, &user_id, start, end, paris, Some(&et_id)).await;
+    assert_eq!(busy, vec![(dt(2026, 10, 25, 0, 0), dt(2026, 10, 26, 0, 0))]);
+    assert!(has_conflict(&busy, start, end));
+
+    sqlx::query("UPDATE calendars SET is_busy = 0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        fetch_busy_times_for_user(&pool, &user_id, start, end, paris, Some(&et_id))
+            .await
+            .is_empty()
+    );
+    sqlx::query("UPDATE calendars SET is_busy = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO calendars (id, source_id, href, is_busy) SELECT 'unselected', source_id, '/other/', 1 FROM calendars LIMIT 1")
+        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO event_type_calendars (event_type_id, calendar_id) VALUES (?, 'unselected')",
+    )
+    .bind(&et_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        fetch_busy_times_for_user(&pool, &user_id, start, end, paris, Some(&et_id))
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn google_out_of_office_timed_interval_blocks_across_utc_date_boundary() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, et_id) = seed_test_data(&pool).await;
+    seed_synced_event(
+        &pool,
+        &account_id,
+        "20261025T233000Z",
+        "20261026T003000Z",
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    sqlx::query("UPDATE events SET google_out_of_office = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let tokyo: Tz = "Asia/Tokyo".parse().unwrap();
+    let start = dt(2026, 10, 26, 8, 30);
+    let end = dt(2026, 10, 26, 9, 30);
+    let busy = fetch_busy_times_for_user(&pool, &user_id, start, end, tokyo, Some(&et_id)).await;
+    assert_eq!(busy, vec![(start, end)]);
+    assert!(has_conflict(&busy, start, end));
+    assert!(fetch_busy_times_for_user(
+        &pool,
+        &user_id,
+        dt(2026, 10, 27, 8, 30),
+        dt(2026, 10, 27, 9, 30),
+        tokyo,
+        Some(&et_id)
+    )
+    .await
+    .is_empty());
+}
+
+/// The troubleshoot view lists an absence on the days it covers, not on
+/// the day it ends at midnight, where it covers nothing.
+#[tokio::test]
+async fn troubleshoot_skips_an_absence_ending_at_midnight() {
+    let (app, pool, session, et_id) = setup_test_app().await;
+    let account_id: String =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE email = 'test@example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let day = far_future_monday();
+    let date = NaiveDate::parse_from_str(&day, "%Y-%m-%d").unwrap();
+    let compact = |d: NaiveDate, hm: &str| format!("{}T{hm}00Z", d.format("%Y%m%d"));
+    // Rules from midnight, so the timeline starts at 00:00.
+    sqlx::query("UPDATE availability_rules SET start_time = '00:00', end_time = '02:00' WHERE event_type_id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_synced_event(
+        &pool,
+        &account_id,
+        &compact(date - Duration::days(1), "2000"),
+        &compact(date, "0000"),
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    sqlx::query("UPDATE events SET summary = 'Ends-At-Midnight', google_out_of_office = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO events (id, calendar_id, uid, summary, start_at, end_at, all_day, timezone, status, transp, google_out_of_office) \
+         SELECT 'early', calendar_id, 'early', 'Early-Absence', ?, ?, 0, 'UTC', 'CONFIRMED', 'OPAQUE', 1 FROM events LIMIT 1",
+    )
+    .bind(compact(date, "0030"))
+    .bind(compact(date, "0100"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = app
+        .oneshot(get_authed(
+            &format!("/dashboard/troubleshoot?date={day}&event_type=test-meeting"),
+            &session,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = body_string(response).await;
+    assert!(body.contains("Early-Absence"), "{body}");
+    assert!(!body.contains("Ends-At-Midnight"), "{body}");
 }
 
 // --- Timezone pickers (#265) ---
@@ -3080,4 +3352,1061 @@ fn resolve_event_type_tz_keeps_a_null_row_following_its_owner() {
         .as_deref(),
         Some("Mars/Olympus_Mons")
     );
+}
+
+/// A calendar that is not busy by default (a colleague's, shared with the
+/// host) blocks nothing unless an event type selects it, and then blocks
+/// like any other: `is_busy` is the default, an explicit selection wins.
+#[tokio::test]
+async fn a_calendar_not_busy_by_default_blocks_only_when_selected() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, et_id) = seed_test_data(&pool).await;
+    seed_synced_event(
+        &pool,
+        &account_id,
+        "20260112T100000Z",
+        "20260112T110000Z",
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    let colleague: String = sqlx::query_scalar("SELECT id FROM calendars")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE calendars SET is_busy = 0 WHERE id = ?")
+        .bind(&colleague)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let busy = |et: Option<String>| {
+        let pool = pool.clone();
+        let user_id = user_id.clone();
+        async move {
+            crate::web::fetch_busy_times_for_user(
+                &pool,
+                &user_id,
+                dt(2026, 1, 12, 0, 0),
+                dt(2026, 1, 12, 23, 59),
+                chrono_tz::UTC,
+                et.as_deref(),
+            )
+            .await
+        }
+    };
+    assert!(busy(None).await.is_empty());
+    assert!(busy(Some(et_id.clone())).await.is_empty());
+
+    sqlx::query("INSERT INTO event_type_calendars (event_type_id, calendar_id) VALUES (?, ?)")
+        .bind(&et_id)
+        .bind(&colleague)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        busy(Some(et_id)).await,
+        [(dt(2026, 1, 12, 10, 0), dt(2026, 1, 12, 11, 0))]
+    );
+}
+
+/// #324 on top of the selection rule above: a calendar that is not synced
+/// never blocks, even when an event type selects it, and a selection none of
+/// whose calendars is synced falls back to every busy synced calendar, so
+/// turning off a colleague's calendar the event type picked does not leave
+/// the host without busy time.
+#[tokio::test]
+async fn a_selected_calendar_that_is_not_synced_never_blocks() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, et_id) = seed_test_data(&pool).await;
+    seed_synced_event(
+        &pool,
+        &account_id,
+        "20260112T100000Z",
+        "20260112T110000Z",
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    let own: String = sqlx::query_scalar("SELECT id FROM calendars")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    seed_synced_event(
+        &pool,
+        &account_id,
+        "20260112T140000Z",
+        "20260112T150000Z",
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    let colleague: String = sqlx::query_scalar("SELECT id FROM calendars WHERE id != ?")
+        .bind(&own)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE calendars SET is_busy = 0 WHERE id = ?")
+        .bind(&colleague)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO event_type_calendars (event_type_id, calendar_id) VALUES (?, ?)")
+        .bind(&et_id)
+        .bind(&colleague)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let busy = |et: Option<String>| {
+        let pool = pool.clone();
+        let user_id = user_id.clone();
+        async move {
+            crate::web::fetch_busy_times_for_user(
+                &pool,
+                &user_id,
+                dt(2026, 1, 12, 0, 0),
+                dt(2026, 1, 12, 23, 59),
+                chrono_tz::UTC,
+                et.as_deref(),
+            )
+            .await
+        }
+    };
+    // Selected and synced: only the colleague's calendar counts.
+    assert_eq!(
+        busy(Some(et_id.clone())).await,
+        [(dt(2026, 1, 12, 14, 0), dt(2026, 1, 12, 15, 0))]
+    );
+
+    // Turned off, with an event a sync in flight wrote back: the selection
+    // no longer counts, and the busy synced calendar blocks again.
+    sqlx::query("UPDATE calendars SET sync_enabled = 0 WHERE id = ?")
+        .bind(&colleague)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let only_own = [(dt(2026, 1, 12, 10, 0), dt(2026, 1, 12, 11, 0))];
+    assert_eq!(busy(Some(et_id)).await, only_own);
+    assert_eq!(busy(None).await, only_own);
+}
+
+/// On the web paths a failing busy-time query costs only its own rows: the
+/// bookings that loaded still block their slot (as before MCP's strict mode).
+#[tokio::test]
+async fn a_failing_calendar_query_keeps_the_bookings_that_loaded() {
+    let pool = setup_test_db().await;
+    let (user, _, et_id) = seed_test_data(&pool).await;
+    insert_booking_at(&pool, &et_id, "c-keep", "r-keep", Duration::days(3)).await;
+    let start =
+        NaiveDateTime::parse_from_str(&booking_start_at(Duration::days(3)), "%Y-%m-%dT%H:%M:%S")
+            .unwrap();
+    sqlx::query("ALTER TABLE events RENAME TO events_gone")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let busy = fetch_busy_times_for_user(
+        &pool,
+        &user,
+        start - Duration::days(1),
+        start + Duration::days(1),
+        chrono_tz::Tz::UTC,
+        Some(&et_id),
+    )
+    .await;
+    // Only the booking can be busy here (no calendar rows, no time off).
+    assert_eq!(busy.len(), 1, "{busy:?}");
+}
+
+// --- Claimed bookings (#374) and collective exclusions (#375) in busy time ---
+
+/// A confirmed booking on alice's event type, claimed by bob as a watcher,
+/// makes bob busy on every path: the lenient grid reader, the strict
+/// submit-time reader, and the approval re-check that ignores pending holds.
+/// A cancelled claimed booking does not.
+#[tokio::test]
+async fn a_claimed_booking_makes_the_claimant_busy() {
+    let pool = setup_test_db().await;
+    let alice = insert_role_user(&pool, "alice@claim374.test", "user").await;
+    let bob = insert_role_user(&pool, "bob@claim374.test", "user").await;
+    let alice_et = insert_personal_et(&pool, &alice, "claim374-et").await;
+    let start = NaiveDate::from_ymd_opt(2026, 3, 23)
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    let end = start + Duration::minutes(30);
+    insert_booking(&pool, &alice_et, None, start, "confirmed").await;
+
+    let bob_free =
+        fetch_busy_times_for_user(&pool, &bob, start, end, chrono_tz::Tz::UTC, None).await;
+    assert!(bob_free.is_empty(), "not claimed yet: bob is free");
+
+    sqlx::query("UPDATE bookings SET claimed_by_user_id = ? WHERE event_type_id = ?")
+        .bind(&bob)
+        .bind(&alice_et)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let lenient =
+        fetch_busy_times_for_user(&pool, &bob, start, end, chrono_tz::Tz::UTC, None).await;
+    assert_eq!(lenient, vec![(start, end)], "the claimant is busy (#374)");
+    let strict = try_fetch_busy_times_for_user(&pool, &bob, start, end, chrono_tz::Tz::UTC, None)
+        .await
+        .unwrap();
+    assert_eq!(strict, vec![(start, end)], "the strict reader agrees");
+    let approval = try_fetch_busy_times_for_user_opts(
+        &pool,
+        &bob,
+        start,
+        end,
+        chrono_tz::Tz::UTC,
+        None,
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(approval, vec![(start, end)], "the approval re-check agrees");
+    // The host is still busy, once.
+    let alice_busy =
+        fetch_busy_times_for_user(&pool, &alice, start, end, chrono_tz::Tz::UTC, None).await;
+    assert_eq!(alice_busy, vec![(start, end)]);
+
+    // Excluding the booking itself (a reschedule) frees the claimant.
+    let id: String = sqlx::query_scalar("SELECT id FROM bookings WHERE event_type_id = ?")
+        .bind(&alice_et)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let rescheduling = fetch_busy_times_for_user_ex(
+        &pool,
+        &bob,
+        start,
+        end,
+        chrono_tz::Tz::UTC,
+        None,
+        Some(&id),
+        None,
+    )
+    .await;
+    assert!(rescheduling.is_empty());
+
+    sqlx::query("UPDATE bookings SET status = 'cancelled' WHERE id = ?")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cancelled =
+        fetch_busy_times_for_user(&pool, &bob, start, end, chrono_tz::Tz::UTC, None).await;
+    assert!(cancelled.is_empty(), "a cancelled claimed booking is free");
+}
+
+/// A claimant who also hosts the booking (a collective member who claimed
+/// it) is busy for it once, not twice.
+#[tokio::test]
+async fn a_host_who_claimed_the_booking_is_busy_once() {
+    let pool = setup_test_db().await;
+    let alice = insert_role_user(&pool, "alice@claimhost374.test", "user").await;
+    let (_team, et_id) = insert_team_with_et(
+        &pool,
+        "claimhost374",
+        "claimhost374-et",
+        &[(&alice, "member")],
+    )
+    .await;
+    sqlx::query("UPDATE event_types SET scheduling_mode = 'collective' WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let start = NaiveDate::from_ymd_opt(2026, 3, 24)
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    let end = start + Duration::minutes(30);
+    insert_booking(&pool, &et_id, None, start, "confirmed").await;
+    sqlx::query("UPDATE bookings SET claimed_by_user_id = ?")
+        .bind(&alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let busy = fetch_busy_times_for_user(&pool, &alice, start, end, chrono_tz::Tz::UTC, None).await;
+    assert_eq!(busy, vec![(start, end)]);
+}
+
+/// The troubleshoot view lists a booking the user is busy for only because
+/// they claimed it, and says so.
+#[tokio::test]
+async fn troubleshoot_labels_a_claimed_booking() {
+    let (app, pool, session, _et_id) = setup_test_app().await;
+    let me: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let alice = insert_role_user(&pool, "alice@claimts374.test", "user").await;
+    let alice_et = insert_personal_et(&pool, &alice, "claimts374-et").await;
+    sqlx::query("UPDATE event_types SET title = 'Alice Demo' WHERE id = ?")
+        .bind(&alice_et)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let day = far_future_monday();
+    let start = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    insert_booking(&pool, &alice_et, None, start, "confirmed").await;
+    sqlx::query("UPDATE bookings SET claimed_by_user_id = ? WHERE event_type_id = ?")
+        .bind(&me)
+        .bind(&alice_et)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let response = app
+        .oneshot(get_authed(
+            &format!("/dashboard/troubleshoot?date={day}&event_type=test-meeting"),
+            &session,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = body_string(response).await;
+    assert!(body.contains("Alice Demo (claimed booking)"), "{body}");
+}
+
+/// The troubleshoot view shows a booking's own buffers around it (#422),
+/// each on its side, as the slot grid applies them: the viewed type's
+/// buffer_after before the booking, the booking's own buffer_after after
+/// it, never the two added on one side. Here the booking is on another
+/// event type of the user, and the slot page offers the same times.
+#[tokio::test]
+async fn troubleshoot_shows_a_bookings_own_buffers() {
+    let (app, pool, session, et_id) = setup_test_app().await;
+    let me: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE event_types SET buffer_before = 0, buffer_after = 30 WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other = insert_personal_et(&pool, &me, "buffered-ts-422").await;
+    sqlx::query("UPDATE event_types SET buffer_before = 0, buffer_after = 30 WHERE id = ?")
+        .bind(&other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let day = far_future_monday();
+    let start = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    insert_booking(&pool, &other, None, start, "confirmed").await;
+
+    let response = app
+        .clone()
+        .oneshot(get_authed(
+            &format!("/dashboard/troubleshoot?date={day}&event_type=test-meeting"),
+            &session,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = body_string(response).await;
+    assert!(body.contains("9:30 AM&ndash;10:00 AM: Buffer ("), "{body}");
+    assert!(body.contains("10:30 AM&ndash;11:00 AM: Buffer ("), "{body}");
+    assert!(!body.contains("&ndash;11:30 AM: Buffer ("), "{body}");
+
+    let page = body_string(
+        app.oneshot(get(&format!(
+            "/u/testuser/test-meeting?month={}&tz=UTC",
+            &day[..7]
+        )))
+        .await
+        .unwrap(),
+    )
+    .await;
+    let offered = slot_times_on(&page, &day);
+    for free in ["09:00", "11:00"] {
+        assert!(offered.contains(&free.to_string()), "{offered:?}");
+    }
+    for blocked in ["09:30", "10:00", "10:30"] {
+        assert!(!offered.contains(&blocked.to_string()), "{offered:?}");
+    }
+}
+
+/// Around a calendar event and a time off period, the troubleshoot view
+/// shades the buffers the slot grid applies: the viewed type's buffer_after
+/// before them, its buffer_before after them. They were mirrored, so the
+/// view showed a buffer after the event where the grid offers a slot.
+#[tokio::test]
+async fn troubleshoot_shades_event_and_time_off_buffers_on_the_grids_sides() {
+    let (app, pool, session, et_id) = setup_test_app().await;
+    let (me, account_id): (String, String) = sqlx::query_as(
+        "SELECT u.id, a.id FROM users u JOIN accounts a ON a.user_id = u.id WHERE u.username = 'testuser'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE event_types SET buffer_before = 0, buffer_after = 30 WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let day = far_future_monday();
+    let compact = day.replace('-', "");
+    seed_synced_event(
+        &pool,
+        &account_id,
+        &format!("{compact}T100000"),
+        &format!("{compact}T110000"),
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO user_time_off (id, user_id, start_at, end_at, timezone, label) VALUES ('off-rt', ?, ?, ?, 'UTC', NULL)",
+    )
+    .bind(&me)
+    .bind(format!("{day}T14:00:00Z"))
+    .bind(format!("{day}T15:00:00Z"))
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let body = body_string(
+        app.clone()
+            .oneshot(get_authed(
+                &format!("/dashboard/troubleshoot?date={day}&event_type=test-meeting"),
+                &session,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(body.contains("9:30 AM&ndash;10:00 AM: Buffer ("), "{body}");
+    assert!(
+        !body.contains("11:00 AM&ndash;11:30 AM: Buffer ("),
+        "{body}"
+    );
+    assert!(body.contains("1:30 PM&ndash;2:00 PM: Buffer ("), "{body}");
+    assert!(!body.contains("3:00 PM&ndash;3:30 PM: Buffer ("), "{body}");
+
+    let page = body_string(
+        app.oneshot(get(&format!(
+            "/u/testuser/test-meeting?month={}&tz=UTC",
+            &day[..7]
+        )))
+        .await
+        .unwrap(),
+    )
+    .await;
+    let offered = slot_times_on(&page, &day);
+    for free in ["09:00", "11:00", "15:00"] {
+        assert!(offered.contains(&free.to_string()), "{free}: {offered:?}");
+    }
+    for blocked in ["09:30", "10:00", "13:30", "14:00"] {
+        assert!(
+            !offered.contains(&blocked.to_string()),
+            "{blocked}: {offered:?}"
+        );
+    }
+}
+
+/// An event early the next morning whose buffer reaches back into the day
+/// blocks the day's last slot on the grid; troubleshoot showed that slot as
+/// available, since it dropped events dated another day before checking
+/// the buffers.
+#[tokio::test]
+async fn troubleshoot_keeps_a_next_day_event_whose_buffer_reaches_the_day() {
+    let (app, pool, session, et_id) = setup_test_app().await;
+    let account_id: String = sqlx::query_scalar(
+        "SELECT a.id FROM users u JOIN accounts a ON a.user_id = u.id WHERE u.username = 'testuser'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE event_types SET buffer_before = 0, buffer_after = 60 WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM availability_rules WHERE event_type_id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO availability_rules (id, event_type_id, day_of_week, start_time, end_time) VALUES ('late-monday', ?, 1, '22:00', '23:30')")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let day = far_future_monday();
+    let next = (NaiveDate::parse_from_str(&day, "%Y-%m-%d").unwrap() + chrono::Duration::days(1))
+        .format("%Y%m%d")
+        .to_string();
+    seed_synced_event(
+        &pool,
+        &account_id,
+        &format!("{next}T001000"),
+        &format!("{next}T010000"),
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+
+    let body = body_string(
+        app.clone()
+            .oneshot(get_authed(
+                &format!("/dashboard/troubleshoot?date={day}&event_type=test-meeting"),
+                &session,
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(body.contains("11:00 PM&ndash;11:30 PM: Buffer ("), "{body}");
+    // Hours running past 23:00 used to end the timeline at a wrapped 00:00.
+    assert!(!body.contains("style=\"left: -"), "{body}");
+
+    let page = body_string(
+        app.oneshot(get(&format!(
+            "/u/testuser/test-meeting?month={}&tz=UTC",
+            &day[..7]
+        )))
+        .await
+        .unwrap(),
+    )
+    .await;
+    let offered = slot_times_on(&page, &day);
+    assert!(offered.contains(&"22:30".to_string()), "{offered:?}");
+    assert!(!offered.contains(&"23:00".to_string()), "{offered:?}");
+}
+
+/// A member excluded from a collective event type (weight 0) is not made
+/// busy by its unassigned bookings, the owner included, while the other
+/// members are; and the excluded member's own busy time does not block the
+/// collective grid, since they are not on its roster (#375).
+#[tokio::test]
+async fn an_excluded_member_is_neither_blocked_by_nor_blocks_a_collective_booking() {
+    let pool = setup_test_db().await;
+    let alice = insert_role_user(&pool, "alice@excl375.test", "user").await;
+    let bob = insert_role_user(&pool, "bob@excl375.test", "user").await;
+    let carol = insert_role_user(&pool, "carol@excl375.test", "user").await;
+    let (team_id, et_id) = insert_team_with_et(
+        &pool,
+        "excl375",
+        "excl375-et",
+        &[(&alice, "member"), (&bob, "member"), (&carol, "member")],
+    )
+    .await;
+    // Carol owns the event type's account, as the creator of a team event
+    // type does, and is excluded from it along with bob.
+    sqlx::query("UPDATE accounts SET user_id = ? WHERE id = (SELECT account_id FROM event_types WHERE id = ?)")
+        .bind(&carol)
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE event_types SET scheduling_mode = 'collective' WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for excluded in [&bob, &carol] {
+        sqlx::query(
+            "INSERT INTO event_type_member_weights (event_type_id, user_id, weight) VALUES (?, ?, 0)",
+        )
+        .bind(&et_id)
+        .bind(excluded)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let start = NaiveDate::from_ymd_opt(2026, 3, 25)
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    let end = start + Duration::minutes(30);
+    insert_booking(&pool, &et_id, None, start, "confirmed").await;
+
+    let alice_busy =
+        fetch_busy_times_for_user(&pool, &alice, start, end, chrono_tz::Tz::UTC, None).await;
+    assert_eq!(alice_busy, vec![(start, end)], "an included member is busy");
+    for excluded in [&bob, &carol] {
+        let lenient =
+            fetch_busy_times_for_user(&pool, excluded, start, end, chrono_tz::Tz::UTC, None).await;
+        assert!(lenient.is_empty(), "an excluded member is free (#375)");
+        let strict =
+            try_fetch_busy_times_for_user(&pool, excluded, start, end, chrono_tz::Tz::UTC, None)
+                .await
+                .unwrap();
+        assert!(strict.is_empty(), "the strict reader agrees");
+    }
+
+    // Bob, excluded, is busy at 11:00 on a personal booking of his own: the
+    // collective grid is built from alice alone, so 11:00 stays free.
+    let bob_et = insert_personal_et(&pool, &bob, "excl375-bob").await;
+    let eleven = start + Duration::hours(1);
+    insert_booking(&pool, &bob_et, None, eleven, "confirmed").await;
+    let busy = try_team_busy_source(
+        &pool,
+        &et_id,
+        &team_id,
+        true,
+        start - Duration::hours(2),
+        start + Duration::hours(4),
+        chrono_tz::Tz::UTC,
+    )
+    .await
+    .unwrap();
+    assert!(
+        busy_source_is_free(&busy, eleven, eleven + Duration::minutes(30)),
+        "an excluded member does not block the collective slot"
+    );
+    assert!(
+        !busy_source_is_free(&busy, start, end),
+        "the collective booking still blocks its own included member"
+    );
+}
+
+/// The owner of a collective event type is busy for its unassigned bookings
+/// only while on its roster: a member not excluded from it (#375).
+#[tokio::test]
+async fn the_owner_of_a_collective_event_type_is_busy_only_on_its_roster() {
+    let pool = setup_test_db().await;
+    let alice = insert_role_user(&pool, "alice@own375.test", "user").await;
+    let (_team, et_id) =
+        insert_team_with_et(&pool, "own375", "own375-et", &[(&alice, "member")]).await;
+    sqlx::query("UPDATE accounts SET user_id = ? WHERE id = (SELECT account_id FROM event_types WHERE id = ?)")
+        .bind(&alice)
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE event_types SET scheduling_mode = 'collective' WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let start = NaiveDate::from_ymd_opt(2026, 3, 26)
+        .unwrap()
+        .and_hms_opt(10, 0, 0)
+        .unwrap();
+    let end = start + Duration::minutes(30);
+    insert_booking(&pool, &et_id, None, start, "confirmed").await;
+    let busy = fetch_busy_times_for_user(&pool, &alice, start, end, chrono_tz::Tz::UTC, None).await;
+    assert_eq!(busy, vec![(start, end)], "an owner on the roster is busy");
+
+    // Alice leaves the team but still owns the event type: off the roster,
+    // she is free, while a member who stayed is busy.
+    let bob = insert_role_user(&pool, "bob@own375.test", "user").await;
+    sqlx::query("UPDATE team_members SET user_id = ? WHERE user_id = ?")
+        .bind(&bob)
+        .bind(&alice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let busy = fetch_busy_times_for_user(&pool, &alice, start, end, chrono_tz::Tz::UTC, None).await;
+    assert!(busy.is_empty(), "an owner off the roster is free");
+    let busy = fetch_busy_times_for_user(&pool, &bob, start, end, chrono_tz::Tz::UTC, None).await;
+    assert_eq!(busy, vec![(start, end)]);
+}
+
+// --- #376: recurring series started years before the window ---
+
+#[tokio::test]
+async fn long_running_series_block_the_window_on_both_readers() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, _) = seed_test_data(&pool).await;
+    let source_id = uuid::Uuid::new_v4().to_string();
+    let calendar_id = uuid::Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO caldav_sources (id, account_id, name, url, username) \
+             VALUES (?, ?, 'Work', 'https://calendar.test', 'host')",
+    )
+    .bind(&source_id)
+    .bind(&account_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO calendars (id, source_id, href, display_name, is_busy) \
+             VALUES (?, ?, '/work/', 'Work', 1)",
+    )
+    .bind(&calendar_id)
+    .bind(&source_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // A daily stand-up since 2019: cancelled on the 10th, moved on the 12th
+    // (the moved occurrence is its own row, as sync stores it).
+    let standup = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20190107T091500\r\n\
+        EXDATE:20261110T091500\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\n\
+        RECURRENCE-ID:20261112T091500\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    // Every weekday since 2018 at 16:00, cancelled on Friday the 13th.
+    let review = "BEGIN:VEVENT\r\nDTSTART:20180101T160000\r\n\
+        EXDATE:20261113T160000\r\nEND:VEVENT\r\n";
+    for (uid, start, end, rrule, raw, recurrence_id) in [
+        (
+            "standup",
+            "20190107T091500",
+            "20190107T093000",
+            Some("FREQ=DAILY"),
+            Some(standup),
+            None,
+        ),
+        (
+            "standup",
+            "20261112T140000",
+            "20261112T141500",
+            None,
+            None,
+            Some("20261112T091500"),
+        ),
+        (
+            "review",
+            "20180101T160000",
+            "20180101T170000",
+            Some("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"),
+            Some(review),
+            None,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO events (id, calendar_id, uid, summary, start_at, end_at, rrule, raw_ical, recurrence_id) \
+                 VALUES (?, ?, ?, 'Busy', ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&calendar_id)
+        .bind(uid)
+        .bind(start)
+        .bind(end)
+        .bind(rrule)
+        .bind(raw)
+        .bind(recurrence_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let (from, to) = (dt(2026, 11, 9, 0, 0), dt(2026, 11, 15, 23, 59));
+    let lenient = fetch_busy_times_for_user(&pool, &user_id, from, to, Tz::UTC, None).await;
+    let strict = try_fetch_busy_times_for_user(&pool, &user_id, from, to, Tz::UTC, None)
+        .await
+        .unwrap();
+    for busy in [&lenient, &strict] {
+        let at = |d: u32, h: u32, m: u32| {
+            has_conflict(
+                busy,
+                dt(2026, 11, d, h, m),
+                dt(2026, 11, d, h, m) + Duration::minutes(5),
+            )
+        };
+        assert!(at(9, 9, 15), "the stand-up blocks Monday: {busy:?}");
+        assert!(!at(10, 9, 15), "the cancelled stand-up does not");
+        assert!(at(11, 9, 15));
+        assert!(!at(12, 9, 15), "the moved stand-up left its time");
+        assert!(at(12, 14, 0), "and blocks its new one");
+        assert!(at(14, 9, 15), "every day, weekends too");
+        assert!(at(9, 16, 30), "the weekday review blocks Monday");
+        assert!(at(12, 16, 30));
+        assert!(!at(13, 16, 30), "the cancelled review does not");
+        assert!(!at(14, 16, 30), "and it skips the weekend");
+    }
+    let mut lenient = lenient;
+    let mut strict = strict;
+    lenient.sort();
+    strict.sort();
+    assert_eq!(lenient, strict, "both readers expand the same way");
+}
+
+/// A recurring event whose rule calrs cannot expand blocks from its start,
+/// and the troubleshoot view says why rather than showing a closed day.
+#[tokio::test]
+async fn troubleshoot_names_an_unsupported_recurrence() {
+    let (app, pool, session, _et_id) = setup_test_app().await;
+    let account_id: String =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE email = 'test@example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let day = far_future_monday();
+    let date = NaiveDate::parse_from_str(&day, "%Y-%m-%d").unwrap();
+    let before = (date - Duration::days(3)).format("%Y%m%d").to_string();
+    seed_synced_event(
+        &pool,
+        &account_id,
+        &format!("{before}T090000"),
+        &format!("{before}T091500"),
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    sqlx::query("UPDATE events SET summary = 'Odd-Rule', rrule = 'FREQ=HOURLY;INTERVAL=4'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let response = app
+        .oneshot(get_authed(
+            &format!("/dashboard/troubleshoot?date={day}&event_type=test-meeting"),
+            &session,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = body_string(response).await;
+    assert!(body.contains("Odd-Rule"), "{body}");
+    assert!(
+        body.contains("a repeat rule Cascade cannot read, counted as busy from its start"),
+        "{body}"
+    );
+}
+
+/// A series of extra dates (RDATE) without an RRULE blocks its start and
+/// each of its dates, on both readers (#376).
+#[tokio::test]
+async fn a_series_of_extra_dates_blocks_each_of_them() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, _) = seed_test_data(&pool).await;
+    seed_synced_event(
+        &pool,
+        &account_id,
+        "20261109T140000",
+        "20261109T150000",
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    sqlx::query("UPDATE events SET rdate = 1, raw_ical = ?")
+        .bind("BEGIN:VEVENT\r\nDTSTART:20261109T140000\r\nRDATE:20261112T090000\r\nEND:VEVENT\r\n")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (from, to) = (dt(2026, 11, 9, 0, 0), dt(2026, 11, 15, 23, 59));
+    let lenient = fetch_busy_times_for_user(&pool, &user_id, from, to, Tz::UTC, None).await;
+    let strict = try_fetch_busy_times_for_user(&pool, &user_id, from, to, Tz::UTC, None)
+        .await
+        .unwrap();
+    for busy in [&lenient, &strict] {
+        assert!(
+            has_conflict(busy, dt(2026, 11, 9, 14, 0), dt(2026, 11, 9, 14, 30)),
+            "{busy:?}"
+        );
+        assert!(
+            has_conflict(busy, dt(2026, 11, 12, 9, 0), dt(2026, 11, 12, 9, 30)),
+            "{busy:?}"
+        );
+        assert_eq!(busy.len(), 2, "the start is not counted twice: {busy:?}");
+    }
+}
+
+// --- Calendar events stored in another timezone (#420) ---
+
+/// Seeds one busy event for `account_id`, stored in `tz` (None: floating).
+async fn seed_event_in_zone(
+    pool: &SqlitePool,
+    account_id: &str,
+    start: &str,
+    end: &str,
+    tz: Option<&str>,
+) {
+    seed_synced_event(pool, account_id, start, end, "UTC", "OPAQUE").await;
+    sqlx::query("UPDATE events SET timezone = ? WHERE start_at = ?")
+        .bind(tz)
+        .bind(start)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A slot-sized window, as `pick_group_member` and the approval check read
+/// it, sees an event stored in any zone once converted to the host's, and
+/// only when it overlaps after conversion.
+#[tokio::test]
+async fn busy_times_see_events_stored_in_another_timezone() {
+    let paris: Tz = "Europe/Paris".parse().unwrap();
+    let (start, end) = (dt(2026, 12, 14, 10, 0), dt(2026, 12, 14, 10, 30));
+    for (from, to, tz, blocks) in [
+        ("20261214T090000", "20261214T093000", Some("UTC"), true),
+        (
+            "20261214T180000",
+            "20261214T183000",
+            Some("Asia/Tokyo"),
+            true,
+        ),
+        (
+            "20261214T010000",
+            "20261214T013000",
+            Some("America/Los_Angeles"),
+            true,
+        ),
+        ("20261214T100000", "20261214T103000", None, true),
+        // 11:00 in Paris: same wall clock as the slot, but no overlap.
+        ("20261214T100000", "20261214T103000", Some("UTC"), false),
+    ] {
+        let pool = setup_test_db().await;
+        let (user_id, account_id, et_id) = seed_test_data(&pool).await;
+        seed_event_in_zone(&pool, &account_id, from, to, tz).await;
+        let busy = try_fetch_busy_times_for_user(&pool, &user_id, start, end, paris, Some(&et_id))
+            .await
+            .unwrap();
+        assert_eq!(
+            has_conflict(&busy, start, end),
+            blocks,
+            "{from} in {tz:?}: {busy:?}"
+        );
+    }
+}
+
+/// The first occurrence of a series stored on the next day in a zone east
+/// of the host still falls in the host's evening.
+#[tokio::test]
+async fn busy_times_see_a_series_starting_in_another_timezone() {
+    let pool = setup_test_db().await;
+    let (user_id, account_id, et_id) = seed_test_data(&pool).await;
+    // 05:00 in Tokyo on the 15th is 21:00 in Paris on the 14th.
+    seed_event_in_zone(
+        &pool,
+        &account_id,
+        "20261215T050000",
+        "20261215T053000",
+        Some("Asia/Tokyo"),
+    )
+    .await;
+    sqlx::query("UPDATE events SET rrule = 'FREQ=DAILY;COUNT=3'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let paris: Tz = "Europe/Paris".parse().unwrap();
+    let (start, end) = (dt(2026, 12, 14, 21, 0), dt(2026, 12, 14, 21, 30));
+    let busy = try_fetch_busy_times_for_user(&pool, &user_id, start, end, paris, Some(&et_id))
+        .await
+        .unwrap();
+    assert!(has_conflict(&busy, start, end), "{busy:?}");
+}
+
+/// Round robin skips the preferred member when a calendar event stored in
+/// UTC makes them busy at the requested Paris time.
+#[tokio::test]
+async fn round_robin_skips_a_member_busy_in_another_timezone() {
+    let (app, pool, _, et) = setup_test_app().await;
+    let (owner, account): (String, String) = sqlx::query_as("SELECT user_id, id FROM accounts WHERE id = (SELECT account_id FROM event_types WHERE id = ?)")
+        .bind(&et)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let free = insert_role_user(&pool, "free@example.com", "user").await;
+    sqlx::query("INSERT INTO teams (id, name, slug, visibility) VALUES ('tz-team', 'Tz', 'tz-team', 'public')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for user in [&owner, &free] {
+        sqlx::query("INSERT INTO team_members (team_id, user_id, role, source) VALUES ('tz-team', ?, 'member', 'direct')")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE event_types SET team_id = 'tz-team', timezone = 'Europe/Paris', scheduling_mode = 'round_robin' WHERE id = ?")
+        .bind(&et)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO event_type_member_weights (event_type_id, user_id, weight) VALUES (?, ?, 10)",
+    )
+    .bind(&et)
+    .bind(&owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let day = far_future_monday();
+    let date = NaiveDate::parse_from_str(&day, "%Y-%m-%d").unwrap();
+    let paris: Tz = "Europe/Paris".parse().unwrap();
+    // 10:00 to 10:30 in Paris, stored in UTC as the owner's calendar has it.
+    let utc = |minute: u32| {
+        paris
+            .from_local_datetime(&date.and_hms_opt(10, minute, 0).unwrap())
+            .single()
+            .unwrap()
+            .naive_utc()
+            .format("%Y%m%dT%H%M%S")
+            .to_string()
+    };
+    seed_event_in_zone(&pool, &account, &utc(0), &utc(30), Some("UTC")).await;
+    let response = app
+        .oneshot(post_form_unauthed(
+            "/team/tz-team/test-meeting/book",
+            "tz",
+            &format!("_csrf=tz&date={day}&time=10:00&tz=Europe%2FParis&name=Guest&email=guest%40example.com"),
+        ))
+        .await
+        .unwrap();
+    let status = response.status();
+    let assigned: Option<String> =
+        sqlx::query_scalar("SELECT assigned_user_id FROM bookings WHERE event_type_id = ?")
+            .bind(&et)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        assigned.as_deref(),
+        Some(free.as_str()),
+        "response {status}; the busy owner is {owner}"
+    );
+}
+
+/// The troubleshoot view lists, on the host's day, an event stored on the
+/// next day in a zone east of the host, single or recurring.
+#[tokio::test]
+async fn troubleshoot_lists_events_stored_in_another_timezone() {
+    let (app, pool, session, et_id) = setup_test_app().await;
+    sqlx::query("UPDATE event_types SET timezone = 'UTC' WHERE id = ?")
+        .bind(&et_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let account_id: String =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE email = 'test@example.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let day = far_future_monday();
+    let next = NaiveDate::parse_from_str(&day, "%Y-%m-%d").unwrap() + Duration::days(1);
+    // 00:00 and 01:00 in Tokyo are 15:00 and 16:00 the day before in UTC,
+    // the host's zone, inside the working hours the timeline draws.
+    let at = |hm: &str| format!("{}T{hm}00", next.format("%Y%m%d"));
+    for (summary, hour, rrule) in [
+        ("Tokyo-Single", "00", None),
+        ("Tokyo-Series", "01", Some("FREQ=DAILY;COUNT=2")),
+    ] {
+        seed_event_in_zone(
+            &pool,
+            &account_id,
+            &at(&format!("{hour}00")),
+            &at(&format!("{hour}30")),
+            Some("Asia/Tokyo"),
+        )
+        .await;
+        sqlx::query("UPDATE events SET summary = ?, rrule = ? WHERE start_at = ?")
+            .bind(summary)
+            .bind(rrule)
+            .bind(at(&format!("{hour}00")))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let response = app
+        .oneshot(get_authed(
+            &format!("/dashboard/troubleshoot?date={day}&event_type=test-meeting"),
+            &session,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = body_string(response).await;
+    assert!(body.contains("Tokyo-Single"), "{body}");
+    assert!(body.contains("Tokyo-Series"), "{body}");
 }

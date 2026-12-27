@@ -2,15 +2,24 @@
 
 ## Guest experience
 
+A host's page (`/u/{username}`) and a team's page (`/team/{slug}`) list their public meetings in cards. Beside the host's name (under it on narrow screens), only what is set: the usual hours as a small timetable under a heading naming the timezone once ("Usually available, Paris time", then rows such as "Mon to Thu 9:00 AM to 5:30 PM"; for each day, the earliest start to the latest end among the weekly hours of the meetings listed, an approximation that hides breaks; more than four schedules say the hours vary by day; on a team page, from the team's meetings only, not the members' own hours), with a "My time" button that shows the rows in the visitor's timezone when it differs, then where the host is based and the languages they speak on one line (Profile & Settings). Without sections, one "Meetings" card lists every meeting; when meetings have a section (set in the event type form), each section is a card of its own, in the order the host sets at **Event types > Change the order** (`/dashboard/event-types/order`; a team's at `/dashboard/teams/{id}/order`, for team admins), and meetings without one come last under "Other meetings". Each meeting shows its length (as small clock faces and in words), how the guest meets (video, phone or in person) and "Host confirms" when the host confirms each request. A line above the cards explains how booking works when there is more than one meeting.
+
 1. **Visit the booking page** — `/u/host/meeting-slug` (or via an invite link for private event types, or `/u/host+other/slug` for [dynamic group links](./event-types.md#dynamic-group-links))
 2. **Pick a timezone** — auto-detected from the browser, changeable via dropdown
-3. **Browse available slots** — displayed as a week view, navigate with Previous/Next buttons
+3. **Browse available slots** — use the month, week or column view and navigate within the bookable date range
 4. **Click a slot** — opens the booking form
-5. **Fill in details** — name, email, optional notes (pre-filled from invite if applicable)
+5. **Fill in details** — name, email, an optional firm, any configured phone field, booking questions and notes (guest identity may be pre-filled from an invitation)
 6. **Add guests** — optionally invite additional attendees (if the event type allows it)
 7. **Submit** — booking is created
-8. **Confirmation page** — shows booking summary (including any additional attendees)
-9. **Email** — guest and any additional attendees receive a confirmation email with an `.ics` calendar invite attached
+8. **Confirmation page** — shows the confirmed or pending state, booking summary and, for a confirmed booking, an **Add to calendar** download
+9. **Email** — with SMTP configured, the guest receives the relevant confirmation or pending message; additional attendees receive their invitation when the booking is first confirmed. Google sends the invitation instead when the booking is written to the host's own Google calendar (see [Invitations](./google-calendar.md#invitations-and-booking-email-aliases))
+
+Once calrs starts committing a new booking, it finishes processing the
+request even if the browser disconnects during a calendar write. This
+includes recording failed writes for retry and sending notifications.
+If you lose the connection after submitting, check for a confirmation
+before booking again. This protection depends on the server staying
+running and does not repair earlier bookings.
 
 ## Timezones and existing installations
 
@@ -41,10 +50,10 @@ booking; legacy wall-clock values are converted from the event timezone.
 
 Durations and minimum notice use elapsed time. The slot picker omits nonexistent
 or ambiguous local starts, since booking forms do not carry a DST-fold marker.
-Conflict checks retain the existing wall-clock availability engine: a UTC booking
-that crosses a backward clock change blocks a conservative envelope covering both
-occurrences of the repeated hour. This can hide otherwise free slots around the
-transition, but prevents a reversed local interval from allowing double-booking.
+Conflict checks retain the existing wall-clock availability engine: a booking
+inside a repeated hour blocks both occurrences of that local time. A booking that
+merely spans the clock change does not also block the hour before and after its
+actual range.
 Host email text and calendar attachments use the exact UTC endpoints for new rows.
 
 
@@ -62,11 +71,11 @@ Host email text and calendar attachments use the exact UTC endpoints for new row
 When an event type has **requires confirmation** enabled:
 
 1. Guest submits booking → status is `pending`
-2. Guest receives a "pending" email (no `.ics` yet)
+2. The guest receives a pending email with the meeting time. It omits the submitted name, notes and answers, including when a reschedule needs approval again. An automatic expiry notice also uses a neutral greeting and a bare recipient address. The host still receives the full request. The invitation (`.ics`) follows approval.
 3. Host receives an "approval request" email with **Approve** and **Decline** buttons
 4. Host can approve/decline in two ways:
    - **From the email** — click the Approve or Decline button (no login required, token-based)
-   - **From the dashboard** — go to **Pending approval** section and click Confirm or Decline
+   - **From the dashboard**: in the **Waiting for your decision** section of the bookings page, click Confirm or Decline
 5. On confirm: status becomes `confirmed`, guest receives confirmation email with `.ics`, booking is pushed to CalDAV. Auto meeting links (Jitsi, webhook, Google Meet) are generated at this moment, not while the booking is pending.
 6. On decline: status becomes `declined`, guest receives a decline notification with optional reason
 
@@ -113,25 +122,25 @@ Bookings can be rescheduled without cancelling and rebooking. Both guests and ho
 
 ### Guest reschedule
 
-Guests can reschedule their booking via the reschedule link in the confirmation or pending email:
+Guests use the reschedule link in their confirmation or pending email:
 
-1. Click the "Reschedule" button in the email
-2. Pick a new time slot from the slot picker (the current booking's slot is freed so it remains available)
-3. Confirm the new time
-4. The booking moves to `pending` status — the host must approve via email or dashboard. The request expiry starts over from the reschedule.
-5. If the booking was previously pushed to CalDAV, the event is removed (re-pushed on approval)
+1. Choose an available new slot; the booking being moved is excluded from its own conflict check.
+2. Confirm the new time. Guest notice rules, date bounds and availability are checked again.
+3. If the event type requires confirmation, the booking becomes `pending` and the host must approve the new time. The request-expiry window starts again. Its old calendar reservation is removed while approval is pending.
+4. Otherwise the new time is confirmed immediately and calendar copies and notifications are updated.
+
+The old time is not retained as a second booking. Declining or expiring a reschedule that needs approval does not restore the original meeting.
 
 ### Host reschedule
 
-Hosts can reschedule from the dashboard:
+The dashboard's **Reschedule** action asks the **guest to pick a new time**:
 
-1. Go to **Dashboard > Bookings** and click **Reschedule** on a booking
-2. Pick a new time slot
-3. Confirm the new time
-4. The booking stays `confirmed` — no approval needed
-5. The CalDAV event is updated in place (same UID). Google Meet bookings keep the existing Meet link; only the event times are patched.
-6. The guest receives a reschedule notification with the updated `.ics` invite
+1. Open the action from **Bookings** and confirm that the guest should receive a rescheduling request.
+2. calrs sends the guest a new link. The booking stays at its current time until the guest chooses another.
+3. The guest picks and confirms an available slot. Because the host requested the change, it is confirmed without another host-approval step, even on an event type that normally requires confirmation.
+4. Calendar copies are updated and the guest receives the changed invitation. Google Meet keeps its existing conference link.
 
+A second request while one is already waiting is refused. The existing request can be resent, at most once an hour. A request is refused when the event type has no bookable dates left; extend its range first.
 ### Token regeneration
 
 After each reschedule, the `reschedule_token`, `cancel_token`, and `confirm_token` are regenerated. This invalidates any previous email links, ensuring only the latest links work.
@@ -158,12 +167,36 @@ Within the configured window, the guest sees a friendly page showing the host's 
 
 The check applies to **guest-side actions only**. Hosts and admins can still cancel or reschedule from the dashboard at any time, since real-world emergencies often require host action on behalf of the guest. The notice window is not enforced on host paths.
 
+## Host notes
+
+Each booking can carry **host notes**: free text for the people running the meeting (what was said on a call, what to prepare), kept apart from the notes the guest typed when booking. Open them from the booking's title on the bookings page or the overview, at `/dashboard/bookings/{id}/notes`. Once a booking has notes, its row shows them with an **Edit note** button (the overview's agenda shows a quiet "Host note" marker instead). For notes after the call, the bookings page lists in **Last 30 days** the meetings held over that time, and in **Cancelled and declined** the bookings that were cancelled or declined, from those due 30 days ago to those cancelled for a later date, for each of their hosts. Each title opens the notes, so a note on a meeting cancelled for next month stays reachable. Each section of the bookings page (waiting for a decision, available to claim, upcoming, last 30 days, cancelled and declined) shows 50 bookings a page with its own **Previous** and **Next**, and moving through one section leaves the others on their page. The search box searches every section and page on the server when you press Enter (guest name, email, meeting title, and the team for bookings you can claim), and an action taken on a page (cancel, approve, decline, ask to reschedule) brings you back to that page. Notes are counted in characters, an emoji being one. The page shows the booking, the guest's own notes, and who last edited the host notes and when. Notes are at most 5000 characters; saving an empty field removes them.
+
+Who can read and edit them:
+
+| Person | Access | Why |
+|---|---|---|
+| Owner of the event type (its creator, for a team event type) | Yes | Sees the booking on their bookings page and approves, cancels or reschedules it |
+| Member a round-robin booking is assigned to | Yes | Runs the meeting |
+| Every member of a collective booking | Yes, except members excluded from the event type | They all attend |
+| Members of a round-robin team, when the booking has no assigned member (deleted account, old booking) | No, only the owner | It was never theirs |
+| Watcher who claimed the booking | Yes | Took the meeting over |
+| Other members of a round-robin team, team admins who are none of the above, watchers only offered the booking, instance admins | No | Nothing else in calrs shows them that booking |
+
+Access follows the team as it is now: a member who leaves the team loses access to its collective bookings. Anyone else gets the dashboard's "Not found" page, also when saving, whether or not the booking exists. When two hosts edit at the same time, the second save is refused with the first one's text shown (or "(cleared)"), so nothing is overwritten silently. An admin impersonating a host is recorded as the author: "Last edited by Admin (admin, as Host)".
+
+Host notes are shown on host surfaces only: the notes page, the bookings page, the overview, and the host emails sent once they exist (host reminder, approval reminder, "booking confirmed", cancellation and reschedule request). Each host email checks its own recipient: a collective booking's organizer who has since left the team still gets the email (the calendar event names them) but without the notes. They are **never** shown to the guest: not on the confirmation page or the cancel and reschedule pages, not in guest emails or SMS, not in an `.ics` file, a webhook or an embed. They are not written into the calendar event either, since calendar servers send that event to its attendees and it is often shared.
+
+Notes stay with the booking when it is rescheduled, and when it is cancelled or declined.
+
 ## Conflict detection
 
 Before a booking is accepted, calrs checks for conflicts:
 
-- **Calendar events** — from synced CalDAV sources
-- **Existing bookings** — confirmed bookings on any event type
+- **Calendar events** — busy events from all selected connected calendars, including recurrence and supported out-of-office events
+- **Existing bookings** — confirmed bookings and pending requests configured to hold time, across event types the participant hosts
+- **Time off and working hours** — the event schedule and relevant participants
+- **Shared resources** — the required resources under their scheduling mode
+- **Booking limits and date bounds** — frequency caps, rolling horizon and fixed bookable dates
 - **Buffer times** — the buffer before/after is included in the conflict window
 - **Minimum notice** — slots too close to the current time are rejected
 
@@ -171,9 +204,13 @@ Additionally, a database-level unique index prevents two bookings from occupying
 
 ## CalDAV write-back
 
+Write-back also uses a connected on-premises Exchange mailbox. Microsoft 365 and published calendars are read-only and never receive bookings; see the [calendar guides](./features.md#calendars).
+
 When a booking is confirmed (either directly or via approval), calrs can push the event to the host's CalDAV calendar. For team event types the host is the assigned member (round-robin), or every eligible member (collective: enabled members with a non-zero per-event-type weight, the same set the slot grid checks). See [CalDAV Integration > Write-back](./caldav.md#caldav-write-back) for setup.
 
 The event's `ORGANIZER` is the host: the assigned member, or for a collective booking the first eligible member by name, with every member's name joined. A collective or dynamic group booking stores that organizer when it is created and keeps it for every later update (approval, reschedule, claim, retry), even if the team changes in the meantime: Google CalDAV refuses an update that changes an existing event's organizer. Bookings made before calrs stored it (migration 070) still resolve it from the current roster.
+
+When the guest gives a firm, the calendar event and invitation are titled `Cascade <> {firm}` instead of the event type's title.
 
 ## Email notifications
 
@@ -181,14 +218,18 @@ If SMTP is configured, calrs sends emails at these moments:
 
 | Event | Guest receives | Host receives |
 |---|---|---|
-| Booking confirmed | Confirmation + `.ics` REQUEST | Notification + `.ics` REQUEST |
+| Booking confirmed | Confirmation + `.ics` invitation | Notification (calendar attachment depends on the notification path) |
 | Booking pending | "Awaiting confirmation" notice | Approval request with Approve/Decline buttons |
 | Booking declined | Decline notice (with optional reason) | — |
 | Booking cancelled | Cancellation + `.ics` CANCEL | Cancellation + `.ics` CANCEL |
-| Booking rescheduled (by host) | Reschedule notification + updated `.ics` | — |
-| Reschedule request (by guest) | "Pending" notice with updated time | Reschedule approval request with Approve/Decline buttons |
+| New time chosen after a host request | Reschedule notification + updated `.ics` | Confirmation notification |
+| Guest reschedule requiring approval | "Pending" notice with updated time | Reschedule approval request with Approve/Decline buttons |
 | Booking reminder | Reminder with cancel button | Reminder with details |
 | Invite sent | Invite email with booking link | — |
+
+When the booking is written to the host's own connected Google calendar, Google emails the guest and additional attendees the invitation, update and cancellation, and calrs sends them none of its own for that change, so nobody gets two. Host emails are unchanged. [Google Calendar > Invitations](./google-calendar.md#invitations-and-booking-email-aliases) has the exact rule.
+
+Host emails also show the guest's firm and any attendees the guest added.
 
 All emails are sent as **HTML with plain text fallback**. They include event title, date, time, timezone, location, and notes. The HTML templates are responsive and support dark mode in email clients that honor `prefers-color-scheme`.
 

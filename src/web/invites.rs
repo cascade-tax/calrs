@@ -2,38 +2,80 @@
 
 use super::*;
 
+type InternalEventTypeRow = (
+    String,
+    String,
+    String,
+    i32,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
+/// The FROM and WHERE of the Invite Links page: every enabled internal
+/// event type, which any signed-in user may invite to.
+const INTERNAL_SCOPE: &str = " FROM event_types et
+     JOIN accounts a ON a.id = et.account_id
+     JOIN users u ON u.id = a.user_id
+     LEFT JOIN teams t ON t.id = et.team_id
+     WHERE et.visibility = 'internal' AND et.enabled = 1";
+
 pub(super) async fn dashboard_organization(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
+    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let internal_ets: Vec<(
-        String,
-        String,
-        String,
-        i32,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
-        "SELECT et.id, et.slug, et.title, et.duration_min, u.name,
-                u.username,
+    // Searched on the server: the title, the team and the host.
+    let q = listing::bounded_search(query.get("q").map(String::as_str).unwrap_or_default());
+    let scope = |head: &'static str| {
+        let mut qb = sqlx::QueryBuilder::new(head);
+        qb.push(INTERNAL_SCOPE);
+        if !q.is_empty() {
+            let pattern = listing::ci_glob(&q);
+            qb.push(" AND (et.title GLOB ");
+            qb.push_bind(pattern.clone());
+            qb.push(" OR u.name GLOB ");
+            qb.push_bind(pattern.clone());
+            qb.push(" OR (et.team_id IS NOT NULL AND t.name GLOB ");
+            qb.push_bind(pattern);
+            qb.push("))");
+        }
+        qb
+    };
+    let listed = match listing::paged::<InternalEventTypeRow>(
+        &state.pool,
+        scope("SELECT COUNT(*)"),
+        scope(
+            "SELECT et.id, et.slug, et.title, et.duration_min, u.name, u.username,
                 CASE WHEN et.team_id IS NOT NULL THEN t.name ELSE NULL END,
                 CASE WHEN et.team_id IS NOT NULL THEN t.slug ELSE NULL END,
-                et.visibility
-         FROM event_types et
-         JOIN accounts a ON a.id = et.account_id
-         JOIN users u ON u.id = a.user_id
-         LEFT JOIN teams t ON t.id = et.team_id
-         WHERE et.visibility = 'internal' AND et.enabled = 1
-         ORDER BY et.created_at",
+                et.visibility",
+        ),
+        "et.created_at, et.id",
+        PageParams::from_query(&query, "page"),
+        |n| {
+            let search = if q.is_empty() {
+                String::new()
+            } else {
+                format!("q={}", urlencoding::encode(&q))
+            };
+            listing::href(
+                "/dashboard/invite-links",
+                &[search, listing::page_part("page", n)],
+                "",
+            )
+        },
     )
-    .fetch_all(&state.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(page) => page,
+        Err(e) => return internal_error_html("load internal event types", &e),
+    };
 
-    let ets_ctx: Vec<minijinja::Value> = internal_ets
+    let ets_ctx: Vec<minijinja::Value> = listed
+        .rows
         .iter()
         .map(
             |(id, slug, title, duration, host_name, username, team_name, team_slug, visibility)| {
@@ -64,6 +106,9 @@ pub(super) async fn dashboard_organization(
             sidebar => sidebar_context(&auth_user, "organization"),
             lang => auth_user.lang,
             event_types => ets_ctx,
+            q => q,
+            search_max => listing::MAX_SEARCH_CHARS,
+            pager => listed.pager,
             impersonating => impersonating,
             impersonating_name => impersonating_name,
         })
@@ -170,11 +215,25 @@ fn bulk_result_context(result: &BulkInviteResult) -> minijinja::Value {
     }
 }
 
+type InviteRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    i32,
+    i32,
+    String,
+    String,
+);
+
 async fn render_invite_management(
     state: &Arc<AppState>,
     auth_user: &crate::auth::AuthUser,
     event_type_id: &str,
     bulk_result: Option<&BulkInviteResult>,
+    page: PageParams,
 ) -> Response {
     let et: Option<(
         String,
@@ -204,13 +263,13 @@ async fn render_invite_management(
     let (et_id, et_title, et_slug, team_slug, username, owner_name, visibility) = match et {
         Some(e) => e,
         None => {
-            return render_error_page_no_headers(
+            return render_error_page_keys_in(
                 state,
+                auth_user.lang,
                 axum::http::StatusCode::NOT_FOUND,
-                "Event type not found",
-                "Private event type not found.",
+                "error-title-not-found",
+                "error-private-event-type-not-found",
             )
-            .into_response()
         }
     };
 
@@ -220,26 +279,48 @@ async fn render_invite_management(
     // team admin only).
     if visibility == "private" && !can_manage_event_type(&state.pool, &auth_user.user, &et_id).await
     {
-        return render_error_page_no_headers(
+        return render_error_page_keys_in(
             state,
+            auth_user.lang,
             axum::http::StatusCode::FORBIDDEN,
-            "Access denied",
-            "Access denied.",
-        )
-        .into_response();
+            "error-title-not-allowed",
+            "error-access-denied",
+        );
     }
 
-    let invites: Vec<(String, String, String, String, Option<String>, Option<String>, i32, i32, String, String)> = sqlx::query_as(
-        "SELECT bi.id, bi.token, bi.guest_name, bi.guest_email, bi.message, bi.expires_at, bi.max_uses, bi.used_count, bi.created_at, u.name
-         FROM booking_invites bi
-         JOIN users u ON u.id = bi.created_by_user_id
-         WHERE bi.event_type_id = ?
-         ORDER BY bi.created_at DESC",
+    let scope = |head: &'static str| {
+        let mut qb = sqlx::QueryBuilder::new(head);
+        qb.push(
+            " FROM booking_invites bi
+             JOIN users u ON u.id = bi.created_by_user_id
+             WHERE bi.event_type_id = ",
+        );
+        qb.push_bind(et_id.clone());
+        qb
+    };
+    let invites_page = match listing::paged::<InviteRow>(
+        &state.pool,
+        scope("SELECT COUNT(*)"),
+        scope(
+            "SELECT bi.id, bi.token, bi.guest_name, bi.guest_email, bi.message, bi.expires_at,
+                    bi.max_uses, bi.used_count, bi.created_at, u.name",
+        ),
+        "bi.created_at DESC, bi.id",
+        page,
+        |n| {
+            listing::href(
+                &format!("/dashboard/invites/{}", urlencoding::encode(&et_id)),
+                &[listing::page_part("page", n)],
+                "invites-sent",
+            )
+        },
     )
-    .bind(&et_id)
-    .fetch_all(&state.pool)
     .await
-    .unwrap_or_default();
+    {
+        Ok(page) => page,
+        Err(e) => return internal_error_response("load invites", &e),
+    };
+    let invites = &invites_page.rows;
 
     let base_url = crate::settings::base_url().unwrap_or_default();
     let invites_ctx: Vec<minijinja::Value> = invites
@@ -312,6 +393,8 @@ async fn render_invite_management(
             username => username,
             owner_name => owner_name,
             invites => invites_ctx,
+            invites_total => invites_page.total,
+            pager => invites_page.pager,
             bulk_result => bulk_ctx,
             can_delete_invites => can_delete_invites,
             success => "",
@@ -326,8 +409,10 @@ pub(super) async fn invite_management_page(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
     Path(event_type_id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    render_invite_management(&state, &auth_user, &event_type_id, None).await
+    let page = PageParams::from_query(&query, "page");
+    render_invite_management(&state, &auth_user, &event_type_id, None, page).await
 }
 
 pub(super) async fn send_invite_bulk(
@@ -404,6 +489,7 @@ pub(super) async fn send_invite_bulk(
         None
     };
 
+    let guest_footer = crate::email::guest_footer(&state.pool, &et_id).await;
     for (email, name) in valid_recipients {
         let token = uuid::Uuid::new_v4().to_string();
         let row_id = uuid::Uuid::new_v4().to_string();
@@ -454,6 +540,7 @@ pub(super) async fn send_invite_bulk(
                     message_opt,
                     &invite_url,
                     expires_at.as_deref(),
+                    guest_footer.as_deref(),
                 )
                 .await;
                 if let Err(e) = send_res {
@@ -478,7 +565,15 @@ pub(super) async fn send_invite_bulk(
         "bulk invites processed",
     );
 
-    render_invite_management(&state, &auth_user, &event_type_id, Some(&result)).await
+    // The invites just sent head the first page.
+    render_invite_management(
+        &state,
+        &auth_user,
+        &event_type_id,
+        Some(&result),
+        PageParams::new(1),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -554,42 +649,132 @@ pub(super) async fn generate_quick_link(
         return resp;
     }
 
-    let et: Option<(String, String, Option<String>, Option<String>, String)> = sqlx::query_as(
+    match create_quick_invite(&state.pool, &auth_user.user, &event_type_id, false, 7).await {
+        Ok(QuickInviteOutcome::Created(invite)) => {
+            axum::Json(serde_json::json!({ "url": invite.url })).into_response()
+        }
+        Ok(QuickInviteOutcome::NotPermitted) => {
+            Redirect::to("/dashboard/invite-links").into_response()
+        }
+        Ok(QuickInviteOutcome::Unavailable) => axum::http::StatusCode::NOT_FOUND.into_response(),
+        Err(e) => internal_error_response("create quick invite", &e),
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct QuickInvite {
+    pub url: String,
+    pub expires_at: Option<String>,
+    pub max_uses: Option<i32>,
+}
+
+pub(super) enum QuickInviteOutcome {
+    Created(QuickInvite),
+    /// Unknown, not distributable, or not managed by the caller.
+    NotPermitted,
+    /// An internal type the caller does not manage that the directory no
+    /// longer offers (disabled, expired, owner suspended).
+    Unavailable,
+}
+
+/// Shared by the dashboard and MCP. Internal events are distributable by any
+/// user; other event types require management permission. No email is sent.
+/// `integration` (MCP) also returns the reusable URL of a public type, and
+/// only for enabled types, as `list_event_types` lists them.
+pub(super) async fn create_quick_invite(
+    pool: &SqlitePool,
+    user: &crate::models::User,
+    event_type_id: &str,
+    integration: bool,
+    expires_days: i32,
+) -> Result<QuickInviteOutcome, sqlx::Error> {
+    let et: Option<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+    )> = sqlx::query_as(
         "SELECT et.id, et.slug,
                 CASE WHEN et.team_id IS NOT NULL THEN t.slug ELSE NULL END,
                 CASE WHEN et.team_id IS NULL THEN u.username ELSE NULL END,
-                et.visibility
+                et.visibility,
+                CASE WHEN t.visibility = 'private' THEN t.invite_token ELSE NULL END
          FROM event_types et
          LEFT JOIN teams t ON t.id = et.team_id
          LEFT JOIN accounts a ON a.id = et.account_id
          LEFT JOIN users u ON u.id = a.user_id
-         WHERE et.id = ? AND et.visibility IN ('private', 'internal')",
+         WHERE et.id = ?
+           AND (et.enabled = 1 OR NOT ?)
+           AND (et.visibility IN ('private', 'internal') OR ?)",
     )
-    .bind(&event_type_id)
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
+    .bind(event_type_id)
+    .bind(integration)
+    .bind(integration)
+    .fetch_optional(pool)
+    .await?;
 
-    let (et_id, et_slug, team_slug, username, visibility) = match et {
+    let (et_id, et_slug, team_slug, username, visibility, team_token) = match et {
         Some(e) => e,
-        None => return Redirect::to("/dashboard/invite-links").into_response(),
+        None => return Ok(QuickInviteOutcome::NotPermitted),
     };
 
     // Private event types: only owner (personal) or team admin (team event)
     // can generate quick links. Internal event types remain open to any
     // authenticated user — that's the documented "any authenticated colleague
     // can distribute a one-time link" contract.
-    if visibility == "private" && !can_manage_event_type(&state.pool, &auth_user.user, &et_id).await
-    {
-        return Redirect::to("/dashboard/invite-links").into_response();
+    // MCP gets no global admin bypass (owns_or_admins_team_of); the dashboard
+    // keeps the admin's reach.
+    let manages = if integration {
+        owns_or_admins_team_of(pool, &user.id, &et_id).await
+    } else {
+        can_manage_event_type(pool, user, &et_id).await
+    };
+    if visibility != "internal" && !manages {
+        return Ok(QuickInviteOutcome::NotPermitted);
+    }
+
+    // A colleague's directory may have been open while the host disabled or
+    // expired the meeting: recheck before issuing an invite they cannot use.
+    // Whoever manages the type skips this, so a link can be prepared for a
+    // meeting that is still disabled and works once it is enabled, as for
+    // private types.
+    if visibility == "internal" && !manages && !is_listed(pool, &user.id, &et_id).await? {
+        return Ok(QuickInviteOutcome::Unavailable);
+    }
+
+    let base_url = crate::settings::base_url().unwrap_or_default();
+    let booking_url = if let Some(ts) = &team_slug {
+        format!("{}/team/{}/{}", base_url, ts, et_slug)
+    } else if let Some(un) = &username {
+        format!("{}/u/{}/{}", base_url, un, et_slug)
+    } else {
+        format!("{}/{}", base_url, et_slug)
+    };
+    // Public booking handlers do not consume booking_invites. Return their
+    // real reusable URL rather than promising an unenforced single-use link.
+    // Public events in private teams use the team's existing access token.
+    if visibility == "public" {
+        let url = match team_token {
+            Some(token) => format!("{}?invite={}", booking_url, urlencoding::encode(&token)),
+            None => booking_url,
+        };
+        return Ok(QuickInviteOutcome::Created(QuickInvite {
+            url,
+            expires_at: None,
+            max_uses: None,
+        }));
     }
 
     let token = uuid::Uuid::new_v4().to_string();
-    let expires_at = (chrono::Utc::now() + chrono::Duration::days(7))
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string();
+    let expires_at = (expires_days > 0).then(|| {
+        (chrono::Utc::now() + chrono::Duration::days(i64::from(expires_days)))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string()
+    });
 
-    let _ = sqlx::query(
+    sqlx::query(
         "INSERT INTO booking_invites (id, event_type_id, token, guest_name, guest_email, expires_at, max_uses, created_by_user_id)
          VALUES (?, ?, ?, '', '', ?, 1, ?)",
     )
@@ -597,21 +782,15 @@ pub(super) async fn generate_quick_link(
     .bind(&et_id)
     .bind(&token)
     .bind(&expires_at)
-    .bind(&auth_user.user.id)
-    .execute(&state.pool)
-    .await;
+    .bind(&user.id)
+    .execute(pool)
+    .await?;
 
-    tracing::info!(event_type = %et_id, created_by = %auth_user.user.email, "quick invite link generated");
+    tracing::info!(event_type = %et_id, created_by = %user.email, "quick invite link generated");
 
-    let base_url = crate::settings::base_url().unwrap_or_default();
-    let invite_url = if let Some(ts) = &team_slug {
-        format!("{}/team/{}/{}?invite={}", base_url, ts, et_slug, token)
-    } else if let Some(un) = &username {
-        format!("{}/u/{}/{}?invite={}", base_url, un, et_slug, token)
-    } else {
-        format!("{}?invite={}", base_url, token)
-    };
-
-    // Return JSON with the URL for the frontend to copy
-    axum::Json(serde_json::json!({ "url": invite_url })).into_response()
+    Ok(QuickInviteOutcome::Created(QuickInvite {
+        url: format!("{}?invite={}", booking_url, token),
+        expires_at,
+        max_uses: Some(1),
+    }))
 }

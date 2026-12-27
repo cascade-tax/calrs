@@ -64,6 +64,54 @@ fn summarize(failures: &[(String, String)]) -> String {
     }
 }
 
+/// The lock serialising pushes of one booking, created on first use and
+/// dropped once nobody holds it.
+fn booking_push_lock(booking_uid: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(booking_uid).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(booking_uid.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
+/// Hold the push lock of a booking, for tests.
+#[cfg(test)]
+pub(super) async fn hold_push_lock(booking_uid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    booking_push_lock(booking_uid).lock_owned().await
+}
+
+/// Push a booking to every calendar it belongs to (see
+/// `booking_write_targets`) and record the outcome on the booking. Returns
+/// the failures as (user id, message), empty on success.
+pub(super) async fn push_and_record(
+    pool: &SqlitePool,
+    key: &[u8; 32],
+    user_id: &str,
+    booking_uid: &str,
+    details: &crate::email::BookingDetails,
+    kind: PushKind,
+) -> Vec<(String, String)> {
+    push_and_record_within(
+        pool,
+        key,
+        user_id,
+        booking_uid,
+        details,
+        kind,
+        INLINE_PUSH_BUDGET,
+    )
+    .await
+}
+
 /// What a push did across every calendar the booking belongs to.
 #[derive(Default)]
 pub(super) struct PushOutcome {
@@ -74,37 +122,314 @@ pub(super) struct PushOutcome {
     pub(super) google_notified: bool,
 }
 
-/// Push a booking to every calendar it belongs to (see
-/// `booking_write_targets`) and record the outcome on the booking.
-pub(super) async fn push_and_record(
+/// How long a fresh push, which runs inside a booking request, keeps
+/// writing to further hosts' calendars (each Google one may wait on the
+/// Calendar API). The hosts left once it is spent are recorded as failed
+/// and written by the write-back retry a few minutes later.
+pub(super) const INLINE_PUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// [`push_and_record`] with a time budget for a fresh push: past it, the
+/// remaining hosts are left to the retry. The first host is always written.
+pub(super) async fn push_and_record_within(
     pool: &SqlitePool,
     key: &[u8; 32],
     user_id: &str,
     booking_uid: &str,
     details: &crate::email::BookingDetails,
     kind: PushKind,
+    budget: std::time::Duration,
+) -> Vec<(String, String)> {
+    push_booking(
+        pool,
+        key,
+        user_id,
+        booking_uid,
+        details,
+        kind,
+        false,
+        budget,
+    )
+    .await
+    .failures
+}
+
+/// The push behind the two functions above. Cascade: `announce` is for a
+/// change the guest has to hear about, and lets the organizer's own Google
+/// calendar tell them; a retry (Cascade has emailed them by then) and a claim
+/// (nothing changed for them) leave it off.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn push_booking(
+    pool: &SqlitePool,
+    key: &[u8; 32],
+    user_id: &str,
+    booking_uid: &str,
+    details: &crate::email::BookingDetails,
+    kind: PushKind,
+    announce: bool,
+    budget: std::time::Duration,
 ) -> PushOutcome {
-    // Cascade: every copy carries the guest's current links in its
+    // One push per booking at a time: two pushes racing a change of
+    // destination could each release the copy the other just wrote (#47).
+    let lock = booking_push_lock(booking_uid);
+    let _guard = lock.lock().await;
+
+    // Cascade: the host's copies carry the guest's current links in their
     // description, read from the row so a reschedule writes the rotated ones
     // and a retry the same ones as the first push.
     let details = &crate::email::BookingDetails {
         calendar_links: super::booking_guest_links(pool, booking_uid).await,
         ..details.clone()
     };
-    let mut outcome = PushOutcome::default();
-    for target in super::booking_write_targets(pool, booking_uid, user_id).await {
-        let pushed =
-            super::caldav_push_booking_for_user(pool, key, &target, booking_uid, details).await;
-        outcome.google_notified |= pushed.google_notified;
-        for msg in pushed.failures {
-            outcome.failures.push((target.clone(), msg));
+
+    let mut failures = Vec::new();
+    let mut google_notified = false;
+    let mut targets = super::booking_write_targets(pool, booking_uid, user_id).await;
+    // The holder of the Google attendee copy writes first (#237): a calendar
+    // two hosts share then holds the holder's copy, with the guests, and
+    // the others skip it below rather than clear and rewrite it.
+    if let Some(holder) = crate::google_calendar::attendee_copy_holder(pool, booking_uid).await {
+        if let Some(i) = targets.iter().position(|t| *t == holder) {
+            let holder = targets.remove(i);
+            targets.insert(0, holder);
         }
     }
-    let attempts = record_outcome(pool, booking_uid, &outcome.failures, kind, Utc::now()).await;
-    if kind == PushKind::Retry && attempts >= ALERT_AFTER_ATTEMPTS {
-        alert_hosts_once(pool, key, booking_uid, details, &outcome.failures).await;
+    // Collections an earlier host of this push wrote: one event per
+    // collection, so a shared calendar is written once.
+    let mut written_collections: Vec<super::Collection> = Vec::new();
+    // Read before anything is written: whether earlier copies may need to
+    // move once this push has landed (#47).
+    let was_written = super::was_written(pool, booking_uid).await;
+    let had_copies = super::copy_users(pool, booking_uid).await;
+    let mut plans = Vec::with_capacity(targets.len());
+    let mut pushed_ok = Vec::with_capacity(targets.len());
+    let started = std::time::Instant::now();
+    for (i, target) in targets.iter().enumerate() {
+        let (mut sources, mut plan) = super::host_write_sources(pool, booking_uid, target).await;
+        if kind == PushKind::Fresh && i > 0 && started.elapsed() >= budget {
+            // Not written, so nothing of theirs is released below.
+            failures.push((
+                target.clone(),
+                "not written yet: the calendar writes of this booking took too long, the write-back retries".to_string(),
+            ));
+            pushed_ok.push(false);
+            plans.push((sources, plan));
+            continue;
+        }
+        if was_written && plan == super::WritePlan::Destination && !had_copies.contains(target) {
+            // The booking's first push to a chosen destination: what the
+            // source setting wrote before is recorded first, so it is
+            // released once this push lands, or deleted by a cancellation
+            // if it never does.
+            super::record_source_copies(pool, booking_uid, target).await;
+        }
+        // The only host-language text in the event is the phone label and
+        // the written-out checkbox answers (#210), and each copy belongs to
+        // its target: every collective member reads it in their own
+        // language, and a caller that left `host_language` unset (a claim)
+        // no longer falls back to English (#266).
+        let localized;
+        let details = if details.guest_phone.is_some() || !details.answers.is_empty() {
+            localized = crate::email::BookingDetails {
+                host_language: crate::email::user_language(pool, target).await,
+                ..details.clone()
+            };
+            &localized
+        } else {
+            details
+        };
+        let owner = super::CopyOwner::Host;
+        let super::UserPush {
+            failures: mut pushed,
+            google_notified: told,
+        } = super::push_to_sources(
+            pool,
+            key,
+            target,
+            booking_uid,
+            details,
+            owner,
+            &written_collections,
+            &sources,
+            plan,
+            announce,
+        )
+        .await;
+        google_notified |= told;
+        if plan == super::WritePlan::Destination {
+            let refusal = match pushed.as_slice() {
+                [only] => only.refusal.clone(),
+                _ => None,
+            };
+            if let Some(refusal) = refusal {
+                // The chosen calendar is gone or read-only: tell the host on
+                // the sources page, and write to the source setting instead
+                // when there is one. With none, the refusal stays a failure,
+                // so the badge and the alert still reach the host.
+                super::note_refusal(pool, booking_uid, target, &refusal).await;
+                let fallback = super::default_write_sources(pool, target).await;
+                if fallback.is_empty() {
+                    tracing::warn!(uid = %booking_uid, user_id = %target, refusal = %refusal, "chosen write calendar refused the booking and there is no source write calendar to fall back to");
+                } else {
+                    tracing::warn!(uid = %booking_uid, user_id = %target, refusal = %refusal, "chosen write calendar refused the booking; writing it to the source setting");
+                    sources = fallback;
+                    plan = super::WritePlan::Source;
+                    let fallback = super::push_to_sources(
+                        pool,
+                        key,
+                        target,
+                        booking_uid,
+                        details,
+                        owner,
+                        &written_collections,
+                        &sources,
+                        plan,
+                        announce,
+                    )
+                    .await;
+                    google_notified |= fallback.google_notified;
+                    pushed = fallback.failures;
+                }
+            } else if pushed.is_empty() {
+                super::clear_refusal(pool, booking_uid, target).await;
+            }
+        }
+        if pushed.is_empty() {
+            written_collections.extend(sources.iter().map(super::row_collection));
+        }
+        pushed_ok.push(pushed.is_empty());
+        for failure in pushed {
+            failures.push((target.clone(), failure.message));
+        }
+        plans.push((sources, plan));
     }
-    outcome
+    // Every collection this push wrote to (or tried to), for every host.
+    let host_collections: Vec<super::Collection> = plans
+        .iter()
+        .flat_map(|(rows, _)| rows.iter().map(super::row_collection))
+        .collect();
+
+    // Only now, with the new copies written, release the copies no longer
+    // where the booking goes, and only for hosts whose write landed: a
+    // failed write keeps the old copy, which the orphan sweep still sees.
+    let mut released = Vec::new();
+    if was_written {
+        for ((target, (_, plan)), ok) in targets.iter().zip(&plans).zip(&pushed_ok) {
+            if *ok {
+                released.extend(
+                    super::release_moved_copies(
+                        pool,
+                        key,
+                        booking_uid,
+                        target,
+                        *plan,
+                        &host_collections,
+                    )
+                    .await,
+                );
+            }
+        }
+        // Former hosts' copies go only once every current host's copy landed.
+        if pushed_ok.iter().all(|ok| *ok) {
+            released.extend(
+                super::release_former_hosts(pool, key, booking_uid, &targets, &host_collections)
+                    .await,
+            );
+        }
+    }
+    if !released.is_empty() {
+        let written: Vec<super::CopyPlace> = plans
+            .iter()
+            .zip(&pushed_ok)
+            .filter(|(_, ok)| **ok)
+            .flat_map(|((rows, _), _)| rows.iter().map(|row| (row.0.clone(), row.4.clone())))
+            .collect();
+        super::repoint_href(pool, booking_uid, &released, &written).await;
+    }
+
+    // A released copy may have been the one a claimant shared with a host,
+    // and a retry writes no claimant copy otherwise: write it again then.
+    if kind == PushKind::Fresh || !released.is_empty() {
+        push_claimant_copy(pool, key, booking_uid, details, &targets, &host_collections).await;
+    }
+    if kind == PushKind::Fresh {
+        // The booking may have ended while it was being written (a claim
+        // racing a cancellation), after the cancellation looked for the
+        // events: do not leave them behind. The retry sweep does the same
+        // for its own pushes.
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM bookings WHERE uid = ?")
+                .bind(booking_uid)
+                .fetch_optional(pool)
+                .await
+                .unwrap_or(None);
+        if status.as_deref() != Some("confirmed") {
+            // Cascade: an invitation Google sent for a booking that has ended
+            // is taken back by Google too.
+            let removal = if google_notified && status.as_deref() != Some("pending") {
+                super::GoogleRemoval::Notify
+            } else {
+                super::GoogleRemoval::Silent
+            };
+            super::caldav_delete_booking_with(pool, key, user_id, booking_uid, removal).await;
+        }
+    }
+    let attempts = record_outcome(pool, booking_uid, &failures, kind, Utc::now()).await;
+    if kind == PushKind::Retry && attempts >= ALERT_AFTER_ATTEMPTS {
+        alert_hosts_once(pool, key, booking_uid, details, &failures).await;
+    }
+    PushOutcome {
+        failures,
+        google_notified,
+    }
+}
+
+/// Write the claimant's copy of a claimed booking (#269), so it follows the
+/// booking through the claim itself, reschedules and approvals the way the
+/// host's does. The claimant is a watcher, not a host: they see the notes
+/// on their dashboard but never the guest phone, so their copy leaves it
+/// out. Its failures are logged only: the retries and the alert are about
+/// the host's calendar, which is what the slot is booked against.
+async fn push_claimant_copy(
+    pool: &SqlitePool,
+    key: &[u8; 32],
+    booking_uid: &str,
+    details: &crate::email::BookingDetails,
+    targets: &[String],
+    host_collections: &[super::Collection],
+) {
+    // A claimant who is also a host already has the host's copy.
+    let Some(claimant) = super::booking_claimant(pool, booking_uid)
+        .await
+        .filter(|c| !targets.contains(c))
+    else {
+        return;
+    };
+    // A collection the claimant shares with a host (a team calendar) already
+    // holds the host's event: a second PUT of the uid would replace it,
+    // phone included, with the claimant's copy. `host_collections` is where
+    // the hosts' copies went, their chosen destinations included (#47). The
+    // answers to the booking questions stay (#210): the claimant reads them
+    // on the booking's page, as they read the notes.
+    // Cascade: nor the guest's own Reschedule and Cancel links.
+    let details = crate::email::BookingDetails {
+        guest_phone: None,
+        calendar_links: None,
+        ..details.clone()
+    };
+    let owner = super::CopyOwner::Claimant;
+    for msg in super::caldav_push_booking_for_user(
+        pool,
+        key,
+        &claimant,
+        booking_uid,
+        &details,
+        owner,
+        host_collections,
+    )
+    .await
+    {
+        tracing::warn!(uid = %booking_uid, claimant = %claimant, error = %msg, "claimant calendar copy not written");
+    }
 }
 
 /// Failed attempts after which the host is emailed: the initial push and two
@@ -301,7 +626,11 @@ pub(super) async fn writeback_details(
     // The same guest input every other push carries: without the phone, a
     // booking whose first push failed reached the host's calendar without
     // it once a retry landed (#266).
-    let (notes, guest_phone) = super::booking_guest_input(pool, booking_uid).await;
+    let super::GuestInput {
+        notes,
+        phone: guest_phone,
+        answers,
+    } = super::booking_guest_input(pool, booking_uid).await;
     let additional_attendees = super::booking_additional_attendees(pool, booking_uid).await;
 
     // The organizer the event was created with: the stored snapshot for a
@@ -318,6 +647,15 @@ pub(super) async fn writeback_details(
             ),
         };
 
+    let host_attendees = super::booking_collective_host_attendees(
+        pool,
+        booking_uid,
+        &host_email,
+        &guest_email,
+        &additional_attendees,
+    )
+    .await;
+
     let details = crate::email::BookingDetails {
         utc_times: crate::booking_time::ics_times(&start_at, &end_at),
         event_title,
@@ -333,9 +671,11 @@ pub(super) async fn writeback_details(
         uid: booking_uid.to_string(),
         notes,
         guest_phone,
+        answers,
         location: location.filter(|l| !l.is_empty()),
         reminder_minutes,
         additional_attendees,
+        host_attendees,
         guest_language,
         host_language,
         host_timezone: stored_tz.name().to_string(),
@@ -375,8 +715,8 @@ pub(crate) async fn retry_failed_writebacks(
             continue;
         };
         attempted += 1;
-        let outcome = push_and_record(pool, key, &owner_id, uid, &details, PushKind::Retry).await;
-        if outcome.failures.is_empty() {
+        let failures = push_and_record(pool, key, &owner_id, uid, &details, PushKind::Retry).await;
+        if failures.is_empty() {
             tracing::info!(uid = %uid, "calendar write-back retry succeeded");
         }
 

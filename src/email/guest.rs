@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// The guest's own answers (#210) as plain-text lines for the confirmation.
+fn answer_plain_lines(lang: &str, answers: &[BookingAnswer]) -> String {
+    answers
+        .iter()
+        .map(|a| {
+            format!(
+                "{} {}\n",
+                answer_heading(&a.label),
+                answer_display(a, lang, AnswerReader::Guest)
+            )
+        })
+        .collect()
+}
+
 // --- Email senders ---
 
 /// Send booking confirmation to the guest
@@ -40,6 +54,7 @@ pub async fn send_guest_confirmation_ex(
     let headline = t(lang, "email-confirm-headline");
     let label_event = t(lang, "confirmed-detail-event");
     let label_date = t(lang, "confirmed-detail-date");
+    let date = long_date(lang, &details.date);
     let label_time = t(lang, "confirmed-detail-time");
     let label_with = t(lang, "confirmed-detail-with");
     let label_location = t(lang, "confirmed-detail-location");
@@ -54,14 +69,20 @@ pub async fn send_guest_confirmation_ex(
         ta(
             lang,
             "email-confirm-cancel-notice",
-            [("minutes", m.to_string().as_str())],
+            [(
+                "duration",
+                crate::i18n::format_duration_long(lang, i64::from(m)).as_str(),
+            )],
         )
     });
     let reschedule_notice_line = reschedule_notice_min.filter(|m| *m > 0).map(|m| {
         ta(
             lang,
             "email-confirm-reschedule-notice",
-            [("minutes", m.to_string().as_str())],
+            [(
+                "duration",
+                crate::i18n::format_duration_long(lang, i64::from(m)).as_str(),
+            )],
         )
     });
 
@@ -72,7 +93,7 @@ pub async fn send_guest_confirmation_ex(
          {} {}\n\
          {} {}\n\
          {} {}\n\
-         {}{}\
+         {}{}{}\
          {}\n\
          {}{}{}\
          {}",
@@ -81,7 +102,7 @@ pub async fn send_guest_confirmation_ex(
         label_event,
         details.event_title,
         label_date,
-        details.date,
+        date,
         label_time,
         time_display,
         label_with,
@@ -96,6 +117,7 @@ pub async fn send_guest_confirmation_ex(
             .as_ref()
             .map(|n| format!("{} {}\n", label_notes, n))
             .unwrap_or_default(),
+        answer_plain_lines(lang, &details.answers),
         ics_attached_plain,
         reschedule_notice_line
             .as_ref()
@@ -121,7 +143,7 @@ pub async fn send_guest_confirmation_ex(
         },
         EmailRow {
             label: label_date.clone(),
-            value: details.date.clone(),
+            value: date.clone(),
         },
         EmailRow {
             label: label_time.clone(),
@@ -144,6 +166,7 @@ pub async fn send_guest_confirmation_ex(
             value: notes.clone(),
         });
     }
+    push_answer_rows(&mut rows, lang, &details.answers, AnswerReader::Guest);
 
     let mut actions: Vec<EmailAction> = Vec::new();
     if let Some(u) = reschedule_url {
@@ -172,7 +195,8 @@ pub async fn send_guest_confirmation_ex(
         footer_note_html.push('\n');
         footer_note_html.push_str(line);
     }
-    let html = render_html_email_in(
+    let plain = plain_with_guest_footer(plain, &signature, details.guest_footer.as_deref());
+    let html = render_html_email_full(
         lang,
         &h(&greeting),
         &h(&headline),
@@ -180,6 +204,7 @@ pub async fn send_guest_confirmation_ex(
         &rows,
         Some(&footer_note_html),
         &actions,
+        details.guest_footer.as_deref(),
     );
 
     let body = build_multipart_body(&plain, &html);
@@ -192,7 +217,7 @@ pub async fn send_guest_confirmation_ex(
     let subject = ta(
         lang,
         "email-confirm-subject",
-        [("event", &details.event_title), ("date", &details.date)],
+        [("event", &details.event_title), ("date", &date)],
     );
 
     let email = config
@@ -217,8 +242,8 @@ pub async fn send_guest_attendee_confirmations(
     config: &SmtpConfig,
     details: &BookingDetails,
 ) -> Result<()> {
-    send_guest_attendee_copies(config, details, |lang| {
-        compose_attendee_confirmation(details, lang)
+    send_guest_attendee_copies(config, details, |d, lang| {
+        compose_attendee_confirmation(d, lang)
     })
     .await
 }
@@ -236,8 +261,8 @@ pub async fn send_guest_attendee_reschedule(
     details: &BookingDetails,
     previous: Option<(&str, &str)>,
 ) -> Result<()> {
-    send_guest_attendee_copies(config, details, |lang| {
-        compose_attendee_reschedule(details, previous, lang)
+    send_guest_attendee_copies(config, details, |d, lang| {
+        compose_attendee_reschedule(d, previous, lang)
     })
     .await
 }
@@ -248,9 +273,10 @@ pub async fn send_guest_attendee_reschedule(
 async fn send_guest_attendee_copies(
     config: &SmtpConfig,
     details: &BookingDetails,
-    compose: impl Fn(&str) -> ComposedEmail,
+    compose: impl Fn(&BookingDetails, &str) -> ComposedEmail,
 ) -> Result<()> {
     for attendee_email in &details.additional_attendees {
+        let copy = attendee_booking_details(details, attendee_email);
         let lang = attendee_lang(
             &details.attendee_languages,
             attendee_email,
@@ -266,7 +292,7 @@ async fn send_guest_attendee_copies(
                         lang,
                     },
                     to,
-                    compose(lang),
+                    compose(&copy, lang),
                     Some(("invite.ics", generate_ics(details, "REQUEST"), "REQUEST")),
                 )
                 .await
@@ -291,6 +317,7 @@ pub(super) fn compose_attendee_confirmation(details: &BookingDetails, lang: &str
         &details.guest_timezone,
     );
     EmailParts {
+        guest_footer: details.guest_footer.as_deref(),
         lang,
         // Exchange titles the guest's appointment after the Subject header,
         // not the ICS SUMMARY, so REQUEST emails keep a neutral
@@ -298,14 +325,20 @@ pub(super) fn compose_attendee_confirmation(details: &BookingDetails, lang: &str
         subject: ta(
             lang,
             "email-confirm-subject",
-            [("event", &details.event_title), ("date", &details.date)],
+            [
+                ("event", &details.event_title),
+                ("date", &long_date(lang, &details.date)),
+            ],
         ),
         heading: t(lang, "email-attendee-greeting"),
         message: t(lang, "email-attendee-message"),
         accent: Accent::Success,
         rows: vec![
             row(t(lang, "confirmed-detail-event"), &details.event_title),
-            row(t(lang, "confirmed-detail-date"), &details.date),
+            row(
+                t(lang, "confirmed-detail-date"),
+                long_date(lang, &details.date),
+            ),
             row(t(lang, "confirmed-detail-time"), time_display),
             row(t(lang, "email-detail-organizer"), &details.host_name),
             row(
@@ -339,11 +372,14 @@ pub(super) fn compose_attendee_reschedule(
     if let Some((date, time)) = previous {
         rows.push(row(
             t(lang, "email-detail-previous"),
-            date_at_time(lang, date, time),
+            date_at_time(lang, &long_date(lang, date), &display_times(time)),
         ));
     }
     rows.extend([
-        row(t(lang, "email-detail-new-date"), &details.date),
+        row(
+            t(lang, "email-detail-new-date"),
+            long_date(lang, &details.date),
+        ),
         row(t(lang, "email-detail-new-time"), time_display),
         row(t(lang, "email-detail-organizer"), &details.host_name),
         row(
@@ -352,12 +388,16 @@ pub(super) fn compose_attendee_reschedule(
         ),
     ]);
     EmailParts {
+        guest_footer: details.guest_footer.as_deref(),
         lang,
         // Neutral subject: Exchange uses it as the appointment title (#157).
         subject: ta(
             lang,
             "email-confirm-subject",
-            [("event", &details.event_title), ("date", &details.date)],
+            [
+                ("event", &details.event_title),
+                ("date", &long_date(lang, &details.date)),
+            ],
         ),
         heading: t(lang, "email-attendee-greeting"),
         message: t(lang, "email-attendee-rescheduled-message"),
@@ -394,6 +434,7 @@ pub async fn send_guest_reminder(
     let headline = t(lang, "email-reminder-headline");
     let label_event = t(lang, "confirmed-detail-event");
     let label_date = t(lang, "confirmed-detail-date");
+    let date = long_date(lang, &details.date);
     let label_time = t(lang, "confirmed-detail-time");
     let label_with = t(lang, "confirmed-detail-with");
     let label_location = t(lang, "confirmed-detail-location");
@@ -413,7 +454,7 @@ pub async fn send_guest_reminder(
         label_event,
         details.event_title,
         label_date,
-        details.date,
+        date,
         label_time,
         time_display,
         label_with,
@@ -439,7 +480,7 @@ pub async fn send_guest_reminder(
         },
         EmailRow {
             label: label_date.clone(),
-            value: details.date.clone(),
+            value: date.clone(),
         },
         EmailRow {
             label: label_time.clone(),
@@ -467,7 +508,8 @@ pub async fn send_guest_reminder(
         })
         .unwrap_or_default();
 
-    let html = render_html_email_in(
+    let plain = plain_with_guest_footer(plain, &signature, details.guest_footer.as_deref());
+    let html = render_html_email_full(
         lang,
         &h(&greeting),
         &h(&headline),
@@ -475,6 +517,7 @@ pub async fn send_guest_reminder(
         &rows,
         None,
         &actions,
+        details.guest_footer.as_deref(),
     );
 
     let body = build_multipart_body(&plain, &html);
@@ -528,6 +571,7 @@ pub async fn send_guest_cancellation(
     };
     let label_event = t(lang, "confirmed-detail-event");
     let label_date = t(lang, "confirmed-detail-date");
+    let date = long_date(lang, &details.date);
     let label_time = t(lang, "confirmed-detail-time");
     let label_with = t(lang, "confirmed-detail-with");
     let label_reason = t(lang, "common-detail-reason");
@@ -557,7 +601,7 @@ pub async fn send_guest_cancellation(
         label_event,
         details.event_title,
         label_date,
-        details.date,
+        date,
         label_time,
         time_display,
         label_with,
@@ -576,7 +620,7 @@ pub async fn send_guest_cancellation(
         },
         EmailRow {
             label: label_date.clone(),
-            value: details.date.clone(),
+            value: date.clone(),
         },
         EmailRow {
             label: label_time.clone(),
@@ -594,7 +638,8 @@ pub async fn send_guest_cancellation(
         });
     }
 
-    let html = render_html_email_in(
+    let plain = plain_with_guest_footer(plain, &signature, details.guest_footer.as_deref());
+    let html = render_html_email_full(
         lang,
         &h(&greeting),
         &h(&headline),
@@ -602,12 +647,13 @@ pub async fn send_guest_cancellation(
         &rows,
         note.as_ref().map(|(_, html)| html.as_str()),
         &[],
+        details.guest_footer.as_deref(),
     );
 
     let subject = ta(
         lang,
         "email-cancel-subject",
-        [("event", &details.event_title), ("date", &details.date)],
+        [("event", &details.event_title), ("date", &date)],
     );
     send_composed(
         config,
@@ -640,6 +686,7 @@ pub async fn send_guest_attendee_cancellations(
     let booking_lang = lang_or_en(details.guest_language.as_deref());
     for attendee_email in &details.additional_attendees {
         let lang = attendee_lang(&details.attendee_languages, attendee_email, booking_lang);
+        let copy = attendee_cancellation_details(details, attendee_email);
         let result = match attendee_email.parse::<Mailbox>() {
             Ok(to) => {
                 send_composed(
@@ -650,7 +697,7 @@ pub async fn send_guest_attendee_cancellations(
                         lang,
                     },
                     to,
-                    compose_attendee_cancellation(details, lang),
+                    compose_attendee_cancellation(&copy, lang),
                     Some(("cancel.ics", generate_cancel_ics(details), "CANCEL")),
                 )
                 .await
@@ -681,7 +728,10 @@ pub(super) fn compose_attendee_cancellation(
             &details.end_time,
             &details.guest_timezone,
         );
-        rows.push(row(t(lang, "confirmed-detail-date"), &details.date));
+        rows.push(row(
+            t(lang, "confirmed-detail-date"),
+            long_date(lang, &details.date),
+        ));
         rows.push(row(t(lang, "confirmed-detail-time"), time_display));
     }
     rows.extend([
@@ -701,10 +751,14 @@ pub(super) fn compose_attendee_cancellation(
         ta(
             lang,
             "email-cancel-subject",
-            [("event", &details.event_title), ("date", &details.date)],
+            [
+                ("event", &details.event_title),
+                ("date", &long_date(lang, &details.date)),
+            ],
         )
     };
     EmailParts {
+        guest_footer: details.guest_footer.as_deref(),
         lang,
         subject,
         heading: t(lang, "email-attendee-greeting"),
@@ -734,7 +788,9 @@ pub async fn send_guest_pending_notice_ex(
     cancel_url: Option<&str>,
     reschedule_url: Option<&str>,
 ) -> Result<()> {
-    let to = named_mailbox(&details.guest_name, &details.guest_email)?;
+    // The guest address is unverified. Keep the submitted name out of the
+    // To header as well as both message bodies (#473).
+    let to = named_mailbox("", &details.guest_email)?;
     let composed = compose_guest_pending_notice(details, cancel_url, reschedule_url);
     let body = build_multipart_body(&composed.plain, &composed.html);
 
@@ -764,11 +820,9 @@ pub(super) fn compose_guest_pending_notice(
         &details.guest_timezone,
     );
 
-    let greeting = ta(
-        lang,
-        "email-confirm-greeting",
-        [("name", &details.guest_name)],
-    );
+    // Before host approval, never relay the submitter's name, notes or
+    // answers to an address they chose. This also covers reschedules (#473).
+    let greeting = t(lang, "email-attendee-greeting");
     let headline = ta(
         lang,
         "confirmed-subtitle-pending",
@@ -779,9 +833,9 @@ pub(super) fn compose_guest_pending_notice(
     );
     let label_event = t(lang, "confirmed-detail-event");
     let label_date = t(lang, "confirmed-detail-date");
+    let date = long_date(lang, &details.date);
     let label_time = t(lang, "confirmed-detail-time");
     let label_with = t(lang, "confirmed-detail-with");
-    let label_notes = t(lang, "confirmed-detail-notes");
     let signature = t(lang, "email-signature");
 
     // Don't include location in pending emails: it should only be revealed
@@ -793,15 +847,12 @@ pub(super) fn compose_guest_pending_notice(
         label_event,
         details.event_title,
         label_date,
-        details.date,
+        date,
         label_time,
         time_display,
         label_with,
         details.host_name,
     );
-    if let Some(n) = &details.notes {
-        plain.push_str(&format!("{} {}\n", label_notes, n));
-    }
     if let Some(u) = cancel_url {
         plain.push_str(&format!(
             "\n{}\n",
@@ -811,14 +862,14 @@ pub(super) fn compose_guest_pending_notice(
     plain.push('\n');
     plain.push_str(&signature);
 
-    let mut rows = vec![
+    let rows = vec![
         EmailRow {
             label: label_event,
             value: details.event_title.clone(),
         },
         EmailRow {
             label: label_date,
-            value: details.date.clone(),
+            value: date.clone(),
         },
         EmailRow {
             label: label_time,
@@ -829,13 +880,6 @@ pub(super) fn compose_guest_pending_notice(
             value: details.host_name.clone(),
         },
     ];
-    if let Some(notes) = &details.notes {
-        rows.push(EmailRow {
-            label: label_notes,
-            value: notes.clone(),
-        });
-    }
-
     let mut actions: Vec<EmailAction> = Vec::new();
     if let Some(u) = reschedule_url {
         actions.push(EmailAction {
@@ -852,7 +896,8 @@ pub(super) fn compose_guest_pending_notice(
         });
     }
 
-    let html = render_html_email_in(
+    let plain = plain_with_guest_footer(plain, &signature, details.guest_footer.as_deref());
+    let html = render_html_email_full(
         lang,
         &h(&greeting),
         &h(&headline),
@@ -860,6 +905,7 @@ pub(super) fn compose_guest_pending_notice(
         &rows,
         None,
         &actions,
+        details.guest_footer.as_deref(),
     );
 
     ComposedEmail {
@@ -867,7 +913,7 @@ pub(super) fn compose_guest_pending_notice(
             lang,
             "confirmed-heading-pending",
             &details.event_title,
-            &details.date,
+            &date,
         ),
         plain,
         html,
@@ -945,6 +991,7 @@ pub(super) fn compose_guest_decline_notice(details: &CancellationDetails) -> Com
     let headline = withdrawn_headline(lang, details, t(lang, "bae-body-declined-by-host"));
     let label_event = t(lang, "confirmed-detail-event");
     let label_date = t(lang, "confirmed-detail-date");
+    let date = long_date(lang, &details.date);
     let label_time = t(lang, "confirmed-detail-time");
     let label_with = t(lang, "confirmed-detail-with");
     let label_reason = t(lang, "common-detail-reason");
@@ -957,7 +1004,7 @@ pub(super) fn compose_guest_decline_notice(details: &CancellationDetails) -> Com
         label_event,
         details.event_title,
         label_date,
-        details.date,
+        date,
         label_time,
         time_display,
         label_with,
@@ -979,7 +1026,7 @@ pub(super) fn compose_guest_decline_notice(details: &CancellationDetails) -> Com
         },
         EmailRow {
             label: label_date,
-            value: details.date.clone(),
+            value: date.clone(),
         },
         EmailRow {
             label: label_time,
@@ -997,7 +1044,8 @@ pub(super) fn compose_guest_decline_notice(details: &CancellationDetails) -> Com
         });
     }
 
-    let html = render_html_email_in(
+    let plain = plain_with_guest_footer(plain, &signature, details.guest_footer.as_deref());
+    let html = render_html_email_full(
         lang,
         &h(&greeting),
         &h(&headline),
@@ -1005,6 +1053,7 @@ pub(super) fn compose_guest_decline_notice(details: &CancellationDetails) -> Com
         &rows,
         note.as_ref().map(|(_, html)| html.as_str()),
         &[],
+        details.guest_footer.as_deref(),
     );
 
     ComposedEmail {
@@ -1012,7 +1061,7 @@ pub(super) fn compose_guest_decline_notice(details: &CancellationDetails) -> Com
             lang,
             "bae-title-booking-declined",
             &details.event_title,
-            &details.date,
+            &date,
         ),
         plain,
         html,
@@ -1028,7 +1077,8 @@ pub async fn send_guest_pending_expired(
     details: &CancellationDetails,
     rebook_url: Option<&str>,
 ) -> Result<()> {
-    let to = named_mailbox(&details.guest_name, &details.guest_email)?;
+    // Expiry can also be automatic, with no host approval (#473).
+    let to = named_mailbox("", &details.guest_email)?;
     let composed = compose_guest_pending_expired(details, rebook_url);
     send_composed(
         config,
@@ -1052,14 +1102,11 @@ pub(super) fn compose_guest_pending_expired(
         &details.guest_timezone,
     );
 
-    let greeting = ta(
-        lang,
-        "email-confirm-greeting",
-        [("name", &details.guest_name)],
-    );
+    let greeting = t(lang, "email-attendee-greeting");
     let headline = withdrawn_headline(lang, details, t(lang, "email-pending-expired-headline"));
     let label_event = t(lang, "confirmed-detail-event");
     let label_date = t(lang, "confirmed-detail-date");
+    let date = long_date(lang, &details.date);
     let label_time = t(lang, "confirmed-detail-time");
     let label_with = t(lang, "confirmed-detail-with");
     let action_label = t(lang, "email-pending-expired-action");
@@ -1072,7 +1119,7 @@ pub(super) fn compose_guest_pending_expired(
         label_event,
         details.event_title,
         label_date,
-        details.date,
+        date,
         label_time,
         time_display,
         label_with,
@@ -1094,7 +1141,7 @@ pub(super) fn compose_guest_pending_expired(
         },
         EmailRow {
             label: label_date,
-            value: details.date.clone(),
+            value: date.clone(),
         },
         EmailRow {
             label: label_time,
@@ -1114,7 +1161,8 @@ pub(super) fn compose_guest_pending_expired(
         .into_iter()
         .collect();
 
-    let html = render_html_email_in(
+    let plain = plain_with_guest_footer(plain, &signature, details.guest_footer.as_deref());
+    let html = render_html_email_full(
         lang,
         &h(&greeting),
         &h(&headline),
@@ -1122,6 +1170,7 @@ pub(super) fn compose_guest_pending_expired(
         &rows,
         note.as_ref().map(|(_, html)| html.as_str()),
         &actions,
+        details.guest_footer.as_deref(),
     );
 
     ComposedEmail {
@@ -1129,7 +1178,7 @@ pub(super) fn compose_guest_pending_expired(
             lang,
             "email-pending-expired-status",
             &details.event_title,
-            &details.date,
+            &date,
         ),
         plain,
         html,
@@ -1153,6 +1202,7 @@ pub async fn send_invite_email(
     message: Option<&str>,
     invite_url: &str,
     expires_at: Option<&str>,
+    guest_footer: Option<&str>,
 ) -> Result<()> {
     let to = named_mailbox(guest_name, guest_email)?;
     let mail = compose_invite_email(
@@ -1163,6 +1213,7 @@ pub async fn send_invite_email(
         message,
         invite_url,
         expires_at,
+        guest_footer,
     );
     let sender = Sender::Host {
         name: host_name,
@@ -1180,6 +1231,7 @@ pub(super) fn compose_invite_email(
     message: Option<&str>,
     invite_url: &str,
     expires_at: Option<&str>,
+    guest_footer: Option<&str>,
 ) -> ComposedEmail {
     let lang = lang_or_en(Some(lang));
     let mut rows = vec![
@@ -1190,10 +1242,16 @@ pub(super) fn compose_invite_email(
         rows.push(row(t(lang, "email-detail-message"), msg));
     }
     if let Some(exp) = expires_at {
+        // Stored as a UTC "YYYY-MM-DD HH:MM:SS"; nothing is known of the
+        // invitee's timezone, so the zone is named rather than guessed.
+        let exp = chrono::NaiveDateTime::parse_from_str(exp.trim(), "%Y-%m-%d %H:%M:%S")
+            .map(|at| deadline_display(lang, at.and_utc(), "UTC"))
+            .unwrap_or_else(|_| exp.to_string());
         rows.push(row(t(lang, "email-detail-expires"), exp));
     }
     let invite_args = [("host", host_name), ("event", event_title)];
     EmailParts {
+        guest_footer,
         lang,
         subject: ta(lang, "email-invite-subject", invite_args),
         heading: ta(lang, "email-confirm-greeting", [("name", guest_name)]),
@@ -1257,6 +1315,7 @@ pub(super) fn compose_guest_pick_new_time(
     }
 
     EmailParts {
+        guest_footer: details.guest_footer.as_deref(),
         lang,
         subject: ta(
             lang,
@@ -1278,7 +1337,7 @@ pub(super) fn compose_guest_pick_new_time(
             row(t(lang, "confirmed-detail-event"), &details.event_title),
             row(
                 t(lang, "email-detail-originally"),
-                date_at_time(lang, &details.date, &time_display),
+                date_at_time(lang, &long_date(lang, &details.date), &time_display),
             ),
             row(t(lang, "confirmed-detail-with"), &details.host_name),
         ],
@@ -1362,9 +1421,12 @@ pub(super) fn compose_guest_reschedule_notification(
         row(t(lang, "confirmed-detail-event"), &details.event_title),
         row(
             t(lang, "email-detail-previous"),
-            date_at_time(lang, &details.old_date, &old_time_display),
+            date_at_time(lang, &long_date(lang, &details.old_date), &old_time_display),
         ),
-        row(t(lang, "email-detail-new-date"), &details.new_date),
+        row(
+            t(lang, "email-detail-new-date"),
+            long_date(lang, &details.new_date),
+        ),
         row(t(lang, "email-detail-new-time"), new_time_display),
         row(t(lang, "confirmed-detail-with"), &details.host_name),
     ];
@@ -1395,12 +1457,16 @@ pub(super) fn compose_guest_reschedule_notification(
     }
 
     EmailParts {
+        guest_footer: details.guest_footer.as_deref(),
         lang,
         // Neutral subject: Exchange uses it as the appointment title (#157).
         subject: ta(
             lang,
             "email-confirm-subject",
-            [("event", &details.event_title), ("date", &details.new_date)],
+            [
+                ("event", &details.event_title),
+                ("date", &long_date(lang, &details.new_date)),
+            ],
         ),
         heading: ta(
             lang,
@@ -1469,7 +1535,10 @@ pub(super) fn compose_guest_reschedule_approved(
     );
     let mut rows = vec![
         row(t(lang, "confirmed-detail-event"), &details.event_title),
-        row(t(lang, "email-detail-new-date"), &details.date),
+        row(
+            t(lang, "email-detail-new-date"),
+            long_date(lang, &details.date),
+        ),
         row(t(lang, "email-detail-new-time"), time_display),
         row(t(lang, "confirmed-detail-with"), &details.host_name),
     ];
@@ -1488,9 +1557,16 @@ pub(super) fn compose_guest_reschedule_approved(
 
     // The same notice-window lines the confirmation shows.
     let notice = |key: &str, minutes: Option<i32>| {
-        minutes
-            .filter(|m| *m > 0)
-            .map(|m| ta(lang, key, [("minutes", m.to_string().as_str())]))
+        minutes.filter(|m| *m > 0).map(|m| {
+            ta(
+                lang,
+                key,
+                [(
+                    "duration",
+                    crate::i18n::format_duration_long(lang, i64::from(m)).as_str(),
+                )],
+            )
+        })
     };
     let notice_lines: Vec<String> = [
         notice("email-confirm-reschedule-notice", reschedule_notice_min),
@@ -1528,12 +1604,16 @@ pub(super) fn compose_guest_reschedule_approved(
     }
 
     EmailParts {
+        guest_footer: details.guest_footer.as_deref(),
         lang,
         // Neutral subject: Exchange uses it as the appointment title (#157).
         subject: ta(
             lang,
             "email-confirm-subject",
-            [("event", &details.event_title), ("date", &details.date)],
+            [
+                ("event", &details.event_title),
+                ("date", &long_date(lang, &details.date)),
+            ],
         ),
         heading: ta(
             lang,

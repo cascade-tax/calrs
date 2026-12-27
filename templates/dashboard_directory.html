@@ -1,0 +1,32 @@
+{% extends "dashboard_base.html" %}
+{% block title %}{{ t("directory-title") }}, Cascade{% endblock %}
+{% block main_class %}has-cards{% endblock %}
+{% block dashboard_content %}
+{% import "partials/card_list.html" as cl %}
+<style>
+  .directory-fav-toggle { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 13.5px; color: var(--text-secondary); cursor: pointer; }
+  .directory-fav-toggle input { width: auto; margin: 0; accent-color: var(--ink); }
+</style>
+<header class="page-header">
+  <div class="page-header-text">
+    <h1 class="page-title">{{ t("directory-title") }}</h1>
+    <p class="page-subtitle">{{ t("directory-help") }}</p>
+  </div>
+</header>
+<section class="card">
+  <div class="card-head is-tools">
+  <form method="get" action="/dashboard/directory" class="directory-search-form" role="search">
+    {{ cl.search(t("directory-search"), name="q", value=search, id="directory-search", maxlength=search_max) }}
+    <button type="submit" class="ui-btn">{{ t("directory-find") }}</button>
+    <label class="directory-fav-toggle">
+      <input type="checkbox" name="favorites" value="true" {% if favorites_only %}checked{% endif %} onchange="this.form.submit()">
+      {{ t("directory-favorites-only") }}
+    </label>
+  </form>
+  </div>
+  <div class="card-body">
+  {% include "partials/directory_entries.html" %}
+  </div>
+  {% if pager %}<div class="card-foot">{% include "partials/pager.html" %}</div>{% endif %}
+</section>
+{% endblock %}

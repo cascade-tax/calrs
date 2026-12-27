@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Faces a team's public page shows before "+N": the team's own row, and
+/// each event type's "with one of" roster.
+const TEAM_PROFILE_FACES: i64 = 12;
+const TEAM_ROSTER_FACES: i64 = 8;
+/// Faces next to the team's name on its slot page.
+pub(super) const SLOT_PAGE_FACES: i64 = 6;
+
 pub(super) fn parse_dynamic_group_usernames(
     combined: &str,
     lang: &str,
@@ -119,6 +126,31 @@ pub(super) async fn redirect_team_link_to_team(
 
 // --- Group public pages ---
 
+/// A meeting as a landing page lists it: slug, title, description, length,
+/// visibility, id, scheduling mode, location type, whether each request is
+/// confirmed by hand, section.
+type LandingRow = (
+    String,
+    String,
+    Option<String>,
+    i32,
+    String,
+    String,
+    String,
+    String,
+    i32,
+    Option<String>,
+);
+
+/// The name shown under a member's face on the team page: the first word
+/// of `name` that is not an abbreviated title ("Dr.", "Prof."), so
+/// "Dr. Jane Doe" reads "Jane"; the whole name when every word is one.
+pub(super) fn first_name(name: &str) -> &str {
+    name.split_whitespace()
+        .find(|word| !word.ends_with('.'))
+        .unwrap_or(name)
+}
+
 pub(super) async fn team_profile_page(
     State(state): State<Arc<AppState>>,
     optional_auth: crate::auth::OptionalAuthUser,
@@ -184,71 +216,116 @@ pub(super) async fn team_profile_page(
     // including private/internal — they have view access via the slot pages
     // anyway, so showing them on the profile makes them discoverable. Anonymous
     // visitors and non-members continue to see only public event types.
-    let event_types: Vec<(String, String, Option<String>, i32, String)> =
-        if viewer_is_member_or_admin {
-            sqlx::query_as(
-                "SELECT et.slug, et.title, et.description, et.duration_min, et.visibility
-             FROM event_types et
-             WHERE et.team_id = ? AND et.enabled = 1
-             ORDER BY et.created_at",
-            )
-            .bind(&team_id)
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default()
-        } else {
-            sqlx::query_as(
-                "SELECT et.slug, et.title, et.description, et.duration_min, et.visibility
-             FROM event_types et
-             WHERE et.team_id = ? AND et.enabled = 1 AND et.visibility = 'public'
-             ORDER BY et.created_at",
-            )
-            .bind(&team_id)
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default()
-        };
+    let event_types: Vec<LandingRow> = sqlx::query_as(&format!(
+        "SELECT et.slug, et.title, et.description, et.duration_min, et.visibility, et.id,
+                et.scheduling_mode, et.location_type, et.requires_confirmation, et.section
+         FROM event_types et
+         WHERE et.team_id = ? AND et.enabled = 1 AND (? OR et.visibility = 'public')
+         ORDER BY {PAGE_ORDER}"
+    ))
+    .bind(&team_id)
+    .bind(viewer_is_member_or_admin)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let event_types = without_expired(&state.pool, event_types, |row| &row.5).await;
+    let lang = crate::i18n::detect_from_headers(&headers);
 
-    let members: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT u.id, u.name, u.avatar_path FROM users u \
-         JOIN team_members tm ON tm.user_id = u.id \
-         WHERE tm.team_id = ? AND u.enabled = 1 \
-         ORDER BY u.name",
+    // A capped set of faces and how many there are in all: a public page
+    // never lists a large team in full.
+    let members_total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM users u JOIN team_members tm ON tm.user_id = u.id
+         WHERE tm.team_id = ? AND u.enabled = 1",
     )
     .bind(&team_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+    let members: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT u.id, u.name, u.avatar_path FROM users u
+         JOIN team_members tm ON tm.user_id = u.id
+         WHERE tm.team_id = ? AND u.enabled = 1
+         ORDER BY u.name, u.id LIMIT ?",
+    )
+    .bind(&team_id)
+    .bind(TEAM_PROFILE_FACES)
     .fetch_all(&state.pool)
     .await
     .unwrap_or_default();
 
-    let members_ctx: Vec<minijinja::Value> = members
-        .iter()
-        .map(|(id, name, ap)| {
-            context! {
-                id => id,
-                name => name,
-                has_avatar => ap.is_some(),
-                initials => compute_initials(name),
-            }
-        })
-        .collect();
+    let member_ctx = |(id, name, ap): &(String, String, Option<String>)| {
+        context! {
+            id => id,
+            name => name,
+            first_name => first_name(name),
+            has_avatar => ap.is_some(),
+            initials => compute_initials(name),
+        }
+    };
+    let members_ctx: Vec<minijinja::Value> = members.iter().map(member_ctx).collect();
 
     let tmpl = match state.templates.get_template("team_profile.html") {
         Ok(t) => t,
         Err(e) => return internal_error_response("template render", &e),
     };
 
-    let et_ctx: Vec<minijinja::Value> = event_types
-        .iter()
-        .map(|(slug, title, desc, duration, visibility)| {
+    // Each type's roster as its slot page resolves it (enabled members not
+    // excluded by a zero weight, as `team_member_ids`), so "with one of" /
+    // "with everyone" names the people a guest can actually meet: its first
+    // faces and how many there are, for every type in one query.
+    let et_ids: Vec<&str> = event_types.iter().map(|row| row.5.as_str()).collect();
+    let roster_rows: Vec<(String, String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT et_id, id, name, avatar_path, total FROM (
+             SELECT et.id AS et_id, u.id AS id, u.name AS name, u.avatar_path AS avatar_path,
+                    ROW_NUMBER() OVER (PARTITION BY et.id ORDER BY u.name, u.id) AS rn,
+                    COUNT(*) OVER (PARTITION BY et.id) AS total
+             FROM event_types et
+             JOIN team_members tm ON tm.team_id = ?
+             JOIN users u ON u.id = tm.user_id
+             LEFT JOIN event_type_member_weights etw
+                 ON etw.user_id = u.id AND etw.event_type_id = et.id
+             WHERE et.id IN (SELECT value FROM json_each(?)) AND u.enabled = 1
+               AND COALESCE(etw.weight, 1) > 0)
+         WHERE rn <= ?
+         ORDER BY et_id, rn",
+    )
+    .bind(&team_id)
+    .bind(serde_json::to_string(&et_ids).unwrap_or_else(|_| "[]".to_string()))
+    .bind(TEAM_ROSTER_FACES)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let mut et_ctx: Vec<(Option<String>, minijinja::Value)> = Vec::with_capacity(event_types.len());
+    for row in &event_types {
+        let faces: Vec<_> = roster_rows.iter().filter(|r| r.0 == row.5).collect();
+        let et_members: Vec<minijinja::Value> = faces
+            .iter()
+            .map(|r| member_ctx(&(r.1.clone(), r.2.clone(), r.3.clone())))
+            .collect();
+        let et_members_total = faces.first().map_or(0, |r| r.4);
+        et_ctx.push((
+            row.9.clone(),
             context! {
-                slug => slug,
-                title => title,
-                description => desc.as_deref().map(crate::utils::render_inline_markdown),
-                duration_min => duration,
-                visibility => visibility,
-            }
-        })
-        .collect();
+                slug => &row.0,
+                title => &row.1,
+                description => row.2.as_deref().map(crate::utils::render_inline_markdown),
+                duration_min => row.3,
+                visibility => &row.4,
+                scheduling_mode => &row.6,
+                location_type => &row.7,
+                requires_confirmation => row.8 != 0,
+                members => et_members,
+                members_total => et_members_total,
+            },
+        ));
+    }
+    // The team's usual hours only when its listed meetings share one
+    // timezone; a team spread over zones gets no line.
+    let ids: Vec<&String> = event_types.iter().map(|row| &row.5).collect();
+    let team_hours = page_rules(&state.pool, &ids)
+        .await
+        .and_then(|(rules, tz)| usual_hours(lang, &rules, &tz));
+    let topic_count = et_ctx.len();
 
     // Pass invite token through if team is private (so links include it)
     let invite_token_for_template = if team_visibility == "private" && !passed_invite.is_empty() {
@@ -266,10 +343,13 @@ pub(super) async fn team_profile_page(
             team_has_avatar => team_avatar_path.is_some(),
             team_initials => compute_initials(&team_name),
             members => members_ctx,
-            event_types => et_ctx,
+            cards => landing_cards(lang, et_ctx),
+            topic_count => topic_count,
+            hours => team_hours,
+            members_total => members_total,
             invite_token => invite_token_for_template,
             company_link => state.company_link.read().await.clone(),
-            lang => crate::i18n::detect_from_headers(&headers),
+            lang => lang,
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
@@ -435,12 +515,18 @@ pub(super) async fn show_group_slots(
         _ => can_view,
     };
 
-    let guest_tz = parse_guest_tz(query.tz.as_deref());
     let host_tz = get_host_tz(&state.pool, &et_id).await;
-    let booking_horizon = get_booking_horizon(&state.pool, &et_id).await;
+    let guest_tz = embed.resolve_guest_tz(query.tz.as_deref(), host_tz);
+    let booking_window = get_booking_window(&state.pool, &et_id).await;
+    let week_start = week_start::event(&state.pool, &et_id).await.effective();
     let guest_tz_name = guest_tz.name().to_string();
 
-    let (year, month) = parse_month_param(query.month.as_deref(), guest_tz);
+    let (year, month) = parse_month_param(
+        query.month.as_deref(),
+        guest_tz,
+        host_tz,
+        booking_window.bookable_from,
+    );
     let (
         start_offset,
         days_ahead,
@@ -451,12 +537,24 @@ pub(super) async fn show_group_slots(
         days_in_month,
         today_date,
         month_year,
-    ) = build_month_params(year, month, host_tz, guest_tz, lang, booking_horizon);
+    ) = build_month_params(
+        year,
+        month,
+        host_tz,
+        guest_tz,
+        lang,
+        booking_window,
+        week_start,
+    );
 
     // Build team busy source: fetch busy times per member
-    let now_host = Utc::now().with_timezone(&host_tz).naive_local();
-    let end_date = now_host.date() + Duration::days((start_offset + days_ahead) as i64);
-    let window_end = end_date.and_hms_opt(23, 59, 59).unwrap_or(now_host);
+    let (window_start, window_end) = slot_busy_window(
+        Utc::now().with_timezone(&host_tz).date_naive(),
+        start_offset,
+        days_ahead,
+        buf_before,
+        buf_after,
+    );
 
     // Sync all team members' calendars if stale. sync_if_stale holds a
     // per-source mutex and re-checks staleness inside the lock, so even with
@@ -464,7 +562,7 @@ pub(super) async fn show_group_slots(
     let mut sync_tasks = tokio::task::JoinSet::new();
     for uid in team_member_ids(&state.pool, &et_id, &team_id).await {
         let pool = state.pool.clone();
-        let key = state.secret_key;
+        let key = state.secret_key.clone();
         sync_tasks.spawn(async move {
             crate::commands::sync::sync_if_stale(&pool, &key, &uid).await;
         });
@@ -475,7 +573,7 @@ pub(super) async fn show_group_slots(
         &et_id,
         &team_id,
         scheduling_mode == "collective",
-        now_host,
+        window_start,
         window_end,
         host_tz,
     )
@@ -490,7 +588,7 @@ pub(super) async fn show_group_slots(
         min_notice,
         start_offset,
         days_ahead,
-        booking_horizon,
+        booking_window,
         host_tz,
         guest_tz,
         busy,
@@ -524,23 +622,26 @@ pub(super) async fn show_group_slots(
             .unwrap_or(None)
             .flatten();
 
-    // Fetch active team members for sidebar display (exclude members with weight=0)
-    let team_members_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT u.id, u.name, u.avatar_path FROM users u \
-         JOIN team_members tm ON tm.user_id = u.id \
-         LEFT JOIN event_type_member_weights etw ON etw.user_id = u.id AND etw.event_type_id = ? \
-         WHERE tm.team_id = ? AND u.enabled = 1 AND COALESCE(etw.weight, 1) > 0 \
-         ORDER BY u.name",
+    // Active team members for the sidebar (members with weight 0 left out):
+    // the first faces and how many there are in all.
+    let team_members_rows: Vec<(String, String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT u.id, u.name, u.avatar_path, COUNT(*) OVER () FROM users u
+         JOIN team_members tm ON tm.user_id = u.id
+         LEFT JOIN event_type_member_weights etw ON etw.user_id = u.id AND etw.event_type_id = ?
+         WHERE tm.team_id = ? AND u.enabled = 1 AND COALESCE(etw.weight, 1) > 0
+         ORDER BY u.name, u.id LIMIT ?",
     )
     .bind(&et_id)
     .bind(&team_id)
+    .bind(SLOT_PAGE_FACES)
     .fetch_all(&state.pool)
     .await
     .unwrap_or_default();
+    let team_members_total = team_members_rows.first().map_or(0, |r| r.3);
 
     let team_members_ctx: Vec<minijinja::Value> = team_members_rows
         .iter()
-        .map(|(uid, uname, ap)| {
+        .map(|(uid, uname, ap, _)| {
             context! {
                 id => uid,
                 name => uname,
@@ -553,7 +654,7 @@ pub(super) async fn show_group_slots(
     let (meeting_jitsi_label, meeting_webhook_label) = meeting_provider_labels(&state).await;
     let tmpl = match state.templates.get_template("slots.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("internal", &e).into_response(),
+        Err(e) => return internal_error_response("internal", &e),
     };
     let rendered = tmpl
         .render(context! {
@@ -573,13 +674,16 @@ pub(super) async fn show_group_slots(
             team_has_avatar => team_avatar_path.is_some(),
             team_initials => compute_initials(&team_name),
             team_members => team_members_ctx,
+            team_members_total => team_members_total,
             days => days_ctx,
             available_dates => available_dates,
             month_label => month_label,
             month_year => month_year,
             prev_month => prev_month,
             next_month => next_month,
+            booking_window => booking_window_ctx(&booking_window, host_tz, guest_tz, lang),
             first_weekday => first_weekday,
+            week_start => week_start.index(),
             days_in_month => days_in_month,
             today_date => today_date,
             guest_tz => guest_tz_name,
@@ -592,6 +696,9 @@ pub(super) async fn show_group_slots(
             embed => embed.is_embedded(),
             embed_brand => embed.brand_css().unwrap_or_default(),
             embed_theme => embed.theme.as_deref().unwrap_or(""),
+            embed_time_format => embed.fixed_time_format().unwrap_or(""),
+            embed_fixed_tz => embed.fixes_timezone(),
+            embed_tz_label => embed.fixes_timezone().then(|| timezone_label(guest_tz.name())),
             embed_qs_amp => embed.query_suffix(true),
             embed_qs_q => embed.query_suffix(false),
         })
@@ -739,7 +846,8 @@ pub(super) async fn show_group_book_form(
         invite_guest_email = None;
     }
 
-    let guest_tz = parse_guest_tz(query.tz.as_deref());
+    let host_tz = get_host_tz(&state.pool, &et_id).await;
+    let guest_tz = embed.resolve_guest_tz(query.tz.as_deref(), host_tz);
     let guest_tz_name = guest_tz.name().to_string();
     let phone_default_country: String = crate::sms::default_country_code(&state.pool).await;
     let date = match NaiveDate::parse_from_str(&query.date, "%Y-%m-%d") {
@@ -773,9 +881,14 @@ pub(super) async fn show_group_book_form(
     let date_label = crate::i18n::format_long_date(date, lang);
 
     let (meeting_jitsi_label, meeting_webhook_label) = meeting_provider_labels(&state).await;
+    // The booking questions and the notes mode (#210). A failed read shows
+    // no questions; the POST reads them again and refuses what it must.
+    let booking_form = questions::booking_form(&state.pool, &et_id)
+        .await
+        .unwrap_or_default();
     let tmpl = match state.templates.get_template("book.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("internal", &e).into_response(),
+        Err(e) => return internal_error_response("internal", &e),
     };
     let captcha = captcha::CaptchaVars::from_config(&*state.captcha_config.read().await);
     let rendered = tmpl
@@ -801,6 +914,8 @@ pub(super) async fn show_group_book_form(
             form_name => invite_guest_name.as_deref().unwrap_or(""),
             form_email => invite_guest_email.as_deref().unwrap_or(""),
             form_notes => "",
+            notes_mode => booking_form.notes_mode,
+            questions => questions::form_context(&booking_form),
             invite_token => query.invite.as_deref().unwrap_or(""),
             sms_phone_mode => sms_phone_mode,
             phone_default_country => phone_default_country,
@@ -815,6 +930,7 @@ pub(super) async fn show_group_book_form(
             embed => embed.is_embedded(),
             embed_brand => embed.brand_css().unwrap_or_default(),
             embed_theme => embed.theme.as_deref().unwrap_or(""),
+            embed_time_format => embed.fixed_time_format().unwrap_or(""),
             embed_qs_amp => embed.query_suffix(true),
             embed_qs_q => embed.query_suffix(false),
         })
@@ -844,6 +960,7 @@ pub(super) async fn user_profile(
     Path(username): Path<String>,
 ) -> impl IntoResponse {
     let visitor = crate::i18n::detect_from_headers(&headers);
+    #[allow(clippy::type_complexity)]
     let user: Option<(
         String,
         String,
@@ -852,53 +969,81 @@ pub(super) async fn user_profile(
         Option<String>,
         Option<String>,
         String,
+        Option<String>,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT id, name, title, bio, avatar_path, language, public_page_language FROM users WHERE username = ? AND enabled = 1",
+        "SELECT id, name, title, bio, avatar_path, language, public_page_language, based_in, spoken_languages FROM users WHERE username = ? AND enabled = 1",
     )
     .bind(&username)
     .fetch_optional(&state.pool)
     .await
     .unwrap_or(None);
 
-    let (user_id, user_name, user_title, user_bio, avatar_path, host_language, page_mode) =
-        match user {
-            Some(u) => u,
-            None => {
-                return render_error_page_keys_in(
-                    &state,
-                    visitor,
-                    axum::http::StatusCode::NOT_FOUND,
-                    "error-title-not-found",
-                    "error-user-not-found",
-                )
-            }
-        };
+    let (
+        user_id,
+        user_name,
+        user_title,
+        user_bio,
+        avatar_path,
+        host_language,
+        page_mode,
+        based_in,
+        spoken,
+    ) = match user {
+        Some(u) => u,
+        None => {
+            return render_error_page_keys_in(
+                &state,
+                visitor,
+                axum::http::StatusCode::NOT_FOUND,
+                "error-title-not-found",
+                "error-user-not-found",
+            )
+        }
+    };
     let lang = user_page_lang(host_language.as_deref(), &page_mode, visitor);
 
-    let event_types: Vec<(String, String, Option<String>, i32)> = sqlx::query_as(
-        "SELECT et.slug, et.title, et.description, et.duration_min
+    let event_types: Vec<LandingRow> = sqlx::query_as(&format!(
+        "SELECT et.slug, et.title, et.description, et.duration_min, et.visibility, et.id,
+                et.scheduling_mode, et.location_type, et.requires_confirmation, et.section
          FROM event_types et
          JOIN accounts a ON a.id = et.account_id
          WHERE a.user_id = ? AND et.enabled = 1 AND et.visibility = 'public'
          AND et.team_id IS NULL
-         ORDER BY et.created_at",
-    )
+         ORDER BY {PAGE_ORDER}"
+    ))
     .bind(&user_id)
     .fetch_all(&state.pool)
     .await
     .unwrap_or_default();
+    let event_types = without_expired(&state.pool, event_types, |row| &row.5).await;
 
     let tmpl = match state.templates.get_template("profile.html") {
         Ok(t) => t,
         Err(e) => return internal_error_response("template render", &e),
     };
 
-    let et_ctx: Vec<minijinja::Value> = event_types
+    let et_ctx: Vec<(Option<String>, minijinja::Value)> = event_types
         .iter()
-        .map(|(slug, title, desc, duration)| {
-            context! { slug => slug, title => title, description => desc.as_deref().map(crate::utils::render_inline_markdown), duration_min => duration }
+        .map(|row| {
+            (
+                row.9.clone(),
+                context! {
+                    slug => &row.0,
+                    title => &row.1,
+                    description => row.2.as_deref().map(crate::utils::render_inline_markdown),
+                    duration_min => row.3,
+                    location_type => &row.7,
+                    requires_confirmation => row.8 != 0,
+                },
+            )
         })
         .collect();
+    let ids: Vec<&String> = event_types.iter().map(|row| &row.5).collect();
+    let host_hours = page_rules(&state.pool, &ids)
+        .await
+        .and_then(|(rules, tz)| usual_hours(lang, &rules, &tz));
+    let topic_count = et_ctx.len();
 
     Html(
         tmpl.render(context! {
@@ -909,7 +1054,11 @@ pub(super) async fn user_profile(
             host_user_id => user_id,
             host_has_avatar => avatar_path.is_some(),
             username => username,
-            event_types => et_ctx,
+            cards => landing_cards(lang, et_ctx),
+            topic_count => topic_count,
+            hours => host_hours,
+            based_in => based_in.as_deref().and_then(normalize_based_in),
+            speaks => spoken_phrase(lang, spoken.as_deref()),
             company_link => state.company_link.read().await.clone(),
             lang,
         })
@@ -1011,7 +1160,7 @@ async fn show_dynamic_group_slots(
     if let Some(html) =
         dynamic_group_google_meet_error_page(state, lang, &loc_type, &owner_user_id).await
     {
-        return html;
+        return html.into_response();
     }
 
     // Build combined host display name
@@ -1023,10 +1172,16 @@ async fn show_dynamic_group_slots(
 
     let guest_tz = parse_guest_tz(query.tz.as_deref());
     let host_tz = get_host_tz(&state.pool, &et_id).await;
-    let booking_horizon = get_booking_horizon(&state.pool, &et_id).await;
+    let booking_window = get_booking_window(&state.pool, &et_id).await;
+    let week_start = week_start::event(&state.pool, &et_id).await.effective();
     let guest_tz_name = guest_tz.name().to_string();
 
-    let (year, month) = parse_month_param(query.month.as_deref(), guest_tz);
+    let (year, month) = parse_month_param(
+        query.month.as_deref(),
+        guest_tz,
+        host_tz,
+        booking_window.bookable_from,
+    );
     let (
         start_offset,
         days_ahead,
@@ -1037,7 +1192,15 @@ async fn show_dynamic_group_slots(
         days_in_month,
         today_date,
         month_year,
-    ) = build_month_params(year, month, host_tz, guest_tz, lang, booking_horizon);
+    ) = build_month_params(
+        year,
+        month,
+        host_tz,
+        guest_tz,
+        lang,
+        booking_window,
+        week_start,
+    );
 
     // Deferred loading: on initial page load (no &deferred=1), skip sync + computation
     // and render the page shell immediately. JS will fetch with &deferred=1 to get real data.
@@ -1050,7 +1213,7 @@ async fn show_dynamic_group_slots(
         let mut sync_tasks = tokio::task::JoinSet::new();
         for (uid, _, _, _, _) in &dg_users {
             let pool = state.pool.clone();
-            let key = state.secret_key;
+            let key = state.secret_key.clone();
             let uid = uid.clone();
             sync_tasks.spawn(async move {
                 crate::commands::sync::sync_if_stale(&pool, &key, &uid).await;
@@ -1058,16 +1221,20 @@ async fn show_dynamic_group_slots(
         }
         while sync_tasks.join_next().await.is_some() {}
 
-        let now_host = Utc::now().with_timezone(&host_tz).naive_local();
-        let end_date = now_host.date() + Duration::days((start_offset + days_ahead) as i64);
-        let window_end = end_date.and_hms_opt(23, 59, 59).unwrap_or(now_host);
+        let (window_start, window_end) = slot_busy_window(
+            Utc::now().with_timezone(&host_tz).date_naive(),
+            start_offset,
+            days_ahead,
+            buf_before,
+            buf_after,
+        );
 
         let user_ids: Vec<String> = dg_users.iter().map(|(uid, ..)| uid.clone()).collect();
         let busy = dynamic_group_busy_source(
             &state.pool,
             &et_id,
             &user_ids,
-            now_host,
+            window_start,
             window_end,
             host_tz,
         )
@@ -1082,7 +1249,7 @@ async fn show_dynamic_group_slots(
             min_notice,
             start_offset,
             days_ahead,
-            booking_horizon,
+            booking_window,
             host_tz,
             guest_tz,
             busy,
@@ -1145,7 +1312,9 @@ async fn show_dynamic_group_slots(
             month_year => month_year,
             prev_month => prev_month,
             next_month => next_month,
+            booking_window => booking_window_ctx(&booking_window, host_tz, guest_tz, lang),
             first_weekday => first_weekday,
+            week_start => week_start.index(),
             days_in_month => days_in_month,
             today_date => today_date,
             guest_tz => guest_tz_name,
@@ -1210,7 +1379,7 @@ async fn show_dynamic_group_book_form(
     .unwrap_or(None);
 
     let (
-        _,
+        et_id,
         et_slug,
         et_title,
         et_desc,
@@ -1246,7 +1415,7 @@ async fn show_dynamic_group_book_form(
     if let Some(html) =
         dynamic_group_google_meet_error_page(state, lang, &loc_type, &dg_users[0].0).await
     {
-        return html;
+        return html.into_response();
     }
 
     let host_name = dg_users
@@ -1290,6 +1459,11 @@ async fn show_dynamic_group_book_form(
     let date_label = crate::i18n::format_long_date(date, lang);
 
     let (meeting_jitsi_label, meeting_webhook_label) = meeting_provider_labels(state).await;
+    // The booking questions and the notes mode (#210). A failed read shows
+    // no questions; the POST reads them again and refuses what it must.
+    let booking_form = questions::booking_form(&state.pool, &et_id)
+        .await
+        .unwrap_or_default();
     let tmpl = match state.templates.get_template("book.html") {
         Ok(t) => t,
         Err(e) => return internal_error_response("internal", &e),
@@ -1321,6 +1495,8 @@ async fn show_dynamic_group_book_form(
             form_name => "",
             form_email => "",
             form_notes => "",
+            notes_mode => booking_form.notes_mode,
+            questions => questions::form_context(&booking_form),
             invite_token => "",
             max_additional_guests => max_additional_guests,
             company_link => state.company_link.read().await.clone(),
@@ -1575,12 +1751,18 @@ pub(super) async fn show_slots_for_user(
     // Sync calendars if stale before computing availability
     crate::commands::sync::sync_if_stale(&state.pool, &state.secret_key, &host_user_id).await;
 
-    let guest_tz = parse_guest_tz(query.tz.as_deref());
     let host_tz = get_host_tz(&state.pool, &et_id).await;
-    let booking_horizon = get_booking_horizon(&state.pool, &et_id).await;
+    let guest_tz = embed.resolve_guest_tz(query.tz.as_deref(), host_tz);
+    let booking_window = get_booking_window(&state.pool, &et_id).await;
+    let week_start = week_start::event(&state.pool, &et_id).await.effective();
     let guest_tz_name = guest_tz.name().to_string();
 
-    let (year, month) = parse_month_param(query.month.as_deref(), guest_tz);
+    let (year, month) = parse_month_param(
+        query.month.as_deref(),
+        guest_tz,
+        host_tz,
+        booking_window.bookable_from,
+    );
     let (
         start_offset,
         days_ahead,
@@ -1591,16 +1773,28 @@ pub(super) async fn show_slots_for_user(
         days_in_month,
         today_date,
         month_year,
-    ) = build_month_params(year, month, host_tz, guest_tz, lang, booking_horizon);
+    ) = build_month_params(
+        year,
+        month,
+        host_tz,
+        guest_tz,
+        lang,
+        booking_window,
+        week_start,
+    );
 
-    let now_host = Utc::now().with_timezone(&host_tz).naive_local();
-    let end_date = now_host.date() + Duration::days((start_offset + days_ahead) as i64);
-    let window_end = end_date.and_hms_opt(23, 59, 59).unwrap_or(now_host);
+    let (window_start, window_end) = slot_busy_window(
+        Utc::now().with_timezone(&host_tz).date_naive(),
+        start_offset,
+        days_ahead,
+        buf_before,
+        buf_after,
+    );
     let busy = BusySource::Individual(
         fetch_busy_times_for_user(
             &state.pool,
             &host_user_id,
-            now_host,
+            window_start,
             window_end,
             host_tz,
             Some(&et_id),
@@ -1616,7 +1810,7 @@ pub(super) async fn show_slots_for_user(
         min_notice,
         start_offset,
         days_ahead,
-        booking_horizon,
+        booking_window,
         host_tz,
         guest_tz,
         busy,
@@ -1643,7 +1837,7 @@ pub(super) async fn show_slots_for_user(
     let (meeting_jitsi_label, meeting_webhook_label) = meeting_provider_labels(&state).await;
     let tmpl = match state.templates.get_template("slots.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("internal", &e).into_response(),
+        Err(e) => return internal_error_response("internal", &e),
     };
     let rendered = tmpl
         .render(context! {
@@ -1669,7 +1863,9 @@ pub(super) async fn show_slots_for_user(
             month_year => month_year,
             prev_month => prev_month,
             next_month => next_month,
+            booking_window => booking_window_ctx(&booking_window, host_tz, guest_tz, lang),
             first_weekday => first_weekday,
+            week_start => week_start.index(),
             days_in_month => days_in_month,
             today_date => today_date,
             guest_tz => guest_tz_name,
@@ -1683,6 +1879,9 @@ pub(super) async fn show_slots_for_user(
             embed => embed.is_embedded(),
             embed_brand => embed.brand_css().unwrap_or_default(),
             embed_theme => embed.theme.as_deref().unwrap_or(""),
+            embed_time_format => embed.fixed_time_format().unwrap_or(""),
+            embed_fixed_tz => embed.fixes_timezone(),
+            embed_tz_label => embed.fixes_timezone().then(|| timezone_label(guest_tz.name())),
             embed_qs_amp => embed.query_suffix(true),
             embed_qs_q => embed.query_suffix(false),
         })
@@ -1819,7 +2018,8 @@ pub(super) async fn show_book_form_for_user(
         .unwrap_or(None)
         .unwrap_or_else(|| "Host".to_string());
 
-    let guest_tz = parse_guest_tz(query.tz.as_deref());
+    let host_tz = get_host_tz(&state.pool, &et_id).await;
+    let guest_tz = embed.resolve_guest_tz(query.tz.as_deref(), host_tz);
     let guest_tz_name = guest_tz.name().to_string();
     let phone_default_country: String = crate::sms::default_country_code(&state.pool).await;
 
@@ -1854,9 +2054,14 @@ pub(super) async fn show_book_form_for_user(
     let date_label = crate::i18n::format_long_date(date, lang);
 
     let (meeting_jitsi_label, meeting_webhook_label) = meeting_provider_labels(&state).await;
+    // The booking questions and the notes mode (#210). A failed read shows
+    // no questions; the POST reads them again and refuses what it must.
+    let booking_form = questions::booking_form(&state.pool, &et_id)
+        .await
+        .unwrap_or_default();
     let tmpl = match state.templates.get_template("book.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("internal", &e).into_response(),
+        Err(e) => return internal_error_response("internal", &e),
     };
     let profile_name = optional_auth
         .user
@@ -1903,6 +2108,8 @@ pub(super) async fn show_book_form_for_user(
             form_name => form_name,
             form_email => form_email,
             form_notes => "",
+            notes_mode => booking_form.notes_mode,
+            questions => questions::form_context(&booking_form),
             invite_token => query.invite.as_deref().unwrap_or(""),
             max_additional_guests => max_additional_guests,
             company_link => state.company_link.read().await.clone(),
@@ -1914,6 +2121,7 @@ pub(super) async fn show_book_form_for_user(
             embed => embed.is_embedded(),
             embed_brand => embed.brand_css().unwrap_or_default(),
             embed_theme => embed.theme.as_deref().unwrap_or(""),
+            embed_time_format => embed.fixed_time_format().unwrap_or(""),
             embed_qs_amp => embed.query_suffix(true),
             embed_qs_q => embed.query_suffix(false),
         })
@@ -1943,6 +2151,10 @@ pub(super) struct SlotsQuery {
     theme: Option<String>,
     #[serde(default)]
     brand: Option<String>,
+    #[serde(default)]
+    time_format: Option<String>,
+    #[serde(default)]
+    fixed_tz: Option<String>,
 }
 
 impl SlotsQuery {
@@ -1952,12 +2164,23 @@ impl SlotsQuery {
             layout: self.layout.clone(),
             theme: self.theme.clone(),
             brand: self.brand.clone(),
+            time_format: self.time_format.clone(),
+            fixed_tz: self.fixed_tz.clone(),
         }
     }
 }
 
 /// Parse a "YYYY-MM" month param, returning (year, month_1indexed). Defaults to current month in guest TZ.
-pub(super) fn parse_month_param(param: Option<&str>, guest_tz: Tz) -> (i32, u32) {
+/// The month a slot page shows: the `?month=YYYY-MM` parameter when valid,
+/// otherwise the month of the first bookable day. That is today, or the start
+/// of the bookable date range when it lies ahead, so a trade fair in November
+/// opens on November instead of an empty current month.
+pub(super) fn parse_month_param(
+    param: Option<&str>,
+    guest_tz: Tz,
+    host_tz: Tz,
+    bookable_from: Option<NaiveDate>,
+) -> (i32, u32) {
     if let Some(s) = param {
         let parts: Vec<&str> = s.split('-').collect();
         if parts.len() == 2 {
@@ -1968,14 +2191,20 @@ pub(super) fn parse_month_param(param: Option<&str>, guest_tz: Tz) -> (i32, u32)
             }
         }
     }
-    let now = Utc::now().with_timezone(&guest_tz).naive_local();
-    (now.date().year(), now.date().month())
+    let today = Utc::now().with_timezone(&guest_tz).date_naive();
+    // `bookable_from` is a host date; open on the guest's date its first
+    // slots fall on, which for a guest west of the host is the day before
+    // (a Tokyo fair opening on the 1st starts on the 31st in New York).
+    let first = bookable_from
+        .map(|from| crate::booking_window::day_start_in(from, host_tz, guest_tz))
+        .map_or(today, |from| from.max(today));
+    (first.year(), first.month())
 }
 
 /// Day window (start_offset, days_ahead), relative to the host's today, for
 /// which slots are computed when a month is rendered.
 ///
-/// The window spans the whole Monday-to-Sunday grid around the month, not
+/// The window spans the whole week grid using the configured first day around the month, not
 /// just the month itself: the week view opens on the week containing today
 /// (or the 1st), and that week can run into the next or previous month. It
 /// reads its slots from the same payload, so a month-only window left the
@@ -1986,12 +2215,10 @@ pub(super) fn month_slot_window(
     month_start: NaiveDate,
     month_end: NaiveDate,
     host_today: NaiveDate,
+    week_start: WeekStart,
 ) -> (i32, i32) {
-    // Cascade: the month grid starts on Sunday, so its edge weeks do too.
-    let grid_start =
-        month_start - Duration::days(month_start.weekday().num_days_from_sunday() as i64);
-    let grid_end =
-        month_end + Duration::days(6 - month_end.weekday().num_days_from_sunday() as i64);
+    let grid_start = month_start - Duration::days(week_start.offset(month_start) as i64);
+    let grid_end = month_end + Duration::days(6 - week_start.offset(month_end) as i64);
     let start_offset = ((grid_start - host_today).num_days() - 1).max(0) as i32;
     // Exclusive upper bound, so +2 keeps the last grid day plus one buffer day.
     let end_offset = (grid_end - host_today).num_days() as i32 + 2;
@@ -2007,7 +2234,8 @@ pub(super) fn build_month_params(
     host_tz: Tz,
     guest_tz: Tz,
     lang: &str,
-    booking_horizon_days: Option<i32>,
+    window: BookingWindow,
+    week_start: WeekStart,
 ) -> (
     i32,
     i32,
@@ -2032,15 +2260,24 @@ pub(super) fn build_month_params(
 
     let days_in_month = (month_end - month_start).num_days() as u32 + 1;
 
-    let (start_offset, days_ahead) = month_slot_window(month_start, month_end, now_host.date());
+    let (start_offset, days_ahead) =
+        month_slot_window(month_start, month_end, now_host.date(), week_start);
 
     let month_label = crate::i18n::format_month_year(month_start, lang);
     let month_year = format!("{}-{:02}", year, month);
 
-    // prev_month: None if viewing current month or earlier
-    let current_month_start =
-        NaiveDate::from_ymd_opt(today_guest.year(), today_guest.month(), 1).unwrap();
-    let prev_month = if month_start > current_month_start {
+    // prev_month: None once the previous month lies entirely before the first
+    // bookable day, today or the start of the bookable date range.
+    // The window is in host-local days, the calendar in the guest's dates.
+    let (first_bookable, last_bookable) = window.effective_date_bounds(now_host.date());
+    let earliest = if first_bookable > now_host.date() {
+        day_start_in(first_bookable, host_tz, guest_tz)
+    } else {
+        today_guest
+    };
+    let earliest_month_start =
+        NaiveDate::from_ymd_opt(earliest.year(), earliest.month(), 1).unwrap();
+    let prev_month = if month_start > earliest_month_start {
         let (py, pm) = if month == 1 {
             (year - 1, 12)
         } else {
@@ -2052,21 +2289,22 @@ pub(super) fn build_month_params(
     };
 
     // next_month: None once the following month starts past the booking
-    // horizon, so the forward arrow disappears instead of leading to a month
-    // with nothing bookable in it.
+    // window (horizon or end of the date range), so the forward arrow
+    // disappears instead of leading to a month with nothing bookable in it.
     let (ny, nm) = if month == 12 {
         (year + 1, 1)
     } else {
         (year, month + 1)
     };
     let next_month_start = NaiveDate::from_ymd_opt(ny, nm, 1).unwrap();
-    let next_month = match horizon_last_date(now_host, booking_horizon_days) {
-        Some(last) if next_month_start > last => None,
-        _ => Some(format!("{}-{:02}", ny, nm)),
+    let next_month = if next_month_start > day_end_in(last_bookable, host_tz, guest_tz) {
+        None
+    } else {
+        Some(format!("{}-{:02}", ny, nm))
     };
 
-    // Sunday = 0 for the Cascade calendar grid.
-    let first_weekday = month_start.weekday().num_days_from_sunday();
+    // Offset from the configured first column of the grid
+    let first_weekday = week_start.offset(month_start);
     let today_date = today_guest.format("%Y-%m-%d").to_string();
 
     (
@@ -2162,10 +2400,16 @@ pub(super) async fn show_slots(
 
     let guest_tz = parse_guest_tz(query.tz.as_deref());
     let host_tz = get_host_tz(&state.pool, &et_id).await;
-    let booking_horizon = get_booking_horizon(&state.pool, &et_id).await;
+    let booking_window = get_booking_window(&state.pool, &et_id).await;
+    let week_start = week_start::event(&state.pool, &et_id).await.effective();
     let guest_tz_name = guest_tz.name().to_string();
 
-    let (year, mo) = parse_month_param(query.month.as_deref(), guest_tz);
+    let (year, mo) = parse_month_param(
+        query.month.as_deref(),
+        guest_tz,
+        host_tz,
+        booking_window.bookable_from,
+    );
     let (
         start_offset,
         days_ahead,
@@ -2176,16 +2420,28 @@ pub(super) async fn show_slots(
         days_in_month,
         today_date,
         month_year,
-    ) = build_month_params(year, mo, host_tz, guest_tz, lang, booking_horizon);
+    ) = build_month_params(
+        year,
+        mo,
+        host_tz,
+        guest_tz,
+        lang,
+        booking_window,
+        week_start,
+    );
 
-    let now_host = Utc::now().with_timezone(&host_tz).naive_local();
-    let end_date = now_host.date() + Duration::days((start_offset + days_ahead) as i64);
-    let window_end = end_date.and_hms_opt(23, 59, 59).unwrap_or(now_host);
+    let (window_start, window_end) = slot_busy_window(
+        Utc::now().with_timezone(&host_tz).date_naive(),
+        start_offset,
+        days_ahead,
+        buf_before,
+        buf_after,
+    );
     let busy = BusySource::Individual(
         fetch_busy_times_for_user(
             &state.pool,
             &host_user_id,
-            now_host,
+            window_start,
             window_end,
             host_tz,
             Some(&et_id),
@@ -2201,7 +2457,7 @@ pub(super) async fn show_slots(
         min_notice,
         start_offset,
         days_ahead,
-        booking_horizon,
+        booking_window,
         host_tz,
         guest_tz,
         busy,
@@ -2251,7 +2507,9 @@ pub(super) async fn show_slots(
             month_year => month_year,
             prev_month => prev_month,
             next_month => next_month,
+            booking_window => booking_window_ctx(&booking_window, host_tz, guest_tz, lang),
             first_weekday => first_weekday,
+            week_start => week_start.index(),
             days_in_month => days_in_month,
             today_date => today_date,
             guest_tz => guest_tz_name,
@@ -2281,6 +2539,10 @@ pub(super) struct BookQuery {
     theme: Option<String>,
     #[serde(default)]
     brand: Option<String>,
+    #[serde(default)]
+    time_format: Option<String>,
+    #[serde(default)]
+    fixed_tz: Option<String>,
 }
 
 impl BookQuery {
@@ -2290,6 +2552,8 @@ impl BookQuery {
             layout: self.layout.clone(),
             theme: self.theme.clone(),
             brand: self.brand.clone(),
+            time_format: self.time_format.clone(),
+            fixed_tz: self.fixed_tz.clone(),
         }
     }
 }
@@ -2400,6 +2664,11 @@ pub(super) async fn show_book_form(
     let date_label = crate::i18n::format_long_date(date, lang);
 
     let (meeting_jitsi_label, meeting_webhook_label) = meeting_provider_labels(&state).await;
+    // The booking questions and the notes mode (#210). A failed read shows
+    // no questions; the POST reads them again and refuses what it must.
+    let booking_form = questions::booking_form(&state.pool, &et_id)
+        .await
+        .unwrap_or_default();
     let tmpl = match state.templates.get_template("book.html") {
         Ok(t) => t,
         Err(e) => return internal_error_response("internal", &e),
@@ -2425,6 +2694,8 @@ pub(super) async fn show_book_form(
             form_name => "",
             form_email => "",
             form_notes => "",
+            notes_mode => booking_form.notes_mode,
+            questions => questions::form_context(&booking_form),
             form_phone => "",
             sms_phone_mode => sms_phone_mode,
             phone_default_country => phone_default_country,

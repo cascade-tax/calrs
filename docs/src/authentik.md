@@ -2,16 +2,8 @@
 
 calrs speaks standard OpenID Connect (Authorization Code flow with PKCE), so it
 integrates with [Authentik](https://goauthentik.io/) out of the box. This page
-walks through the full setup and — importantly — the one Authentik-specific
-gotcha that will otherwise block every login with a generic
-*"Authentication failed"* error: the **`email_verified` claim**.
-
-A common deployment pairs OIDC login with calrs's
-[global EWS impersonation](#tying-it-together-ews-impersonation): users sign in
-through Authentik, and calrs uses their email to impersonate the matching
-Exchange mailbox. In that setup Authentik is the single source of identity and
-the email claim is the bridge to each user's calendar — so getting these claims
-right matters.
+walks through the full setup and, importantly, the one Authentik-specific
+gotcha that will otherwise block every login: the **`email_verified` claim**.
 
 > Tested against Authentik **2025.12**. The `email_verified` behaviour described
 > below changed in **2025.10**; on older Authentik versions you can skip that
@@ -83,7 +75,7 @@ calrs config oidc \
   --auto-register true
 ```
 
-You can also do this from **Admin → OIDC**. Once enabled, the login page shows a
+You can also do this from **Admin → Sign-in and security → OIDC**. Once enabled, the login page shows a
 **"Sign in with SSO"** button.
 
 ---
@@ -111,9 +103,11 @@ WARN  calrs::auth: OIDC callback failed: account error
        error=The identity provider has not verified your email address.
 ```
 
-and the browser lands on a generic *"Authentication failed"* page.
+and the browser lands back on the sign-in page with *"Your identity provider
+has not verified your email address"* (before 2.0.0-rc.1, a generic
+*"Authentication failed"* page).
 
-### Option A — assert `email_verified` for a trusted directory (recommended for EWS setups)
+### Option A — assert `email_verified` for a trusted directory (recommended for a directory you control)
 
 If your Authentik users are synced from a trusted source (Active Directory,
 LDAP, your Exchange directory) the addresses are real by construction, so it's
@@ -158,39 +152,13 @@ their address is actually verified.
 
 ---
 
-## Tying it together: EWS impersonation
-
-calrs links OIDC identities to local users **by email** (it first matches on the
-stable OIDC `subject`, then falls back to email). Combined with **global EWS
-impersonation**, this gives a zero-touch onboarding flow:
-
-1. A user signs in through Authentik for the first time.
-2. calrs auto-registers them with the email from the (now verified) `email`
-   claim.
-3. If global EWS impersonation has **auto-provision** enabled
-   (**Admin → EWS**), calrs immediately provisions a managed Exchange source
-   for that user, impersonating their email — their calendar starts syncing with
-   no manual source setup.
-
-### Domain mismatch
-
-Impersonation targets the user's email as their Exchange SMTP address. If the
-address Authentik sends differs from the mailbox domain (e.g. Authentik issues
-`alice@example.com` but the mailbox is `alice@example.local`), set the
-**Impersonation domain** override in **Admin → EWS**. calrs keeps the local part
-and swaps the domain, so impersonation resolves to the real mailbox. Validate
-this on one or two accounts before rolling out broadly.
-
----
-
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | Authentik shows **"Redirect URI Error"** | The redirect URI in the provider doesn't match `{CALRS_BASE_URL}/auth/oidc/callback` | Set the provider redirect URI to exactly `https://<host>/auth/oidc/callback` and make sure `CALRS_BASE_URL` matches (host, scheme, and the `/auth/` segment) |
-| **"Authentication failed"** after returning from Authentik; logs show `email_verified=true` not asserted | Authentik 2025.10+ returns `email_verified: false` by default | Apply [step 4](#4-fix-email_verified-authentik-202510) |
-| **"An account with this email already exists … not verified"** | A local account with that email exists, but `email_verified` is false so calrs won't auto-link it | Same as above — assert `email_verified: true` |
-| Login works but no calendar appears | Global EWS auto-provision is off, or the impersonation target domain is wrong | Enable auto-provision and/or set the impersonation domain override in **Admin → EWS** |
+| **"Your identity provider has not verified your email address"** on the sign-in page (a generic "Authentication failed" before 2.0.0-rc.1) | Authentik 2025.10+ returns `email_verified: false` by default | Apply [step 4](#4-fix-email_verified-authentik-202510) |
+| The same message, though a local account with that email exists | A local account with that email exists, but `email_verified` is false so calrs won't auto-link it | Same as above: assert `email_verified: true` |
 | ID token signature / discovery errors | No signing key on the provider | Assign a certificate as the provider's **Signing Key** |
 
 See also: [Authentication](./authentication.md) for the generic OIDC reference

@@ -2,37 +2,85 @@
 
 This public fork is the source for Cascade's Cal.rs deployment. Its default
 branch is based on the production release pinned by
-`cascade-tax/cascade-calendar`, not on unreleased upstream `main`.
+`cascade-tax/cascade-calendar`, not on unreleased upstream `main`. It is
+upstream `v2.0.3` plus the customizations below; `Cargo.toml` keeps
+upstream's version and the image tag carries Cascade's (`2.0.3-cascade.1`).
 
 ## Customizations
 
-- Human-facing web and email times always render in 12-hour format; the public
-  booking picker’s 24-hour selector is intentionally removed. Stored values,
-  form submissions, calendar payloads, and timezone math remain 24-hour.
+- Human-facing times always render in 12-hour format: pages, emails and text
+  messages, including the stored stamps on Sources, Admin and Invites. No
+  12/24-hour choice is offered. Stored values, form submissions, calendar
+  payloads, and timezone math remain 24-hour.
 - Month and week views, plus weekly booking-limit windows, start on Sunday.
-- The custom theme recognizes Cascade's application palette and uses the exact
-  light and dark design-system colors.
+  Upstream 2.0's week-start preference (site, user, event type) always
+  resolves to Sunday and its controls are not rendered.
+- Upstream 2.0's layout is used as shipped, recolored by one file,
+  `templates/_cascade_theme.html`, to Cascade's exact light and dark
+  design-system colors; `src/web/tests/theme.rs` pins every color variable.
 - Browser titles, dashboard branding, generated embed snippets, calendar test
   events, and notification emails use Cascade naming. The bundled favicon and
   sidebar mark are exact copies of the Cascade marketing-site assets. Internal
-  compatibility identifiers retain their upstream names.
-- Microsoft 365 connections request delegated read-only calendar access and
-  cannot be selected as booking write-back targets; the write-back path refuses
-  read-only providers (Microsoft 365, published calendar feeds) outright. The
-  provider's `event_exists` is a read-only lookup. Sync sweeps of read-only
-  sources (vanished events, delta tombstones) only update the local event
-  cache: they never look up, verify against the provider, or cancel a booking.
-- Cascade's Microsoft Graph schema extension is migration `064`, after
-  upstream's SMS and booking-horizon migrations (`062` and `063`). Databases
-  that recorded it under the legacy name `062_microsoft_graph` are adopted
-  without replaying its statements. Upstream 1.18.0's `064_booking_time_version`
-  is registered here as `065_booking_time_version`, and upstream 1.20.0's
-  `065_pending_slot_hold` through `072_booking_ics_sequence` are shifted by one
-  to `066_pending_slot_hold` through `073_booking_ics_sequence`. A database at
-  the 1.18.0-cascade baseline (001–065) applies exactly those eight on upgrade.
-  Upstream 1.20.1–1.20.6 add no migrations. Cascade's own `074_booking_firm`
-  follows, so the table has 74 rows and an upstream port shifts upstream's
-  074 onward by one more.
+  compatibility identifiers retain their upstream names. Upstream's
+  `i18n/<lang>/main.ftl` files stay as shipped: `src/i18n.rs` writes
+  Cascade's name over upstream's when the strings load, and Cascade's own
+  strings live in `i18n/<lang>/cascade.ftl`.
+- Every page outside the dashboard carries the Cascade mark above its card:
+  sign-in, register, two-factor, the booking action pages (approve, decline,
+  claim, cancel, reschedule and their results), error pages and the
+  calendar-choice step. The old fork had it on sign-in and register only.
+  The mark shows light on a dark page; a dark logo uploaded in Admin,
+  Branding replaces it. Embeds carry no mark.
+  `pages_outside_the_dashboard_carry_the_mark` holds this. Meeting dials and
+  faces on public pages use the palette instead of generated colors.
+- A booking a week or more away names its month ("Tue Jan 12", upstream
+  "Tue 12"), and a time range never breaks before AM or PM
+  (`a_far_off_booking_names_its_month`). Dashboard pages fit a 390px phone.
+- `Cargo.lock` is upstream 2.0.3's except for security updates taken inside
+  the version ranges `Cargo.toml` already allows: lettre 0.11.27 (with
+  email-encoding, email_address and base64), rustls 0.23.49, rustls-webpki
+  0.103.17, webpki-roots 1.0.12, serde_json 1.0.157 and rpassword 7.5.5.
+  `Cargo.toml` is unchanged. Expect a conflict in `Cargo.lock` at the next
+  upstream merge: take upstream's file, then run `cargo update -p <crate>`
+  again for any of these that upstream still locks below the versions here.
+- Microsoft 365 runs on upstream 2.0's Graph provider, read-only: it requests
+  delegated `Calendars.Read`, has no write-calendar step after connecting, and
+  cannot be selected as a booking write-back target. Only CalDAV and Exchange
+  (EWS) sources are written to (`factory::supports_write_back`); the
+  write-back path refuses read-only providers (Microsoft 365, published
+  calendar feeds) outright. The provider's `event_exists` is a read-only
+  lookup. Sync sweeps of read-only sources (vanished events, delta
+  tombstones) only update the local event cache: they never look up, verify
+  against the provider, or cancel a booking. A tentative Outlook event blocks
+  time (upstream frees it). Between the daily full snapshots a Graph delta
+  keeps the cache current, falling back to a full snapshot for anything
+  recurring, incomplete or unknown.
+- Published calendar feeds (ICS links) are a read-only source kind of
+  Cascade's own: guarded fetch on the shared resource-feed path, future
+  availability only, the link stored encrypted and kept out of errors and
+  logs.
+- Migrations carry upstream's file names. Cascade adds
+  `20261106163551_booking_firm` and `20261227150000_read_only_sources`; a new
+  Cascade migration takes a UTC timestamp name, as upstream's do. Databases of
+  1.20.6-cascade.8 and older numbered Cascade's `064_microsoft_graph` (first
+  recorded as `062_microsoft_graph`) and `074_booking_firm` between
+  upstream's, which shifted upstream's 064–072 by one. `src/db/cascade.rs`
+  gives those rows upstream's names at startup, in one transaction, so none of
+  them runs again; upstream's newer migrations then run one by one. If one of
+  those fails, the ones before it stay: the next start of 2.0 goes on from
+  there, but 1.20.6 cannot open the database any more, and the way back to it is
+  the backup. The tests build such a database from the old files in
+  `src/db/fixtures`. A Microsoft
+  365 source from before 2.0 is switched off and asks its host to connect
+  again. The same file gives duplicate team event-type addresses a free name
+  before upstream's unique index (074) is built.
+- The REST API with its documentation page and personal tokens, the MCP
+  server, the OAuth authorization server with connected apps, booking webhooks
+  and organization-wide Exchange access are switched off in `src/exposure.rs`:
+  their addresses answer the styled 404, their background work does not run
+  and no setting or database value turns them on. A test in
+  `src/web/tests/exposure.rs` lists every such route and fails when a merge
+  adds or moves one.
 - Windows timezone names in calendar data resolve through upstream's CLDR
   table (`src/windows_zones.rs`), except that India Standard Time keeps the
   canonical `Asia/Kolkata` rather than CLDR's alias `Asia/Calcutta`. Quoted
@@ -59,54 +107,42 @@ branch is based on the production release pinned by
 - Collective co-hosts are listed as attendees on the guest's invitation,
   confirmation and reschedule alike, without receiving the guest-style
   attendee email.
-- Event types can be duplicated from the dashboard row menu (upstream issue
-  #235 has no implementation). The copy carries every `event_types` column
-  and every settings table, starts disabled with a `-copy` slug, and leaves
-  bookings and invite links behind. A guard test fails when a migration adds
-  an `event_type_id` table without deciding whether it is copied.
+- Duplicating an event type uses upstream 2.0's implementation
+  (`duplicate_event_type_rows` in `src/web/event_types.rs`) with Cascade's
+  rules: one action in the row menu, the copy starts disabled with a `-copy`
+  slug, and a guard test fails when a migration adds an `event_type_id` table
+  without deciding whether it is copied.
+- A request that commits a booking change finishes it when the browser
+  disconnects midway (upstream #480, `BookingCommit`). Cascade's own paths
+  are covered the same way: claim, approve, decline, guest cancel, guest
+  reschedule, dashboard cancel, dashboard confirm, and the dashboard's
+  reschedule request and its resend.
+- The reason given for a cancellation or a decline is cut at 5,000 characters
+  (`given_reason`), so ending a booking never fails over it and a run of line
+  breaks cannot hold up the mail builder (RUSTSEC-2026-0666).
+- Pending and expiry emails leave out what the guest typed (upstream #473);
+  Cascade's Firm and guest-added attendees are left out with it.
 - Approving a pending booking (email link or dashboard) answers as soon as
   the booking is confirmed. The meeting link, calendar write-back, watcher
   offers, SMS and emails run afterwards as tracked background work that a
   graceful shutdown waits for, so a slow meeting webhook neither stalls the
   page nor is cut off when the host clicks again. Cancellations delete the
   calendar copies the same way. Opening the approve page starts the hosts'
-  calendar refresh that the approval re-check needs. A decline link for a
+  calendar refresh that the approval re-check needs. A booking cancelled or
+  moved while its approval is still writing the calendar gets no confirmation
+  or SMS after it, as upstream does for a new booking. A decline link for a
   booking that is no longer pending says it was already approved, declined
   or cancelled, as the approve link does.
 - Meeting-provider webhooks always send explicit UTC start and end times
   (`...Z`), including for bookings stored before 1.18.0; the Teams bridge in
   `cascade-tax/cascade-calendar` reads them as UTC.
 
-- Upstream 1.23.1's security fixes are backported onto the 1.20.6 base: a
-  new user (registration, OIDC auto-registration, `calrs user create`) always
-  gets an account of its own; startup links an orphaned account only to a
-  same-address user who has none; OIDC email linking refuses an account
-  already linked to another identity; and the private-address check covers
-  every IPv6 private range and IPv4-embedded form. An upstream port drops
-  these as already present.
-
-- Stable 1.23.2's availability reads fail closed at booking, rescheduling and
-  approval time; a failed database read never means an empty/free calendar.
-  Slot-page reads retain upstream's lenient rendering. Remote refresh timeouts
-  still use cached events; this patch does not promise live-provider freshness.
-- Stable 1.23.3's trusted-peer rate limits, connection-time outbound address
-  checks and captcha/meeting-webhook no-redirect policy are backported.
-  Published ICS sources share the guarded resource-feed fetch path. Only
-  explicitly allowlisted calendar hosts can resolve to private addresses.
-  Scheme-less proxy hostnames (including credential-bearing forms) retain
-  reqwest compatibility. Booking/approval timezone SQL reads also fail closed
-  through the existing event_timezone helper; preserve these corrections
-  when moving onto upstream versions that still lack them.
-- Stable 1.23.4's IANA 2026f data, timezone regression tests and CI currentness
-  check are backported without adding any feature migrations. The full
-  upstream timezone cross-check is retained as opt-in tooling.
-- 2.0.0-rc.4's #460/#461 and #462/#464 fixes are backported. CalDAV
-  sync-collection deletions match the percent-decoded resource name (Google
-  writes `@` as `%40`), fall back to the name as written, and delete neither
-  when both match. The host's new-booking and cancellation emails attach a
-  `METHOD:PUBLISH` copy without ATTENDEE lines; guest mail, the guest's
-  calendar download and CalDAV write-back keep their attendees. An upstream
-  port drops these as already present.
+- Upstream 2.0.3 contains what earlier versions of this fork backported
+  (1.23.1 to 1.23.4 and 2.0.0-rc.4: account linking, private-address checks,
+  fail-closed availability reads, trusted-peer rate limits, no-redirect
+  captcha and meeting webhooks, IANA 2026f, decoded CalDAV deletions, host
+  `METHOD:PUBLISH` copies). Those run on upstream's code now; the fork's test
+  cases that upstream lacked are kept beside upstream's.
 - One email per booking event when Google invites the guest. Google runs its
   own scheduling for a CalDAV write to the organizer's own Google calendar and
   ignores `SCHEDULE-AGENT=CLIENT` (measured 2026-12-07): a PUT that creates
@@ -117,7 +153,9 @@ branch is based on the production release pinned by
   cancellation of its own; host emails are unchanged. Any other outcome (no
   write-back, a refused or unreadable write, another provider, a co-host's
   calendar, approval pending) keeps Cascade's guest emails, so a failure
-  gives a duplicate rather than silence. The CalDAV copy's description holds
+  gives a duplicate rather than silence. So does an event the host took the
+  guest off: for a Meet reschedule and a cancellation, Google counts only when
+  the event lists the guest's own address. The CalDAV copy's description holds
   the notes plus the guest's Reschedule and Cancel links in the guest's
   language (with the notice windows); the guest phone is never written to the
   shared event. A Google Meet booking PUTs the event without attendees,
@@ -134,6 +172,19 @@ branch is based on the production release pinned by
   the booking (a recorded write-back failure instead), so the sync's orphan
   sweep cannot cancel it as deleted by the host (2026-12-08 incident).
 
+## Merging upstream again
+
+- Conflicts in `migrations/` never rename an upstream file. A new Cascade
+  migration takes a fresh timestamp from `scripts/new-migration.sh`.
+- A new upstream route, background task or setting that belongs to a
+  switched-off integration is added to `src/exposure.rs`; the route guard
+  test fails until it is, and `cascade-tax/cascade-calendar`'s Caddyfile
+  refuses the same addresses.
+- New upstream pages are checked for 24-hour times, week-start controls,
+  upstream's name and its theme colors.
+- `scripts/check-migrations.sh` skips its rules for the one step whose base
+  is the 1.20.6 fork (it still has `migrations/074_booking_firm.sql`).
+
 The deployment repository's weekly upstream review compares this branch with
 `olivierlambert/calrs`, reviews new releases and security changes, and reports
 whether these commits apply cleanly before any production update.
@@ -148,7 +199,7 @@ builder layers across Cloud Build workers. Build release images with:
 gcloud builds submit . \
   --project cascade-calendar-prod \
   --config cloudbuild.yaml \
-  --substitutions _TAG=1.20.6-cascade.7
+  --substitutions _TAG=2.0.3-cascade.1
 ```
 
 The `build-cache` tag is build infrastructure, not a deployable release. Pin

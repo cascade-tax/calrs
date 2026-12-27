@@ -43,18 +43,29 @@ pub fn compose(event: SmsEvent, ctx: &SmsContext<'_>) -> String {
     };
 
     let title = shorten(ctx.event_title, MAX_TITLE_CHARS);
+    let time = clock_12h(ctx.start_time);
     let body = ta(
         lang,
         key,
         [
             ("event", title.as_str()),
             ("date", ctx.date),
-            ("time", ctx.start_time),
+            ("time", time.as_str()),
             ("tz", ctx.timezone),
         ],
     );
 
     shorten(body.trim(), MAX_BODY_CHARS)
+}
+
+/// Cascade: a guest reads the same 12-hour time in the text as in the email
+/// and on the page. Callers pass the stored `HH:MM`; anything else is sent
+/// as it is.
+fn clock_12h(value: &str) -> String {
+    match chrono::NaiveTime::parse_from_str(value, "%H:%M") {
+        Ok(time) => time.format("%-I:%M %p").to_string(),
+        Err(_) => value.to_string(),
+    }
 }
 
 /// Truncate on a character boundary, appending an ellipsis when anything was
@@ -83,8 +94,14 @@ fn is_gsm7(body: &str) -> bool {
 /// Estimated billed segments for a body. Used for logging and to keep the
 /// catalogue honest in tests; the gateway's own count is authoritative.
 pub fn estimate_segments(body: &str) -> u32 {
-    let len = body.chars().count();
-    let (single, multi) = if is_gsm7(body) { (160, 153) } else { (70, 67) };
+    // GSM-7 bills characters (the basic set is all inside the BMP). UCS-2
+    // bills UTF-16 code units, so a character outside the BMP (an emoji in a
+    // host's event title) takes two.
+    let (len, single, multi) = if is_gsm7(body) {
+        (body.chars().count(), 160, 153)
+    } else {
+        (body.encode_utf16().count(), 70, 67)
+    };
     if len <= single {
         1
     } else {
@@ -123,7 +140,8 @@ mod tests {
                 event.as_str(),
                 body
             );
-            assert!(body.contains("14:00"), "{}: {}", event.as_str(), body);
+            assert!(body.contains("2:00 PM"), "{}: {}", event.as_str(), body);
+            assert!(!body.contains("14:00"), "{}: {}", event.as_str(), body);
             // A missing catalogue entry makes Fluent echo the key back.
             assert!(!body.starts_with("sms-"), "{}: {}", event.as_str(), body);
         }
@@ -158,7 +176,7 @@ mod tests {
         let long = "A".repeat(200);
         let body = compose(SmsEvent::Confirmed, &ctx(&long, None));
         assert!(body.contains('…'));
-        assert!(body.contains("14:00"));
+        assert!(body.contains("2:00 PM"));
         assert!(body.chars().count() <= MAX_BODY_CHARS);
     }
 
@@ -169,5 +187,21 @@ mod tests {
         // One Polish character forces UCS-2, so the same length costs more.
         let polish = format!("{}ł", "a".repeat(159));
         assert!(estimate_segments(&polish) > 1);
+    }
+
+    #[test]
+    fn segment_estimate_counts_utf16_code_units_in_ucs2() {
+        // 70 BMP characters fit one UCS-2 segment, 71 do not.
+        assert_eq!(estimate_segments(&"ł".repeat(70)), 1);
+        assert_eq!(estimate_segments(&"ł".repeat(71)), 2);
+        // An emoji is two UTF-16 code units: 69 characters, 70 units.
+        assert_eq!(estimate_segments(&format!("{}🎉", "ł".repeat(68))), 1);
+        // 70 characters but 71 units: billed as two segments, which counting
+        // characters would have missed.
+        assert_eq!(estimate_segments(&format!("{}🎉", "ł".repeat(69))), 2);
+        // 34 emoji are 68 units, 36 are 72 (two parts of 67).
+        assert_eq!(estimate_segments(&"🎉".repeat(34)), 1);
+        assert_eq!(estimate_segments(&"🎉".repeat(36)), 2);
+        assert_eq!(estimate_segments(&"🎉".repeat(68)), 3);
     }
 }

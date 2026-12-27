@@ -1,49 +1,41 @@
 {% extends "dashboard_base.html" %}
-{% block title %}Conflict calendars — Cascade{% endblock %}
+{% block title %}{{ t("etf-conflict-calendars") }}, Cascade{% endblock %}
+{% block main_class %}has-cards{% endblock %}
 {% block dashboard_content %}
+{% import "partials/icons.html" as ic %}
+<a href="/dashboard/event-types" class="page-back">{{ ic.icon("arrow-left", 14) }}{{ t("event-types-heading") }}</a>
 
-<div class="page-head">
-  <div class="page-head-text">
-    <h1>Conflict calendars</h1>
-    <p>Choose which of your calendars determine your availability for <strong>{{ event_title }}</strong> on {{ team_name }}.</p>
+<header class="page-header">
+  <div class="page-header-text">
+    <h1 class="page-title">{{ t("etf-conflict-calendars") }}</h1>
+    <p class="page-subtitle">{{ t("conflict-calendars-intro", event=event_title, team=team_name) }}</p>
   </div>
-</div>
+</header>
 
 {% if saved %}
-<div class="notice notice-success" style="margin-bottom: 1rem;">
-  <svg class="ic" aria-hidden="true"><use href="#i-circle-check"/></svg>
-  <span>Your conflict calendars were saved.</span>
-</div>
+<div class="notice notice--success" role="status">{{ t("conflict-calendars-saved") }}</div>
 {% endif %}
 
-<div class="card">
+<section class="card">
+  <div class="card-body">
+  {% if calendars %}
   <form method="post" action="/dashboard/group-event-types/{{ team_id }}/{{ event_slug }}/calendars">
-    {% if calendars %}
-    <div class="field-label">Your calendars</div>
-    <p class="field-hint" style="margin: 0 0 0.75rem;">Only your choices are changed here. If none are selected, all of your calendars marked busy are checked.</p>
-    <div class="check-list">
-      {% set selected_padded = "," ~ selected_calendar_ids ~ "," %}
-      {% for cal in calendars %}
-      <label class="check-option">
-        <input type="checkbox" class="cal-check" value="{{ cal.id }}" {% if ("," ~ cal.id ~ ",") in selected_padded %}checked{% endif %}>
-        {{ cal.name }}
-      </label>
-      {% endfor %}
-    </div>
+    <p class="hint" style="font-size: 0.875rem; color: var(--text-muted); margin: 0 0 0.75rem;">{{ t("conflict-calendars-hint") }}</p>
+    {% set selected_padded = "," ~ selected_calendar_ids ~ "," %}
+    {% for cal in calendars %}
+    <label style="display: flex; align-items: center; gap: 0.5rem; padding: 0.4rem 0; font-size: 0.925rem; cursor: pointer;">
+      <input type="checkbox" class="cal-check" value="{{ cal.id }}" {% if ("," ~ cal.id ~ ",") in selected_padded %}checked{% endif %}>
+      {{ cal.name }}
+    </label>
+    {% endfor %}
     <input type="hidden" name="calendar_ids" id="calendar_ids" value="{{ selected_calendar_ids }}">
-    <div class="btn-row" style="margin-top: 1rem;">
-      <button type="submit" class="btn">Save calendars</button>
-      <a href="/dashboard/event-types" class="btn btn-secondary">Back</a>
-    </div>
-    {% else %}
-    <div class="empty">
-      <div class="empty-icon"><svg class="ic" aria-hidden="true"><use href="#i-calendar-days"/></svg></div>
-      <p class="empty-text">You do not have any calendars marked busy. Add or update a calendar source first.</p>
-      <a href="/dashboard/sources" class="btn btn-sm">Calendar sources</a>
-    </div>
-    {% endif %}
+    <button type="submit" class="ui-btn ui-btn--primary" style="margin-top: 1rem;">{{ t("source-calendars-save") }}</button>
   </form>
-</div>
+  {% else %}
+  <p class="empty-line">{{ t("conflict-calendars-empty") }} <a href="/dashboard/sources">{{ t("sources-heading") }}</a></p>
+  {% endif %}
+  </div>
+</section>
 
 <script>
 document.querySelectorAll('.cal-check').forEach(function(checkbox) {

@@ -18,13 +18,16 @@ pub(super) type DueReminder = (
     Option<String>,
     Option<String>,
     Option<String>,
+    // The host the reminder goes to, who must still be allowed to read the
+    // booking's host notes for them to be included (#173).
+    String,
 );
 
 pub(super) async fn due_reminders(
     pool: &SqlitePool,
     now: chrono::DateTime<Utc>,
 ) -> Vec<DueReminder> {
-    sqlx::query_as("SELECT b.id, b.guest_name, b.guest_email, b.guest_timezone, CASE b.time_version WHEN 1 THEN b.start_at ELSE rtrim(b.start_at, 'Z') END AS start_at, CASE b.time_version WHEN 1 THEN b.end_at ELSE rtrim(b.end_at, 'Z') END AS end_at, et.title, u.name, COALESCE(u.booking_email, u.email), COALESCE(NULLIF(b.meeting_url, ''), et.location_value), b.cancel_token, b.uid, b.language, u.language, COALESCE(NULLIF(et.timezone, ''), u.timezone)
+    sqlx::query_as("SELECT b.id, b.guest_name, b.guest_email, b.guest_timezone, CASE b.time_version WHEN 1 THEN b.start_at ELSE rtrim(b.start_at, 'Z') END AS start_at, CASE b.time_version WHEN 1 THEN b.end_at ELSE rtrim(b.end_at, 'Z') END AS end_at, et.title, u.name, COALESCE(u.booking_email, u.email), COALESCE(NULLIF(b.meeting_url, ''), et.location_value), b.cancel_token, b.uid, b.language, u.language, COALESCE(NULLIF(et.timezone, ''), u.timezone), u.id
              FROM bookings b
              JOIN event_types et ON et.id = b.event_type_id
              JOIN accounts a ON a.id = et.account_id
@@ -59,33 +62,48 @@ pub(crate) fn spawn_emails<F>(task: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    EMAIL_TASKS.spawn(task);
+    BOOKING_TASKS.spawn(task);
 }
 
-/// Run the rest of a committed booking action after the HTTP response: the
-/// meeting link, calendar write-back, watcher offers and SMS of an approval,
-/// or the calendar deletes of a cancellation. These call outside services
-/// (a meeting webhook, Google, CalDAV servers) and together took long enough
-/// that hosts clicked Approve again; the browser then aborted the first
-/// request and the dropped handler left a confirmed booking with no calendar
-/// event, meeting link or guest email. Detached, they finish whatever the
-/// client does. Tracked with the emails, so a graceful shutdown waits for
-/// them too (`drain_emails`).
+/// Cascade: run the rest of a committed booking action after the HTTP
+/// response: the meeting link, calendar write-back, watcher offers and SMS of
+/// an approval, or the calendar deletes of a cancellation. These call outside
+/// services and together took long enough that hosts clicked Approve again;
+/// the browser then aborted the first request and the dropped handler left a
+/// confirmed booking with no calendar event, meeting link or guest email.
+/// Detached, they finish whatever the client does, and a graceful shutdown
+/// waits for them (`drain_emails`).
 pub(crate) fn spawn_after_response<F>(task: F)
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    EMAIL_TASKS.spawn(task);
+    BOOKING_TASKS.spawn(task);
 }
 
-/// Background email sends still in flight, so a graceful shutdown can wait
-/// for them instead of dropping them with the runtime (see `drain_emails`).
-static EMAIL_TASKS: TaskTracker = TaskTracker::new();
+/// Graceful shutdown waits for in-flight bookings and email sends before
+/// stopping the runtime (see `drain_emails`).
+pub(super) static BOOKING_TASKS: TaskTracker = TaskTracker::new();
 
 /// Counts spawned tasks and wakes waiters when the count drops to zero.
 pub(super) struct TaskTracker {
     pub(super) pending: std::sync::atomic::AtomicUsize,
     drained: tokio::sync::Notify,
+}
+
+/// Count a task until its last operation finishes, including an unwind.
+pub(super) struct TrackedTask(&'static TaskTracker);
+
+impl Drop for TrackedTask {
+    fn drop(&mut self) {
+        if self
+            .0
+            .pending
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+            == 1
+        {
+            self.0.drained.notify_waiters();
+        }
+    }
 }
 
 impl TaskTracker {
@@ -96,22 +114,17 @@ impl TaskTracker {
         }
     }
 
+    pub(super) fn track(&'static self) -> TrackedTask {
+        self.pending
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        TrackedTask(self)
+    }
+
     pub(super) fn spawn<F>(&'static self, task: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        use std::sync::atomic::Ordering;
-        // Decrement on drop, so a task that panics still counts as done.
-        struct Done(&'static TaskTracker);
-        impl Drop for Done {
-            fn drop(&mut self) {
-                if self.0.pending.fetch_sub(1, Ordering::AcqRel) == 1 {
-                    self.0.drained.notify_waiters();
-                }
-            }
-        }
-        self.pending.fetch_add(1, Ordering::AcqRel);
-        let done = Done(self);
+        let done = self.track();
         tokio::spawn(async move {
             let _done = done;
             task.await;
@@ -138,21 +151,23 @@ impl TaskTracker {
     }
 }
 
-/// Called once the HTTP server has stopped: give queued booking emails time
-/// to go out. Each send is bounded by the SMTP deadline, so this cannot hang
-/// past `timeout`.
+/// Once the HTTP server stops, wait up to `timeout` for detached bookings
+/// and queued email sends to finish.
 pub async fn drain_emails(timeout: std::time::Duration) {
-    if EMAIL_TASKS
+    if BOOKING_TASKS
         .pending
         .load(std::sync::atomic::Ordering::Acquire)
         == 0
     {
         return;
     }
-    tracing::info!("waiting for queued emails before exiting");
-    let left = EMAIL_TASKS.drain(timeout).await;
+    tracing::info!("waiting for bookings and queued emails before exiting");
+    let left = BOOKING_TASKS.drain(timeout).await;
     if left > 0 {
-        tracing::warn!(left, "shutdown: queued emails still sending were dropped");
+        tracing::warn!(
+            left,
+            "shutdown: unfinished bookings or email sends were dropped"
+        );
     }
 }
 
@@ -325,13 +340,16 @@ pub(super) fn send_new_booking_emails(m: NewBookingEmails) {
 
 /// Background task that sends booking reminders on a 60-second tick. Also
 /// piggybacks an hourly sweep of expired sessions so the `sessions` table
-/// doesn't accumulate dead rows indefinitely.
-pub async fn run_reminder_loop(pool: SqlitePool, secret_key: [u8; 32]) {
+/// doesn't accumulate dead rows indefinitely. Calendar sync runs in a task of
+/// its own (`commands::sync_scheduler`, #388), so a slow calendar server never
+/// holds up a reminder or the pending sweep.
+pub async fn run_reminder_loop(pool: SqlitePool, secret_key: crate::crypto::SecretKey) {
     let mut last_session_cleanup = std::time::Instant::now();
+    let mut last_rate_prune = std::time::Instant::now();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
 
-        // Hourly: prune sessions whose `expires_at` has passed.
+        // Hourly: prune sessions whose `expires_at` has passed, and old time off.
         if last_session_cleanup.elapsed() >= std::time::Duration::from_secs(3600) {
             match crate::auth::cleanup_expired_sessions(&pool).await {
                 Ok(removed) if removed > 0 => {
@@ -340,45 +358,55 @@ pub async fn run_reminder_loop(pool: SqlitePool, secret_key: [u8; 32]) {
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "session cleanup failed"),
             }
+            // Time off that ended long ago blocks nothing any more (#46).
+            match crate::time_off::prune(&pool, Utc::now()).await {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "ended time off pruned");
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "time off cleanup failed"),
+            }
             last_session_cleanup = std::time::Instant::now();
+            if let Err(e) = crate::oauth::cleanup(&pool).await {
+                tracing::warn!(error = %e, "OAuth cleanup failed");
+            }
         }
 
-        // Pending requests: decline the ones past their deadline and nudge
-        // hosts halfway there (#234).
-        sweep_pending_requests(&pool, &secret_key, Utc::now()).await;
-
-        // Reminders run in their own function: their early exits (nothing
-        // due, no channel configured) used to `continue` this loop and skip
-        // the background sync below on almost every tick.
-        send_due_reminders(pool.clone(), secret_key).await;
-
-        // Calendar write-backs that failed earlier and are due another try
-        // (#162).
-        writeback::retry_failed_writebacks(&pool, &secret_key, Utc::now()).await;
-
-        // Background sync: pick the stalest enabled source and sync it.
-        // With ctag + sync-token this is very cheap for unchanged calendars.
-        let stalest: Option<(String,)> = sqlx::query_as(
-            "SELECT cs.id
-             FROM caldav_sources cs
-             WHERE cs.enabled = 1
-             ORDER BY MAX(COALESCE(cs.last_synced, '2000-01-01'), COALESCE(cs.last_sync_error_at, '2000-01-01')) ASC
-             LIMIT 1",
-        )
-        .fetch_optional(&pool)
-        .await
-        .unwrap_or(None);
-
-        if let Some((source_id,)) = stalest {
-            crate::commands::sync::sync_source_by_id(&pool, &secret_key, &source_id).await;
-            tracing::debug!(source_id = %source_id, "background sync completed");
+        // Every five minutes, like the in-memory limiters' sweep: closed
+        // rate limit windows (#85).
+        if last_rate_prune.elapsed() >= std::time::Duration::from_secs(300) {
+            if let Err(e) = super::prune_rate_limit_counters(&pool, Utc::now().timestamp()).await {
+                tracing::warn!(error = %e, "rate limit counter cleanup failed");
+            }
+            last_rate_prune = std::time::Instant::now();
         }
+
+        reminder_tick(&pool, &secret_key).await;
     }
+}
+
+/// The per-minute work of [`run_reminder_loop`] besides the hourly cleanup.
+/// No calendar sync here (#388): it has its own task.
+pub(super) async fn reminder_tick(pool: &SqlitePool, secret_key: &[u8; 32]) {
+    // Pending requests: decline the ones past their deadline and nudge
+    // hosts halfway there (#234).
+    sweep_pending_requests(pool, secret_key, Utc::now()).await;
+
+    // Reminders run in their own function: their early exits (nothing
+    // due, no channel configured) must not skip the work below.
+    send_due_reminders(pool.clone(), secret_key).await;
+
+    // Calendar write-backs that failed earlier and are due another try
+    // (#162).
+    writeback::retry_failed_writebacks(pool, secret_key, Utc::now()).await;
+    // Copies on a chosen calendar whose delete failed when the booking
+    // ended (#47).
+    sweep_leftover_copies(pool, secret_key, Utc::now()).await;
 }
 
 /// One pass of the reminder batch: email and SMS reminders for confirmed
 /// bookings whose reminder time has come.
-async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
+pub(super) async fn send_due_reminders(pool: SqlitePool, secret_key: &[u8; 32]) {
     // Find bookings that need a reminder:
     // - status is confirmed
     // - reminder not yet sent
@@ -399,11 +427,11 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
     // SMS is delivered independently of email, so a deployment with SMS
     // but no SMTP still gets its reminders out. Skip the batch only when
     // neither channel can deliver anything.
-    let smtp_config = crate::email::load_smtp_config(&pool, &secret_key)
+    let smtp_config = crate::email::load_smtp_config(&pool, secret_key)
         .await
         .ok()
         .flatten();
-    let sms_configured = crate::sms::load_config(&pool, &secret_key)
+    let sms_configured = crate::sms::load_config(&pool, secret_key)
         .await
         .ok()
         .flatten()
@@ -428,6 +456,7 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
         guest_language,
         host_language,
         host_timezone,
+        host_user_id,
     ) in &due
     {
         // Legacy times use the event timezone; version 1 timestamps are UTC. Convert
@@ -443,8 +472,13 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
 
         let location = location_value.as_ref().filter(|v| !v.is_empty()).cloned();
 
-        let (guest_notes, guest_phone_shown) = booking_guest_input(&pool, uid).await;
+        let GuestInput {
+            notes: guest_notes,
+            phone: guest_phone_shown,
+            answers: guest_answers,
+        } = booking_guest_input(&pool, uid).await;
         let details = crate::email::BookingDetails {
+            calendar_links: None,
             utc_times: crate::booking_time::ics_times(start_at, end_at),
             event_title: event_title.clone(),
             firm: crate::email::stored_booking_firm(&pool, uid).await,
@@ -459,6 +493,7 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
             uid: uid.clone(),
             notes: guest_notes,
             guest_phone: guest_phone_shown,
+            answers: guest_answers,
             location,
             reminder_minutes: None,
             additional_attendees: vec![],
@@ -469,7 +504,7 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
             resource_name: booking_resource_label(&pool, uid).await,
             sequence: booking_ics_sequence(&pool, uid).await,
             attendee_languages: Vec::new(),
-            calendar_links: None,
+            guest_footer: crate::email::guest_footer_for_booking(&pool, bid).await,
         };
 
         let guest_cancel_url = cancel_token.as_ref().and_then(|t| {
@@ -509,8 +544,11 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
                 "guest_reminder",
                 uid,
             );
+            // Only the host's copy reads the host notes (#173).
+            let host_notes = host_notes_for_reader(&pool, uid, Some(host_user_id)).await;
             log_email_result(
-                crate::email::send_host_reminder(smtp_config, &details).await,
+                crate::email::send_host_reminder(smtp_config, &details, host_notes.as_deref())
+                    .await,
                 "host_reminder",
                 uid,
             );
@@ -524,7 +562,7 @@ async fn send_due_reminders(pool: SqlitePool, secret_key: [u8; 32]) {
             if let Some(ctx) =
                 crate::sms::SmsContext::for_booking(&details, details.guest_phone.as_deref(), true)
             {
-                crate::sms::notify_guest(&pool, &secret_key, crate::sms::SmsEvent::Reminder, ctx)
+                crate::sms::notify_guest(&pool, secret_key, crate::sms::SmsEvent::Reminder, ctx)
                     .await;
                 notified = true;
             }
@@ -632,12 +670,12 @@ pub(super) async fn notify_watchers(
     // Claim tokens are written here, in the request; the emails carrying them
     // go out in the background so a slow relay cannot stall the booking.
     // Each watcher reads the offer in their own saved language (#209).
-    let mut outgoing: Vec<(String, String, Option<String>, String)> = Vec::new();
+    let mut outgoing: Vec<(String, String, Option<String>, String, String)> = Vec::new();
 
     for (team_id,) in &watcher_team_ids {
         // Get all members of the watcher team
-        let members: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT u.id, u.name, COALESCE(u.booking_email, u.email), u.language \
+        let members: Vec<(String, String, String, Option<String>, String)> = sqlx::query_as(
+            "SELECT u.id, u.name, COALESCE(u.booking_email, u.email), u.language, u.timezone \
              FROM users u JOIN team_members tm ON tm.user_id = u.id \
              WHERE tm.team_id = ? AND u.enabled = 1",
         )
@@ -646,7 +684,7 @@ pub(super) async fn notify_watchers(
         .await
         .unwrap_or_default();
 
-        for (user_id, user_name, user_email, user_language) in &members {
+        for (user_id, user_name, user_email, user_language, user_timezone) in &members {
             let token = uuid::Uuid::new_v4().to_string();
             let token_id = uuid::Uuid::new_v4().to_string();
 
@@ -674,6 +712,7 @@ pub(super) async fn notify_watchers(
                 user_email.clone(),
                 user_language.clone(),
                 claim_url,
+                user_timezone.clone(),
             ));
         }
     }
@@ -688,7 +727,7 @@ pub(super) async fn notify_watchers(
     let details = details.clone();
     let assigned_to_name = assigned_to_name.to_string();
     spawn_emails(async move {
-        for (user_name, user_email, user_language, claim_url) in &outgoing {
+        for (user_name, user_email, user_language, claim_url, user_timezone) in &outgoing {
             log_email_result(
                 crate::email::send_watcher_claim_notification(
                     &smtp_config,
@@ -696,6 +735,7 @@ pub(super) async fn notify_watchers(
                     user_name,
                     user_email,
                     user_language.as_deref(),
+                    Some(user_timezone.as_str()),
                     &assigned_to_name,
                     claim_url,
                 )

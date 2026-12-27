@@ -5,28 +5,54 @@
 use super::*;
 
 mod admin;
+mod admin_stats;
+mod api;
+mod api_answers;
+mod api_doc;
 mod auth_pages;
 mod availability;
 mod booking;
 mod booking_actions;
+mod booking_buffers;
+mod booking_notes;
 mod booking_time;
 mod branding;
+mod calendar_week_start;
 mod cascade;
+mod concurrency;
 mod dashboard;
+mod directory;
+mod duplicate_event_type;
 mod emails;
+mod event_type_create;
 mod event_types;
+mod ews_global;
+mod exposure;
 mod fail_closed;
 mod format;
+mod google_copies;
 mod guards;
+mod guest_footer;
 mod hosts;
 mod invites;
+mod landing;
+mod mcp;
+mod oauth;
 mod organizer;
+mod overview_stats;
 mod page_language;
+mod pagination;
 mod pending_hold;
 mod public_pages;
+mod questions;
 mod resources;
 mod security;
+mod sms_spend;
 mod sources;
+mod theme;
+mod time_off;
+mod webhooks;
+mod write_destinations;
 mod writeback_failures;
 
 // --- has_conflict tests ---
@@ -41,10 +67,15 @@ fn dt(y: i32, m: u32, d: u32, h: u32, mi: u32) -> NaiveDateTime {
 // --- Integration tests with in-memory SQLite ---
 
 async fn setup_test_db() -> SqlitePool {
+    setup_test_db_with(2).await
+}
+
+/// [`setup_test_db`] with a pool of `connections`.
+async fn setup_test_db_with(connections: u32) -> SqlitePool {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
     let pool = SqlitePoolOptions::new()
-        .max_connections(2)
+        .max_connections(connections)
         .connect_with(
             SqliteConnectOptions::from_str("sqlite::memory:")
                 .unwrap()
@@ -180,8 +211,11 @@ async fn insert_team_with_et(
     // Each team event gets its own placeholder account to avoid colliding
     // with personal events under the unique(account_id, slug) constraint.
     let account_id = uuid::Uuid::new_v4().to_string();
-    sqlx::query("INSERT INTO accounts (id, name, email, timezone) VALUES (?, 't', 't@x', 'UTC')")
+    // Its own address too: accounts.email is unique, and a test may need
+    // several teams.
+    sqlx::query("INSERT INTO accounts (id, name, email, timezone) VALUES (?, 't', ?, 'UTC')")
         .bind(&account_id)
+        .bind(format!("t-{account_id}@x"))
         .execute(pool)
         .await
         .unwrap();
@@ -309,7 +343,12 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 async fn setup_test_app() -> (Router, SqlitePool, String, String) {
-    let pool = setup_test_db().await;
+    setup_test_app_with(2).await
+}
+
+/// [`setup_test_app`] over a pool of `connections` (see [`setup_test_db_with`]).
+async fn setup_test_app_with(connections: u32) -> (Router, SqlitePool, String, String) {
+    let pool = setup_test_db_with(connections).await;
     let (user_id, _account_id, et_id) = seed_test_data(&pool).await;
 
     // Create a session for the test user
@@ -325,20 +364,51 @@ async fn setup_test_app() -> (Router, SqlitePool, String, String) {
         .await
         .unwrap();
 
-    let data_dir = std::env::temp_dir().join(format!("calrs_test_{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&data_dir).unwrap();
-
-    let router = create_router(pool.clone(), data_dir, [0u8; 32])
+    // The router (and every clone a test makes) holds the directory, so it
+    // is removed once the last one is dropped.
+    let data_dir = std::sync::Arc::new(TestDataDir::new());
+    // A peer, as a socket would give: a trusted local proxy, so tests that
+    // set X-Forwarded-For pick their client address.
+    let router = create_router(pool.clone(), data_dir.to_path_buf(), [0u8; 32])
         .await
+        .layer(axum::Extension(data_dir))
         .layer(local_proxy_peer());
     (router, pool, session_token, et_id)
 }
 
+/// The connection info a router gets from `calrs serve`, for a router
+/// driven without a socket: a reverse proxy on the same host.
 fn local_proxy_peer() -> axum::extract::connect_info::MockConnectInfo<std::net::SocketAddr> {
     axum::extract::connect_info::MockConnectInfo(std::net::SocketAddr::from((
         [127, 0, 0, 1],
         40_000,
     )))
+}
+
+/// A data directory under the system temp dir, removed when dropped. Keep
+/// it alive for as long as the router built on it is used.
+struct TestDataDir(std::path::PathBuf);
+
+impl TestDataDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!("calrs_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl std::ops::Deref for TestDataDir {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDataDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 async fn insert_test_user_with_session(
@@ -515,6 +585,22 @@ fn far_future_monday() -> String {
     d.format("%Y-%m-%d").to_string()
 }
 
+/// The slot start times the page offers for `date`, read from the JSON the
+/// slot picker renders from (the times themselves are drawn client-side).
+fn slot_times_on(page: &str, date: &str) -> Vec<String> {
+    let key = format!("\"{date}\": [");
+    let Some(i) = page.find(&key) else {
+        return Vec::new();
+    };
+    let rest = &page[i + key.len()..];
+    let end = rest.find(']').unwrap_or(0);
+    rest[..end]
+        .split("\"start\":\"")
+        .skip(1)
+        .filter_map(|chunk| chunk.split('"').next().map(str::to_string))
+        .collect()
+}
+
 fn book_body(csrf: &str) -> String {
     format!(
         "_csrf={}&date={}&time=10:00&name=Guest&email=guest%40test.com&tz=UTC",
@@ -588,6 +674,17 @@ async fn seed_team_event_type(pool: &SqlitePool) -> (String, String) {
 struct CapturedMail {
     rcpt: Vec<String>,
     data: String,
+}
+
+impl CapturedMail {
+    /// Whether `email` is one of this mail's recipients. Matches the whole
+    /// `<address>` of the RCPT TO line, not a substring: `token@test.com` is
+    /// not `friend-token@test.com`, and which of the two arrived first used
+    /// to decide whether a lookup saw one mail or two.
+    fn is_to(&self, email: &str) -> bool {
+        let bracketed = format!("<{email}>");
+        self.rcpt.iter().any(|r| r.contains(&bracketed))
+    }
 }
 
 /// Anonymous loopback MTA (no AUTH, no STARTTLS) that accepts any number
@@ -696,10 +793,7 @@ async fn mail_to(mails: &std::sync::Mutex<Vec<CapturedMail>>, email: &str) -> St
     loop {
         {
             let mails = mails.lock().unwrap();
-            let found: Vec<&CapturedMail> = mails
-                .iter()
-                .filter(|m| m.rcpt.iter().any(|r| r.contains(&format!("<{email}>"))))
-                .collect();
+            let found: Vec<&CapturedMail> = mails.iter().filter(|m| m.is_to(email)).collect();
             if !found.is_empty() || std::time::Instant::now() >= deadline {
                 assert_eq!(found.len(), 1, "expected one email to {email}");
                 return decode_quoted_printable(&found[0].data);
@@ -725,7 +819,7 @@ async fn settled_mails_to(mails: &std::sync::Mutex<Vec<CapturedMail>>, email: &s
         .lock()
         .unwrap()
         .iter()
-        .filter(|m| m.rcpt.iter().any(|r| r.contains(&format!("<{email}>"))))
+        .filter(|m| m.is_to(email))
         .map(|m| decode_quoted_printable(&m.data))
         .collect()
 }

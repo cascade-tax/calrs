@@ -1,6 +1,6 @@
 [package]
 name = "calrs"
-version = "1.20.6"
+version = "2.0.3"
 edition = "2021"
 description = "A fast, self-hostable scheduling platform. Like Cal.com, but written in Rust."
 license = "AGPL-3.0"
@@ -21,12 +21,15 @@ async-trait = "0.1"
 # Database
 sqlx = { version = "0.7", features = ["runtime-tokio-rustls", "sqlite", "migrate", "chrono", "uuid"] }
 
-# HTTP client (for CalDAV)
-reqwest = { version = "0.11", features = ["rustls-tls", "json"], default-features = false }
-# Only to name the DNS `Name` type of reqwest 0.11's `Resolve` trait, which
-# `net_guard::GuardedResolver` implements (#363). Same version and features
-# as reqwest already pulls in.
-hyper = { version = "0.14", default-features = false, features = ["client", "tcp"] }
+# HTTP client (for CalDAV). `http2` and `charset` are on by default in
+# reqwest 0.12 but off here with the default features (which would bring
+# native-tls): 0.11 always offered HTTP/2 and decoded text() by charset.
+reqwest = { version = "0.12", features = ["rustls-tls", "json", "http2", "charset"], default-features = false }
+
+# XML (CalDAV/WebDAV multistatus responses)
+quick-xml = "0.39"
+# Charset decoding of capped CalDAV bodies, as reqwest's text() does it
+encoding_rs = "0.8"
 
 # Time & timezone
 chrono = { version = "0.4", features = ["serde"] }
@@ -57,7 +60,7 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 # Web server
 axum = { version = "0.8", features = ["macros", "multipart"] }
 axum-extra = { version = "0.10", features = ["cookie", "form"] }
-minijinja = { version = "2", features = ["loader", "json"] }
+minijinja = { version = "2", features = ["loader", "json", "urlencode"] }
 tower-http = { version = "0.6", features = ["trace", "set-header"] }
 
 # Logging
@@ -66,6 +69,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Encryption (credential storage)
 aes-gcm = "0.10"
+# Wipes the expanded AES key schedule when a cipher is dropped (#85).
+aes = { version = "0.8", features = ["zeroize"] }
 zeroize = "1"
 
 # HMAC-SHA256 for outbound webhook signatures
@@ -77,6 +82,7 @@ argon2 = { version = "0.5", features = ["rand"] }
 rand = "0.8"
 base64 = "0.22"
 subtle = "2"
+totp-rs = { version = "6", default-features = false, features = ["std", "qr", "zeroize"] }
 openidconnect = { version = "4.0.1", default-features = false, features = ["reqwest", "rustls-tls"] }
 iana-time-zone = "0.1.65"
 urlencoding = "2"
@@ -87,6 +93,9 @@ pulldown-cmark = { version = "0.12", default-features = false, features = ["html
 # Browser launch (CLI OAuth2)
 open = "5"
 
+# OpenAPI document of the REST API (#169), generated from the handlers
+utoipa = { version = "6", features = ["preserve_order", "preserve_path_order"] }
+
 # Localization (Fluent)
 fluent-bundle = "0.15"
 unic-langid = "0.9"
@@ -94,12 +103,17 @@ unic-langid = "0.9"
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# The source guards in src/web/tests/guards.rs walk struct literals with a
+# real Rust parser; span-locations gives them line numbers.
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tarpaulin)'] }
 
 # chrono-tz 0.8.6 with its tz data replaced by IANA tzdata 2026f, for the zones
-# whose rules changed in 2026. scripts/check-tzdata.sh checks currentness.
+# that moved to permanent offsets in 2026. No chrono-tz release carries 2026
+# data yet; scripts/check-tzdata.sh (CI) fails when IANA has a newer release.
 # See vendor/chrono-tz/CALRS.md for how to refresh it, and drop this patch once
 # a chrono-tz release has the data.
 [patch.crates-io]

@@ -9,11 +9,27 @@ use super::*;
 #[test]
 fn month_grid_uses_sunday_as_first_day() {
     // August 1, 2026 is a Saturday: its Sunday-first grid offset is 6.
-    let params = build_month_params(2026, 8, chrono_tz::UTC, chrono_tz::UTC, "en", None);
+    let params = build_month_params(
+        2026,
+        8,
+        chrono_tz::UTC,
+        chrono_tz::UTC,
+        "en",
+        BookingWindow::default(),
+        WeekStart::Sun,
+    );
     assert_eq!(params.5, 6);
 
     // November 1, 2026 is a Sunday and therefore starts at column 0.
-    let params = build_month_params(2026, 11, chrono_tz::UTC, chrono_tz::UTC, "en", None);
+    let params = build_month_params(
+        2026,
+        11,
+        chrono_tz::UTC,
+        chrono_tz::UTC,
+        "en",
+        BookingWindow::default(),
+        WeekStart::Sun,
+    );
     assert_eq!(params.5, 0);
 }
 
@@ -159,6 +175,9 @@ async fn capture_calendar_put(
 #[tokio::test]
 async fn troubleshoot_includes_collective_team_event_types() {
     let (app, pool, session, et_id) = setup_test_app().await;
+    // Within the year every booking page offers.
+    let day = far_future_monday();
+    let compact = day.replace('-', "");
     let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
         .fetch_one(&pool)
         .await
@@ -224,8 +243,8 @@ async fn troubleshoot_includes_collective_team_event_types() {
     let owner_calendar_id = seed_synced_event(
         &pool,
         &owner_account_id,
-        "20300107T080000",
-        "20300107T083000",
+        &format!("{compact}T080000"),
+        &format!("{compact}T083000"),
         "UTC",
         "OPAQUE",
     )
@@ -239,8 +258,8 @@ async fn troubleshoot_includes_collective_team_event_types() {
     seed_synced_event(
         &pool,
         &member_account_id,
-        "20300107T100000",
-        "20300107T110000",
+        &format!("{compact}T100000"),
+        &format!("{compact}T110000"),
         "UTC",
         "OPAQUE",
     )
@@ -250,14 +269,10 @@ async fn troubleshoot_includes_collective_team_event_types() {
         .await
         .unwrap();
 
+    let url = format!("/dashboard/troubleshoot?event_type={et_id}&date={day}");
     let response = app
-        .oneshot(get_authed(
-            &format!(
-                "/dashboard/troubleshoot?event_type={}&date=2030-01-07",
-                et_id
-            ),
-            &session,
-        ))
+        .clone()
+        .oneshot(get_authed(&url, &session))
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
@@ -270,12 +285,43 @@ async fn troubleshoot_includes_collective_team_event_types() {
         body.contains("Other Member unavailable"),
         "a collective member's busy calendar should block the team timeline"
     );
-    assert!(body.contains("Calendar conflict"));
+    // Whose time and what kind, never the event or the calendar behind it.
+    assert!(!body.contains("Calendar event: Busy"));
+    assert!(!body.contains("(Cal)"));
+    assert!(body.contains("(Calendar event)"));
     assert!(
         body.contains("Other Member outside working hours"),
         "a collective member's working hours should block the team timeline"
     );
     assert!(!body.contains("personal event types only"));
+
+    // A member's booking and time off block the team too, unnamed.
+    let member_personal = insert_personal_et(&pool, &member_id, "member-own").await;
+    let nine = NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+        .unwrap()
+        .and_hms_opt(9, 0, 0)
+        .unwrap();
+    insert_booking(&pool, &member_personal, None, nine, "confirmed").await;
+    crate::time_off::add(
+        &pool,
+        &member_id,
+        (nine + Duration::minutes(150)).and_utc(),
+        (nine + Duration::minutes(180)).and_utc(),
+        "UTC",
+        Some("Dentist"),
+    )
+    .await
+    .unwrap();
+    let body = body_string(app.oneshot(get_authed(&url, &session)).await.unwrap()).await;
+    assert!(
+        body.contains("9:00 AM&ndash;9:30 AM: Other Member unavailable (Booking)"),
+        "{body}"
+    );
+    assert!(
+        body.contains("11:30 AM&ndash;12:00 PM: Other Member unavailable (Time off)"),
+        "{body}"
+    );
+    assert!(!body.contains("Dentist"), "{body}");
 }
 
 #[tokio::test]
@@ -691,7 +737,7 @@ async fn create_published_source_encrypts_and_redacts_bearer_url() {
     assert_eq!(row.4, "basic");
     assert_eq!(row.5, "published_ics");
     assert_eq!(
-        crate::crypto::decrypt_password(&[0u8; 32], &row.3).unwrap(),
+        *crate::crypto::decrypt_password(&[0u8; 32], &row.3).unwrap(),
         "https://example.com/private-calendar.ics"
     );
 
@@ -718,6 +764,8 @@ async fn create_published_source_encrypts_and_redacts_bearer_url() {
         .unwrap();
     let edit_body = body_string(edit).await;
     assert!(edit_body.contains("Leave empty to keep current feed"));
+    assert!(edit_body.contains(r#"<h2 id="src-title">Published calendar (ICS)</h2>"#));
+    assert!(!edit_body.contains("Leave the password blank"));
     assert!(!edit_body.contains("private-calendar.ics"));
 }
 
@@ -948,7 +996,12 @@ async fn assert_same_child_rows(pool: &SqlitePool, table: &str, source: &str, co
     let cols: Vec<String> = column_names(pool, table)
         .await
         .into_iter()
-        .filter(|c| c != "id" && c != "event_type_id")
+        .filter(|c| {
+            !matches!(
+                c.as_str(),
+                "id" | "event_type_id" | "created_at" | "last_refused_at" | "last_refused_error"
+            )
+        })
         .collect();
     let select = |id: &str| {
         format!(
@@ -997,18 +1050,33 @@ async fn every_event_type_child_table_is_either_duplicated_or_left_behind() {
     .fetch_all(&pool)
     .await
     .unwrap();
+    let copied = COPIED_CHILD_TABLES.map(|(table, ..)| table);
     for table in &tables {
         assert!(
-            DUPLICATED_CHILD_TABLES.contains(&table.as_str())
-                || NOT_DUPLICATED_TABLES.contains(&table.as_str()),
+            copied.contains(&table.as_str()) || NOT_COPIED_TABLES.contains(&table.as_str()),
             "{table} references event types: decide whether Duplicate copies it"
         );
     }
-    for listed in DUPLICATED_CHILD_TABLES.iter().chain(NOT_DUPLICATED_TABLES) {
+    for listed in copied.iter().chain(&NOT_COPIED_TABLES) {
         assert!(
             tables.iter().any(|t| t == listed),
             "{listed} no longer exists"
         );
+    }
+    // The copied column lists are written out: a column added later must be
+    // copied too, or named here as one the copy starts without.
+    for (table, columns, _) in COPIED_CHILD_TABLES {
+        let columns: Vec<&str> = columns.split(", ").collect();
+        for column in column_names(&pool, table).await {
+            let own = matches!(
+                column.as_str(),
+                "id" | "event_type_id" | "created_at" | "last_refused_at" | "last_refused_error"
+            );
+            assert!(
+                own || columns.contains(&column.as_str()),
+                "{table}.{column}: decide whether Duplicate copies it"
+            );
+        }
     }
 }
 
@@ -1099,6 +1167,26 @@ async fn duplicating_a_team_event_type_copies_every_setting_and_child_row() {
         .await
         .unwrap();
     attach_resource(&pool, &source_id, &insert_resource(&pool, "Room").await).await;
+    sqlx::query("INSERT INTO event_type_write_targets (event_type_id, user_id, calendar_id) SELECT ?, user_id, ? FROM accounts WHERE id = ?")
+        .bind(&source_id)
+        .bind(&calendar_id)
+        .bind(&account_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO event_type_questions (id, event_type_id, position, key, kind, label) VALUES ('q1', ?, 0, 'entity', 'short_text', 'Entity name')")
+        .bind(&source_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A favourite is one person's own, and stays on the original.
+    sqlx::query("INSERT INTO event_type_favorites (user_id, event_type_id) VALUES (?, ?)")
+        .bind(&member_id)
+        .bind(&source_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // Guest records stay with the original.
     insert_booking(&pool, &source_id, None, dt(2030, 1, 7, 10, 0), "confirmed").await;
@@ -1152,6 +1240,10 @@ async fn duplicating_a_team_event_type_copies_every_setting_and_child_row() {
             "enabled",
             "created_at",
             "created_by_user_id",
+            // A copy follows the create rules: only someone who may switch
+            // SMS on or write the guest footer copies those two.
+            "sms_phone_mode",
+            "guest_email_footer",
         ]
         .contains(&column.as_str())
         {
@@ -1169,10 +1261,10 @@ async fn duplicating_a_team_event_type_copies_every_setting_and_child_row() {
         assert!(same, "event_types.{column} was not copied");
     }
 
-    for table in DUPLICATED_CHILD_TABLES {
+    for (table, ..) in COPIED_CHILD_TABLES {
         assert_same_child_rows(&pool, table, &source_id, &copy_id).await;
     }
-    for table in NOT_DUPLICATED_TABLES {
+    for table in NOT_COPIED_TABLES {
         let copied: i64 = sqlx::query_scalar(&format!(
             "SELECT COUNT(*) FROM {table} WHERE event_type_id = ?"
         ))
@@ -1419,7 +1511,7 @@ async fn decline_link_after_approval_says_already_approved() {
     assert!(body_string(unknown).await.contains("Invalid link"));
 }
 
-/// The overview's event-type tile counts what the Event types page lists:
+/// The overview's event-type count covers what the Event types page lists:
 /// personal and team types alike, not only the personal ones.
 #[tokio::test]
 async fn overview_event_type_count_includes_team_event_types() {
@@ -1463,18 +1555,212 @@ async fn overview_event_type_count_includes_team_event_types() {
     let other = insert_role_user(&pool, "other@x", "user").await;
     insert_personal_et(&pool, &other, "other-personal").await;
 
+    // Only the team types are left: the overview offers the booking link
+    // and does not ask for a first event type.
+    sqlx::query("DELETE FROM event_types WHERE team_id IS NULL AND account_id = ?")
+        .bind(&account_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let copy_link = r#"<div class="empty-actions"><button"#;
+    let body = body_string(
+        app.clone()
+            .oneshot(get_authed("/dashboard", &session))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(body.contains(copy_link), "team event types count");
+
+    sqlx::query("DELETE FROM event_types WHERE team_id = 'count-team'")
+        .execute(&pool)
+        .await
+        .unwrap();
     let body = body_string(
         app.oneshot(get_authed("/dashboard", &session))
             .await
             .unwrap(),
     )
     .await;
-    let tile = body
-        .split("<div class=\"stat-value\">")
-        .nth(1)
-        .and_then(|rest| rest.split('<').next())
+    assert!(
+        !body.contains(copy_link),
+        "someone else's personal event type does not count"
+    );
+}
+
+/// The REST API, MCP, connected apps, booking webhooks and managed Exchange
+/// are switched off in this installation, so no page offers a way in, not
+/// even to an administrator.
+#[tokio::test]
+async fn no_page_links_to_a_switched_off_integration() {
+    let (app, pool, session, _) = setup_test_app().await;
+    let (team_id, _) = insert_team_with_et(&pool, "links", "links-et", &[]).await;
+    for uri in [
+        "/dashboard".to_string(),
+        "/dashboard/settings".to_string(),
+        "/dashboard/admin".to_string(),
+        "/dashboard/event-types".to_string(),
+        "/dashboard/event-types/new".to_string(),
+        "/dashboard/event-types/test-meeting/edit".to_string(),
+        "/dashboard/sources".to_string(),
+        "/dashboard/sources/new".to_string(),
+        "/dashboard/bookings".to_string(),
+        "/dashboard/teams".to_string(),
+        format!("/dashboard/teams/{team_id}/settings"),
+        "/u/testuser".to_string(),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(get_authed(&uri, &session))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{uri}");
+        let body = body_string(response).await;
+        for entry in [
+            "/dashboard/webhooks",
+            "/admin/webhooks",
+            "/dashboard/settings/apps",
+            "/dashboard/settings/api-tokens",
+            "/admin/api-tokens",
+            "/api/",
+            "/mcp",
+            "/oauth/",
+            "ews-global",
+            "Webhook payload",
+        ] {
+            assert!(!body.contains(entry), "{uri} offers {entry}");
+        }
+        assert!(!body.contains("Calendars.ReadWrite"), "{uri}");
+    }
+}
+
+/// On a phone the month grid swaps the weekday names for short ones, so the
+/// rule hiding the short ones has to come before the phone rules.
+#[test]
+fn the_month_grid_keeps_its_weekday_row_on_a_phone() {
+    let slots = include_str!("../../../templates/slots.html");
+    let at = |rule: &str| slots.find(rule).unwrap_or_else(|| panic!("no {rule}"));
+    assert!(
+        at(".cal-weekday .cal-weekday-short { display: none; }")
+            < at(".cal-weekday .cal-weekday-short { display: inline; }")
+    );
+}
+
+/// Every page outside the dashboard carries the Cascade mark, and none uses a
+/// button class that only the dashboard's own layout styles.
+#[test]
+fn pages_outside_the_dashboard_carry_the_mark() {
+    let mut pages = 0;
+    for dir in ["templates", "templates/auth"] {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            // The consent page belongs to the switched-off connected apps.
+            if path.extension().is_none_or(|e| e != "html")
+                || path.ends_with("dashboard_base.html")
+                || path.ends_with("consent.html")
+            {
+                continue;
+            }
+            let html = std::fs::read_to_string(&path).unwrap();
+            if !html.contains(r#"{% extends "base.html" %}"#) {
+                continue;
+            }
+            pages += 1;
+            assert!(
+                html.contains(r#"{% include "partials/public_logo.html" %}"#),
+                "{path:?} has no mark"
+            );
+            assert!(!html.contains("ui-btn"), "{path:?} has an unstyled button");
+        }
+    }
+    assert!(pages > 15, "found only {pages} pages");
+}
+
+/// The reschedule page names the booking's current time in words, on the
+/// 12-hour clock.
+#[tokio::test]
+async fn the_reschedule_banner_reads_the_current_time_on_a_12_hour_clock() {
+    let (app, pool, _, et_id) = setup_test_app().await;
+    insert_booking_at(&pool, &et_id, "banner-c", "banner-r", Duration::days(3)).await;
+    sqlx::query(
+        "UPDATE bookings SET start_at = '2099-01-20T14:30:00', end_at = '2099-01-20T15:00:00'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let response = app
+        .oneshot(get("/booking/reschedule/banner-r"))
+        .await
         .unwrap();
-    assert_eq!(tile.trim(), "3", "one personal and two team event types");
+    assert_eq!(response.status(), 200);
+    let body = body_string(response).await;
+    assert!(
+        body.contains("(currently Tuesday, January 20, 2099 at 2:30 PM)"),
+        "{body}"
+    );
+}
+
+/// A page that cannot be shown answers with the styled card and the status
+/// that says why, in the visitor's language.
+#[tokio::test]
+async fn missing_and_refused_pages_are_styled_with_a_truthful_status() {
+    let (app, pool, admin, _) = setup_test_app().await;
+    let (_, member) =
+        insert_test_user_with_session(&pool, "Member", "member@x", "statusmember").await;
+    let (team_id, _) = insert_team_with_et(&pool, "locked", "locked-et", &[]).await;
+
+    let missing = crate::i18n::translate("fr", "error-title-not-found", None);
+    assert_ne!(
+        missing,
+        crate::i18n::translate("en", "error-title-not-found", None)
+    );
+    for uri in [
+        "/u/nobody",
+        "/u/nobody/intro",
+        "/u/testuser/no-such-event",
+        "/team/no-such-team",
+        "/team/no-such-team/intro",
+        "/t/no-such-link",
+    ] {
+        let response = app
+            .clone()
+            .oneshot(get_with_language(uri, "fr"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{uri}");
+        let body = body_string(response).await;
+        assert!(body.contains("<html lang=\"fr\""), "{uri}: {body}");
+        assert!(body.contains(&missing), "{uri}: {body}");
+        assert!(
+            body.contains(&format!("<title>{missing}</title>")),
+            "{uri}: {body}"
+        );
+        assert!(body.contains("</style>"), "{uri} is a bare text body");
+    }
+
+    for (uri, session, status) in [
+        (
+            "/dashboard/event-types/no-such/edit".to_string(),
+            &admin,
+            404,
+        ),
+        ("/dashboard/teams/no-such/settings".to_string(), &admin, 404),
+        (format!("/dashboard/teams/{team_id}/settings"), &member, 404),
+        (
+            format!("/dashboard/group-event-types/{team_id}/locked-et/edit"),
+            &member,
+            404,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(get_authed(&uri, session))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{uri}");
+        let body = body_string(response).await;
+        assert!(body.contains("</style>"), "{uri} is a bare text body");
+    }
 }
 
 /// The host's approval request lists the attendees the guest added and the
@@ -1561,4 +1847,331 @@ fn meeting_title_uses_the_firm_only_when_given() {
     );
     assert_eq!(normalize_firm(Some("   ")), None);
     assert_eq!(normalize_firm(Some(&"x".repeat(500))).unwrap().len(), 200);
+}
+
+fn event_type_body(csrf: &str, slug: &str, calendar_ids: &str) -> String {
+    format!(
+        "_csrf={csrf}&title=Meeting&slug={slug}&duration_min=30&location_type=link\
+         &location_value=https%3A%2F%2Fexample.com&avail_schedule=1:09:00-17:00\
+         &calendar_ids={calendar_ids}"
+    )
+}
+
+/// The conflict calendars of the event type at `slug`, by name.
+async fn conflict_calendars(pool: &SqlitePool, slug: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT c.display_name FROM event_type_calendars etc
+         JOIN calendars c ON c.id = etc.calendar_id
+         JOIN event_types et ON et.id = etc.event_type_id
+         WHERE et.slug = ? ORDER BY c.display_name",
+    )
+    .bind(slug)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A calendar a colleague shared does not block by itself, and the form says
+/// to select it when it should. Creating, editing and a team member's own
+/// page all offer it and keep it, and none takes a calendar that is someone
+/// else's or not synced.
+#[tokio::test]
+async fn a_shared_calendar_can_be_a_conflict_calendar_on_every_form() {
+    let (app, pool, session, et_id) = setup_test_app().await;
+    let account: String = sqlx::query_scalar("SELECT account_id FROM event_types WHERE id = ?")
+        .bind(&et_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let other = insert_role_user(&pool, "other@test.com", "user").await;
+    insert_personal_et(&pool, &other, "other-personal").await;
+    let other_account: String = sqlx::query_scalar("SELECT id FROM accounts WHERE user_id = ?")
+        .bind(&other)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    for (account, name, is_busy, sync_enabled) in [
+        (&account, "Own", 1, 1),
+        (&account, "Shared", 0, 1),
+        (&account, "Unsynced", 1, 0),
+        (&other_account, "Foreign", 1, 1),
+    ] {
+        let id = seed_synced_event(
+            &pool,
+            account,
+            "20300107T100000",
+            "20300107T110000",
+            "UTC",
+            "OPAQUE",
+        )
+        .await;
+        sqlx::query(
+            "UPDATE calendars SET display_name = ?, is_busy = ?, sync_enabled = ? WHERE id = ?",
+        )
+        .bind(name)
+        .bind(is_busy)
+        .bind(sync_enabled)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let all = ids.join(",");
+    let csrf = "csrf-conflicts";
+    let post = |uri: String, body: String| {
+        let (app, session) = (app.clone(), session.clone());
+        async move {
+            let response = app
+                .oneshot(post_form(&uri, &session, csrf, &body))
+                .await
+                .unwrap();
+            assert!(response.status().is_redirection(), "{uri}");
+        }
+    };
+
+    post(
+        "/dashboard/event-types/new".to_string(),
+        event_type_body(csrf, "made", &all),
+    )
+    .await;
+    assert_eq!(conflict_calendars(&pool, "made").await, ["Own", "Shared"]);
+
+    post(
+        "/dashboard/event-types/test-meeting/edit".to_string(),
+        event_type_body(csrf, "test-meeting", &all),
+    )
+    .await;
+    assert_eq!(
+        conflict_calendars(&pool, "test-meeting").await,
+        ["Own", "Shared"]
+    );
+
+    // The member's page for a team event type.
+    let (team_id, team_et) = seed_team_event_type(&pool).await;
+    let owner: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'testuser'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT OR IGNORE INTO team_members (team_id, user_id, role, source) VALUES (?, ?, 'member', 'direct')",
+    )
+    .bind(&team_id)
+    .bind(&owner)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let slug: String = sqlx::query_scalar("SELECT slug FROM event_types WHERE id = ?")
+        .bind(&team_et)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let uri = format!("/dashboard/group-event-types/{team_id}/{slug}/calendars");
+    let page = body_string(
+        app.clone()
+            .oneshot(get_authed(&uri, &session))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(page.contains("Own (Src)"), "{page}");
+    assert!(page.contains("Shared (Src)"), "{page}");
+    assert!(!page.contains("Unsynced (Src)"), "{page}");
+    assert!(!page.contains("Foreign (Src)"), "{page}");
+    post(uri, format!("_csrf={csrf}&calendar_ids={all}")).await;
+    assert_eq!(conflict_calendars(&pool, &slug).await, ["Own", "Shared"]);
+}
+
+/// The default working hours are named on the 12-hour clock in every language.
+#[test]
+fn the_default_hours_notice_is_on_the_12_hour_clock() {
+    for (lang, _) in crate::i18n::supported_with_labels() {
+        let notice = crate::i18n::translate(lang, "overview-avail-banner-body", None);
+        assert!(notice.contains("9:00 AM"), "{lang}: {notice}");
+        assert!(notice.contains("5:00 PM"), "{lang}: {notice}");
+        assert!(!notice.contains("17"), "{lang}: {notice}");
+    }
+}
+
+/// So is every time a page's script writes, whatever the browser's language.
+#[test]
+fn scripts_write_times_on_the_12_hour_clock() {
+    fn read(dir: &std::path::Path, seen: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                read(&path, seen);
+                continue;
+            }
+            let page = std::fs::read_to_string(&path).unwrap();
+            for line in page.lines() {
+                // 'en-US' with a zone is read back by the script, not shown.
+                let shown = ["toLocaleString(", "toLocaleTimeString("]
+                    .iter()
+                    .any(|call| line.contains(call))
+                    && !line.contains("('en-US', {timeZone:");
+                if shown {
+                    *seen += 1;
+                    assert!(line.contains("hour12: true"), "{}: {line}", path.display());
+                }
+            }
+        }
+    }
+    let mut seen = 0;
+    read(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/templates")),
+        &mut seen,
+    );
+    assert!(seen >= 2, "the admin page and the relative times");
+}
+
+/// A dynamic group's busy member refuses the slot like any other refusal: the
+/// styled card, with a status that says so.
+#[tokio::test]
+async fn a_busy_dynamic_group_member_answers_the_styled_card() {
+    let (app, pool, _, et_id) = setup_test_app().await;
+    let other = insert_role_user(&pool, "second@test.com", "user").await;
+    insert_personal_et(&pool, &other, "second-personal").await;
+    let account: String = sqlx::query_scalar("SELECT id FROM accounts WHERE user_id = ?")
+        .bind(&other)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let day = far_future_monday();
+    let compact = day.replace('-', "");
+    seed_synced_event(
+        &pool,
+        &account,
+        &format!("{compact}T000000"),
+        &format!("{compact}T235900"),
+        "UTC",
+        "OPAQUE",
+    )
+    .await;
+    let csrf = "csrf-dynamic";
+    let response = app
+        .oneshot(post_form_unauthed(
+            "/u/testuser+second/test-meeting/book",
+            csrf,
+            &format!(
+                "_csrf={csrf}&date={day}&time=10%3A00&name=G&email=g%40test.com&notes=&tz=UTC"
+            ),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    let body = body_string(response).await;
+    assert!(body.contains("<html lang=\"en\""), "{body}");
+    assert!(
+        body.contains("This slot is no longer available ("),
+        "{body}"
+    );
+    assert!(
+        body.contains(&crate::i18n::translate("en", "bae-title-unavailable", None)),
+        "{body}"
+    );
+    let booked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bookings WHERE event_type_id = ?")
+        .bind(&et_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(booked, 0);
+}
+
+/// Ending a booking never fails over its reason: one longer than a booking's
+/// notes is cut at 5,000 characters, between characters, wherever it is typed.
+#[tokio::test]
+async fn an_over_long_reason_is_cut_and_the_booking_still_ends() {
+    let _env = crate::test_support::ENV_LOCK.lock().await;
+    let kept = "a reason ".repeat(554) + "last" + " kept.";
+    assert_eq!(kept.len(), 4_996);
+    let kept = kept + "éééé";
+    let reason = format!("{kept}cut off{}", "\n".repeat(20_000));
+    assert_eq!(
+        crate::web::dashboard::given_reason(Some(reason.clone())).unwrap(),
+        kept
+    );
+    assert_eq!(
+        crate::web::dashboard::given_reason(Some(" \n".into())),
+        None
+    );
+    for (path, status, ended, told) in [
+        (
+            "/booking/cancel/{cancel}",
+            "confirmed",
+            "cancelled",
+            "test@example.com",
+        ),
+        (
+            "/booking/decline/{confirm}",
+            "pending",
+            "declined",
+            "guest@test.com",
+        ),
+        (
+            "/dashboard/bookings/{id}/cancel",
+            "confirmed",
+            "cancelled",
+            "guest@test.com",
+        ),
+        (
+            "/dashboard/bookings/{id}/cancel",
+            "pending",
+            "declined",
+            "guest@test.com",
+        ),
+    ] {
+        let (app, pool, session, et_id) = setup_test_app().await;
+        let (port, mails) = spawn_capturing_mta().await;
+        use_capturing_mta(&pool, port).await;
+        let start = Utc::now() + Duration::days(10);
+        let id = insert_v1_booking(&pool, &et_id, "guest@test.com", start, 30, status, &[]).await;
+        let (cancel, confirm): (String, String) =
+            sqlx::query_as("SELECT cancel_token, confirm_token FROM bookings WHERE id = ?")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let uri = path
+            .replace("{cancel}", &cancel)
+            .replace("{confirm}", &confirm)
+            .replace("{id}", &id);
+        let csrf = "csrf-reason";
+        let response = app
+            .oneshot(post_form(
+                &uri,
+                &session,
+                csrf,
+                &format!("_csrf={csrf}&reason={}", urlencoding::encode(&reason)),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_success() || response.status().is_redirection(),
+            "{path}: {}",
+            response.status()
+        );
+        assert_eq!(booking_status(&pool, &id).await, ended, "{path}");
+        let mail = settled_mails_to(&mails, told).await.join("\n");
+        assert!(mail.contains("last kept."), "{path}: the reason is told");
+        assert!(!mail.contains("cut off"), "{path}: the rest is cut");
+    }
+}
+
+/// Each place a reason is typed stops at the same length.
+#[test]
+fn the_reason_fields_stop_where_the_server_cuts() {
+    let limit = format!("maxlength=\"{}\"", crate::web::dashboard::REASON_MAX_CHARS);
+    for page in [
+        include_str!("../../../templates/booking_cancel_form.html"),
+        include_str!("../../../templates/booking_decline_form.html"),
+        include_str!("../../../templates/dashboard_bookings.html"),
+    ] {
+        let field = page
+            .split('<')
+            .find(|tag| tag.contains("name=\"reason\""))
+            .unwrap();
+        assert!(field.contains(&limit), "{field}");
+    }
 }

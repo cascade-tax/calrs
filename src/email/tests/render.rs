@@ -2038,8 +2038,8 @@ fn generate_ics_caldav_writes_the_guest_links_into_the_description() {
         )
     );
     assert_eq!(lines.len(), 6, "two notice lines follow: {description}");
-    assert!(lines[4].contains("120"), "{description}");
-    assert!(lines[5].contains("1440"), "{description}");
+    assert!(lines[4].contains("2 heures"), "{description}");
+    assert!(lines[5].contains("1 jour"), "{description}");
     assert!(!caldav.contains("+33612345678"), "{caldav}");
 
     // The plain-text form the Calendar API gets says the same.
@@ -2251,12 +2251,75 @@ fn ics_carries_the_booking_sequence() {
     assert!(generate_cancel_ics(&cancel).contains("\r\nSEQUENCE:2\r\n"));
 }
 
+fn details_with_long_question() -> BookingDetails {
+    BookingDetails {
+        event_title: "Intake".into(),
+        date: "2026-12-01".into(),
+        start_time: "10:00".into(),
+        end_time: "10:30".into(),
+        guest_name: "Guest".into(),
+        guest_email: "guest@example.com".into(),
+        guest_timezone: "UTC".into(),
+        host_name: "Host".into(),
+        host_email: "host@example.com".into(),
+        uid: "u@calrs".into(),
+        answers: vec![
+            BookingAnswer {
+                kind: "short_text".into(),
+                label: "Company".into(),
+                value: "Example Ltd".into(),
+                ..Default::default()
+            },
+            BookingAnswer {
+                kind: "checkbox".into(),
+                label:
+                    "I agree that my answers are shared with the case workers of the association"
+                        .into(),
+                value: "yes".into(),
+                consent: true,
+                ..Default::default()
+            },
+            BookingAnswer {
+                kind: "single_choice".into(),
+                label: "Where are the tyres?".into(),
+                value: "At the shop".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+/// An answer reads like the built-in rows in the plain-text body: the
+/// question, a colon unless it already ends in punctuation, the answer.
 #[test]
-fn display_time_uses_twelve_hour_clock_and_preserves_invalid_input() {
-    assert_eq!(display_time("00:00"), "12:00 AM");
-    assert_eq!(display_time("12:00"), "12:00 PM");
-    assert_eq!(display_time("23:15"), "11:15 PM");
-    assert_eq!(display_time("not-a-time"), "not-a-time");
+fn plain_text_answers_are_separated_from_their_question() {
+    let mail = compose_host_notification(&details_with_long_question());
+    assert!(
+        mail.plain.contains("Company: Example Ltd"),
+        "{}",
+        mail.plain
+    );
+    assert!(mail.plain.contains("Where are the tyres? At the shop"));
+    assert_eq!(answer_heading("Notes:"), "Notes:");
+    assert_eq!(answer_heading("Company "), "Company:");
+}
+
+/// A long question is not squeezed into the one-line label column: it sits
+/// above its answer, so the email does not stretch sideways.
+#[test]
+fn a_long_question_is_stacked_above_its_answer() {
+    let mail = compose_host_notification(&details_with_long_question());
+    let at = mail.html.find("I agree that my answers").unwrap();
+    let row = &mail.html[mail.html[..at].rfind("<tr>").unwrap()..at];
+    assert!(row.contains("colspan=\"2\""), "{row}");
+    assert!(!row.contains("nowrap"), "{row}");
+    // A short label keeps the two-column row.
+    let at = mail.html.find("Company:").unwrap();
+    let row = &mail.html[mail.html[..at].rfind("<tr>").unwrap()..at];
+    assert!(row.contains("class=\"cx-label\" width=\"34%\""), "{row}");
+    // Both in Cascade's palette.
+    assert!(!mail.html.contains("#6b7280") && !mail.html.contains("#f8f9fa"));
 }
 
 /// #462: the host organizes the event, so their copy is informational
@@ -2277,8 +2340,6 @@ fn host_copies_are_published_not_requested() {
         uid: "host-copy-uid".to_string(),
         sequence: 2,
         additional_attendees: vec!["bob@example.com".to_string()],
-        // Cascade: collective co-hosts are listed on the guest's invitation.
-        host_attendees: vec!["carol@example.com".to_string()],
         ..Default::default()
     };
     let ics = generate_host_ics(&booking);
@@ -2297,7 +2358,6 @@ fn host_copies_are_published_not_requested() {
     assert!(guest.contains("METHOD:REQUEST\r\n"), "{guest}");
     assert!(guest.contains("mailto:jane@example.com"), "{guest}");
     assert!(guest.contains("mailto:bob@example.com"), "{guest}");
-    assert!(guest.contains("mailto:carol@example.com"), "{guest}");
     let caldav = generate_ics_caldav(&booking);
     assert!(
         caldav.contains("ATTENDEE;SCHEDULE-AGENT=CLIENT;CN=Jane Doe"),
@@ -2332,4 +2392,106 @@ fn host_copies_are_published_not_requested() {
     assert!(guest.contains("METHOD:CANCEL\r\n"), "{guest}");
     assert!(guest.contains("mailto:jane@example.com"), "{guest}");
     assert!(guest.contains("mailto:bob@example.com"), "{guest}");
+}
+
+#[test]
+fn display_time_uses_twelve_hour_clock_and_preserves_invalid_input() {
+    assert_eq!(display_time("00:00"), "12:00 AM");
+    assert_eq!(display_time("12:00"), "12:00 PM");
+    assert_eq!(display_time("23:15"), "11:15 PM");
+    assert_eq!(display_time("not-a-time"), "not-a-time");
+    assert_eq!(
+        display_times("09:00 \u{2013} 13:30"),
+        "9:00 AM \u{2013} 1:30 PM"
+    );
+    // Already written out by the caller.
+    assert_eq!(
+        display_times("9:00 AM \u{2013} 1:30 PM"),
+        "9:00 AM \u{2013} 1:30 PM"
+    );
+}
+
+/// Cascade: the invitation, its update and its cancellation carry one title,
+/// `Cascade <> {firm}` when the guest gave a firm and the event name
+/// otherwise, never a guest or host name.
+#[test]
+fn invitation_titles_name_the_firm_or_the_event_only() {
+    for (firm, title) in [
+        (None, "Demo"),
+        (Some("  "), "Demo"),
+        (Some("Acme, Inc."), r"Cascade <> Acme\, Inc."),
+    ] {
+        let firm = firm.map(str::to_string);
+        let details = BookingDetails {
+            event_title: "Demo".into(),
+            firm: firm.clone(),
+            date: "2026-03-10".into(),
+            start_time: "14:00".into(),
+            end_time: "14:30".into(),
+            guest_name: "Jane Doe".into(),
+            guest_email: "jane@example.com".into(),
+            guest_timezone: "UTC".into(),
+            host_name: "Alice".into(),
+            host_email: "alice@example.com".into(),
+            uid: "title-uid".into(),
+            ..Default::default()
+        };
+        let cancel = CancellationDetails {
+            event_title: "Demo".into(),
+            firm,
+            date: "2026-03-10".into(),
+            start_time: "14:00".into(),
+            end_time: "14:30".into(),
+            guest_name: "Jane Doe".into(),
+            guest_email: "jane@example.com".into(),
+            guest_timezone: "UTC".into(),
+            host_name: "Alice".into(),
+            host_email: "alice@example.com".into(),
+            uid: "title-uid".into(),
+            ..Default::default()
+        };
+        for ics in [
+            generate_ics(&details, "REQUEST"),
+            generate_host_ics(&details),
+            generate_ics_caldav(&details),
+            generate_ics_caldav_unattended(&details),
+            generate_cancel_ics(&cancel),
+            generate_host_cancel_ics(&cancel),
+        ] {
+            assert_eq!(
+                crate::utils::extract_vevent_field(&ics, "SUMMARY").as_deref(),
+                Some(title),
+                "{ics}"
+            );
+            assert!(ics.contains("PRODID:-//Cascade//Calendar//EN\r\n"), "{ics}");
+        }
+    }
+}
+
+/// Cascade: the answers flagged for the calendar (#210) stay with the notes,
+/// above the guest's links. The Google Meet copy, whose description its
+/// attendees read, leaves them out, and so does the Calendar API's text.
+#[test]
+fn answers_sit_above_the_links_and_stay_off_the_shared_event() {
+    let mut details = details_with_long_question();
+    details.answers[0].in_calendar = true;
+    details.notes = Some("Bring the quote".into());
+    details.calendar_links = Some(CalendarLinks {
+        cancel_url: Some("https://cal.test/c1".into()),
+        ..Default::default()
+    });
+    let own = crate::utils::extract_vevent_field(&generate_ics_caldav(&details), "DESCRIPTION");
+    assert_eq!(
+        own.as_deref(),
+        Some(r"Bring the quote\nCompany: Example Ltd\n\nCancel booking: https://cal.test/c1")
+    );
+    let shared = generate_ics_caldav_unattended(&details);
+    assert_eq!(
+        crate::utils::extract_vevent_field(&shared, "DESCRIPTION").as_deref(),
+        Some(r"Bring the quote\n\nCancel booking: https://cal.test/c1")
+    );
+    assert_eq!(
+        calendar_event_description(&details).as_deref(),
+        Some("Bring the quote\n\nCancel booking: https://cal.test/c1")
+    );
 }

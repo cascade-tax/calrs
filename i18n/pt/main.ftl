@@ -32,6 +32,7 @@ slots-location-phone = Ligação
 slots-location-google-meet = Google Meet
 
 slots-tz-label = Seu fuso horário
+slots-tz-fixed = Horários exibidos no fuso horário: { $tz }
 slots-time-format-label = Formato de horário
 tz-group-common = Fusos horários comuns
 tz-region-africa = África
@@ -70,6 +71,10 @@ slots-weekday-sun-short = D
 slots-select-date = Selecione uma data
 slots-loading-availability = Carregando disponibilidade...
 slots-click-highlighted = Selecione uma data destacada para ver horários disponíveis
+slots-bookable-range-both = Agendável de { $from } até { $until }
+slots-bookable-range-from = Agendável a partir de { $from }
+slots-bookable-range-until = Agendável até { $until }
+slots-no-longer-bookable = Este evento não está mais disponível para agendamento.
 slots-no-times-month = Sem horários disponíveis nesse mês
 slots-no-times-day = Sem horários disponíveis nesse dia
 slots-no-availability-participants = Nenhuma disponibilidade encontrada para todos os participantes neste mês
@@ -86,8 +91,6 @@ book-email-placeholder = maria@exemplo.com
 book-email-invalid = Por favor, preencha um e-mail completo, incluindo o domínio (ex. maria@exemplo.com).
 book-notes-label = Notas
 book-notes-optional = (opcional)
-book-firm-label = Empresa
-book-firm-placeholder = Silva & Associados
 book-notes-placeholder = Gostaria de conversar sobre algo em particular?
 book-additional-guests-label = Convidados adicionais
 book-additional-guests-hint = (opcional, até { $max })
@@ -186,7 +189,7 @@ action-error-page-title = Erro na ação do agendamento
 
 # Host-initiated reschedule (booking_host_reschedule.html)
 
-host-resched-page-title = Reagendar agendamento — Cascade
+host-resched-page-title = Reagendar agendamento — calrs
 host-resched-heading = Reagendar agendamento
 host-resched-subtitle = Isso enviará um e-mail para { $guest } pedindo que escolha um novo horário.
 host-resched-currently = Atualmente:
@@ -216,6 +219,56 @@ base-powered-by = Desenvolvido com
 profile-pick-event-type-invite = Escolha um tipo de evento para agendar um horário.
 profile-no-event-type = Ainda não há tipos de evento disponíveis.
 
+duration-short-m = { $minutes } min
+duration-short-h = { $hours } h
+duration-short-hm = { $hours } h { $minutes } min
+duration-long-m =
+    { $minutes ->
+        [one] { $minutes } minuto
+       *[other] { $minutes } minutos
+    }
+duration-long-h =
+    { $hours ->
+        [one] { $hours } hora
+       *[other] { $hours } horas
+    }
+duration-long-hm =
+    { $hours ->
+        [one] { $hours } hora
+       *[other] { $hours } horas
+    } { $minutes ->
+        [one] { $minutes } minuto
+       *[other] { $minutes } minutos
+    }
+duration-long-d =
+    { $days ->
+        [one] { $days } dia
+       *[other] { $days } dias
+    }
+# Public landing pages (/u/{username}, /team/{slug}).
+landing-with-one-of = com um de
+faces-and-more = e mais { $count }
+landing-with-everyone = com todos
+landing-days-range = de { $first } a { $last }
+landing-days-every = todos os dias
+landing-on-request-hint = Cada pedido é confirmado manualmente antes de ser agendado.
+landing-how-it-works = Escolha um assunto e um horário que funcione para você, e você receberá uma confirmação por e-mail.
+landing-based-in = Localização: { $place }
+landing-speaks = Fala { $languages }
+landing-meetings = Reuniões
+landing-hours-vary = Normalmente disponível { $days } (horário de { $zone }), com horários diferentes conforme o dia
+landing-time-range = das %1 às %2
+landing-time-range-next = das %1 às %2 do dia seguinte
+landing-other-meetings = Outras reuniões
+landing-hours-heading = Normalmente disponível, horário de { $zone }
+landing-hours-heading-yours = Normalmente disponível, no seu horário
+landing-hours-toggle = Meu horário
+landing-hours-toggle-hint = Mostrar estes horários no seu fuso horário
+landing-days-every-short = Todos os dias
+landing-days-span = { $first } a { $last }
+landing-host-confirms = O anfitrião confirma
+list-and = { $first } e { $last }
+
 # Month and weekday names + per-locale date format patterns.
 # Used by server-side date formatters in src/i18n.rs.
 
@@ -231,6 +284,18 @@ common-month-9 = setembro
 common-month-10 = outubro
 common-month-11 = novembro
 common-month-12 = dezembro
+common-month-short-1 = jan
+common-month-short-2 = fev
+common-month-short-3 = mar
+common-month-short-4 = abr
+common-month-short-5 = mai
+common-month-short-6 = jun
+common-month-short-7 = jul
+common-month-short-8 = ago
+common-month-short-9 = set
+common-month-short-10 = out
+common-month-short-11 = nov
+common-month-short-12 = dez
 
 common-weekday-long-mon = segunda-feira
 common-weekday-long-tue = terça-feira
@@ -247,10 +312,11 @@ common-weekday-long-sun = domingo
 #   ES: abril 2026  /  martes, 12 de marzo de 2026
 common-format-month-year = { $month } de { $year }
 common-format-long-date = { $weekday }, { $day } de { $month } de { $year }
+common-format-date = { $day } de { $month } de { $year }
 
 # Email signatures and shared bits (src/email.rs)
 
-email-signature = — Cascade
+email-signature = — calrs
 email-action-reschedule = Reagendar
 email-action-cancel-booking = Cancelar agendamento
 
@@ -280,8 +346,8 @@ email-cancel-ics-attached-html = Um cancelamento de calendário está anexado a 
 
 # Confirmation email: notice-window policy lines (src/email.rs)
 
-email-confirm-cancel-notice = Observação: o cancelamento exige pelo menos { $minutes } minutos de antecedência.
-email-confirm-reschedule-notice = Observação: o reagendamento exige pelo menos { $minutes } minutos de antecedência.
+email-confirm-cancel-notice = Observação: o cancelamento exige pelo menos { $duration } de antecedência.
+email-confirm-reschedule-notice = Observação: o reagendamento exige pelo menos { $duration } de antecedência.
 
 # Event type form: cancel/reschedule minimum notice (templates/event_type_form.html)
 
@@ -306,17 +372,31 @@ event-type-form-notice-unit-hours = horas
 event-type-form-notice-unit-days = dias
 event-type-form-booking-horizon-label = Horizonte de agendamento
 event-type-form-booking-horizon-help = Com quantos dias de antecedência os convidados podem agendar. Em branco para não limitar, 0 para apenas hoje.
+event-type-form-bookable-range-label = Período agendável
+event-type-form-bookable-from = de
+event-type-form-bookable-until = até
+event-type-form-bookable-range-help = Só é possível agendar nesses dias. Em branco para não limitar. Use as exceções para outros horários em dias específicos.
+event-type-form-bookable-range-past-warning = Este período já terminou. O tipo de evento não é mais exibido publicamente.
+event-type-form-bookable-range-too-far-warning = Este período começa daqui a mais de um ano. Os convidados podem agendar com no máximo um ano de antecedência, então os agendamentos abrem em { $date }.
+event-type-form-bookable-range-horizon-warning = O horizonte de agendamento termina antes do início deste período. Os convidados podem agendar a partir de { $date }.
+event-type-form-bookable-range-bookings-outside =
+    { $count ->
+        [one] 1 agendamento existente fica fora do período agendável.
+       *[other] { $count } agendamentos existentes ficam fora do período agendável.
+    }
+event-type-form-bookable-range-bookings-link = Ver agendamentos
+event-type-form-saved = Salvo.
 
 # Booking confirmation: cancel/reschedule policy notices (templates/confirmed.html)
 
-confirmed-cancel-notice-info = O cancelamento exige pelo menos { $minutes } minutos de antecedência em relação à reunião.
-confirmed-reschedule-notice-info = O reagendamento exige pelo menos { $minutes } minutos de antecedência em relação à reunião.
+confirmed-cancel-notice-info = O cancelamento exige pelo menos { $duration } de antecedência em relação à reunião.
+confirmed-reschedule-notice-info = O reagendamento exige pelo menos { $duration } de antecedência em relação à reunião.
 
 # Booking action blocked page (templates/booking_action_blocked.html)
 
 booking-blocked-title-cancel = Este agendamento não pode mais ser cancelado online
 booking-blocked-title-reschedule = Este agendamento não pode mais ser reagendado online
-booking-blocked-body = O anfitrião exige pelo menos { $minutes } minutos de antecedência. Se não puder comparecer, envie um e-mail diretamente para <a href="mailto:{ $host_email }">{ $host_email }</a>.
+booking-blocked-body = O anfitrião exige pelo menos { $duration } de antecedência. Se não puder comparecer, envie um e-mail diretamente para <a href="mailto:{ $host_email }">{ $host_email }</a>.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -343,6 +423,23 @@ nav-section-admin = Administração
 nav-admin-panel = Painel de administração
 nav-sign-out = Sair
 nav-release-notes = Ver as notas da versão
+dash-skip-to-content = Pular para o conteúdo
+dash-open-menu = Abrir menu
+dash-shortcuts-title = Atalhos de teclado
+dash-shortcut-search = Buscar nesta página
+dash-shortcut-new = Criar novo
+dash-shortcut-save = Salvar o formulário
+dash-shortcut-close = Fechar menus e janelas
+dash-shortcut-help = Mostrar esta ajuda
+dash-shortcut-go = Ir para { $page }
+dash-shortcut-then = depois
+dash-close = Fechar
+dash-copied = Link copiado para a área de transferência
+dash-copy-manual = Copie este link:
+dash-confirm-again = Clique de novo para confirmar
+dash-unsaved = Alterações não salvas
+dash-no-matches = Nada corresponde à sua busca.
+dash-more-actions = Mais ações
 
 # Timezone mismatch banner (templates/dashboard_base.html)
 
@@ -360,41 +457,131 @@ editor-nothing-to-preview = Nada para pré-visualizar
 # Dashboard overview (templates/dashboard_overview.html)
 
 overview-page-title = Painel
-overview-welcome = Olá, { $name }
-overview-public-page = Página pública:
-overview-avail-banner-title = Disponibilidade padrão
 overview-avail-banner-body = Seu horário de trabalho padrão foi definido de segunda a sexta, das 9h às 17h. Ele é usado quando outras pessoas incluem você em reuniões de grupo dinâmicas.
 overview-avail-banner-cta = Revise sua disponibilidade
 overview-dismiss = Dispensar
-overview-getting-started = Primeiros passos
-overview-getting-started-help = Siga estes passos para começar a aceitar agendamentos.
 overview-step-connect-calendar = Conectar uma agenda
 overview-step-first-event-type = Criar seu primeiro tipo de evento
-overview-step-share-link = Compartilhar seu link de agendamento
 overview-pending-approval = Aguardando aprovação
-overview-booking-with = { $title } com { $guest }
-overview-badge-pending = pendente
-overview-guest-booked = Agendado pelo convidado:
 overview-confirm = Confirmar
 overview-decline = Recusar
-overview-stat-event-types = Tipos de evento
-overview-stat-upcoming = Próximos agendamentos
-overview-stat-pending = Aguardando aprovação
-overview-stat-sources = Fontes de agenda
-overview-quick-actions = Criar um tipo de evento
-overview-action-public-title = Página de agendamento pública
-overview-action-public-desc = Compartilhe um link: qualquer pessoa pode escolher um horário e agendar com você.
-overview-action-team-title = Agendamento de equipe
-overview-action-team-desc = Distribua os agendamentos entre os membros da equipe ou encontre um horário em que todos estejam livres.
-overview-action-team-desc-empty = Crie primeiro uma equipe e depois configure tipos de evento compartilhados.
-overview-action-private-title = Privado, apenas por convite
-overview-action-private-desc = Gere links de uso único para contatos específicos. Mais ninguém consegue agendar.
-overview-action-shared-title = Links de convite compartilhados
-overview-action-shared-desc = Qualquer colega da equipe pode gerar links de agendamento para compartilhar externamente.
-overview-action-reason-calendar = Conecte uma agenda primeiro
-overview-action-reason-ask-admin = Peça a um administrador que crie uma equipe
-overview-action-reason-team-admin = Requer uma equipe: crie uma primeiro
-overview-action-reason-team-member = Requer uma equipe: peça a um administrador
+overview-copy-link = Copiar link de agendamento
+overview-chart-title = Reuniões por semana
+overview-chart-this-week = Esta semana
+overview-chart-week-of = Semana de { $date }
+overview-series-confirmed = Confirmadas
+overview-series-pending = Pendentes
+overview-series-cancelled = Canceladas ou recusadas
+overview-view-data = Ver como tabela
+overview-table-week = Semana
+overview-types-title = Por tipo de reunião
+overview-types-other = Outros tipos
+overview-agenda-title = Próximas
+overview-agenda-today = Hoje
+overview-agenda-tomorrow = Amanhã
+overview-agenda-join = Entrar
+overview-agenda-empty = Nenhuma reunião nos próximos 14 dias. Compartilhe seu link de agendamento para receber algumas.
+overview-agenda-all = Todos os agendamentos
+nav-main-label = Navegação principal
+dash-shortcuts-short = Atalhos
+dash-hint-to-decide = { $count } para decidir
+dash-hint-failing = { $count } com falha
+common-format-day-date = { $weekday }, { $day } de { $month }
+common-format-short-date = { $day } { $month }
+bookings-summary = Próximos: { $upcoming }. Aguardando sua decisão: { $pending }. Horários em { $tz }.
+sources-state-failing = Com falha
+troubleshoot-previous-day = Dia anterior
+troubleshoot-next-day = Próximo dia
+overview-new-meeting-type = Novo tipo de evento
+overview-step-connect = Conectar
+overview-step-create = Criar
+overview-links-title = Seus links de agendamento
+overview-open-calendar = Abrir sua agenda
+overview-week-title = Esta semana
+overview-week-closed = fechado
+overview-week-total = { $booked } agendadas
+overview-week-short = S{ $week }
+overview-time-range = das { $from } às { $to }
+overview-until = até { $time }
+overview-expires = Expira { $when }
+overview-guest-and-more = { $name } e mais { $count }
+overview-greeting-night = Olá, { $name }
+overview-greeting-morning = Bom dia, { $name }
+overview-greeting-afternoon = Boa tarde, { $name }
+overview-greeting-evening = Boa noite, { $name }
+overview-mast-date = { $date }, semana { $week }
+overview-sum-now = Sua reunião com { $guest } vai até { $time }.
+overview-sum-today = Hoje você encontra { $guest } às { $time }.
+overview-sum-tomorrow = Amanhã você encontra { $guest } às { $time }.
+overview-sum-later = Sua próxima reunião é com { $guest }, { $day }, às { $time }.
+overview-sum-more-today = { $count ->
+    [one] Depois, mais uma reunião hoje.
+   *[other] Depois, mais { $count } reuniões hoje.
+}
+overview-sum-none = Nada agendado nos próximos 14 dias.
+overview-sum-pending = { $count ->
+    [one] Uma solicitação aguarda sua resposta.
+   *[other] { $count } solicitações aguardam sua resposta.
+}
+overview-sum-guests = { $count ->
+    [one] { $name } e mais uma pessoa
+   *[other] { $name } e mais { $count } pessoas
+}
+overview-hero-title = A seguir
+overview-when-now = Agora, até { $time }
+overview-when-minutes = { $count ->
+    [one] em 1 minuto
+   *[other] em { $count } minutos
+}
+overview-when-hours = { $count ->
+    [one] em 1 hora
+   *[other] em { $count } horas
+}
+overview-when-today-night = mais tarde esta noite
+overview-when-today-morning = hoje de manhã
+overview-when-today-afternoon = hoje à tarde
+overview-when-today-evening = hoje à noite
+overview-when-tomorrow-night = amanhã de madrugada
+overview-when-tomorrow-morning = amanhã de manhã
+overview-when-tomorrow-afternoon = amanhã à tarde
+overview-when-tomorrow-evening = amanhã à noite
+overview-when-weekday-night = { $day } de madrugada
+overview-when-weekday-morning = { $day } de manhã
+overview-when-weekday-afternoon = { $day } à tarde
+overview-when-weekday-evening = { $day } à noite
+overview-when-days = { $count ->
+    [one] em 1 dia
+   *[other] em { $count } dias
+}
+overview-pulse-held = { $count ->
+    [one] Uma reunião nos últimos 30 dias, { $time } com convidados.
+   *[other] { $count } reuniões nos últimos 30 dias, { $time } com convidados.
+}
+overview-pulse-held-vs = { $count ->
+    [one] Uma reunião nos últimos 30 dias, { $time } com convidados, contra { $prev } nos 30 dias anteriores.
+   *[other] { $count } reuniões nos últimos 30 dias, { $time } com convidados, contra { $prev } nos 30 dias anteriores.
+}
+overview-pulse-booked = { $count ->
+    [one] No mesmo período chegou um novo agendamento.
+   *[other] No mesmo período chegaram { $count } novos agendamentos.
+}
+overview-pulse-booked-only = { $count ->
+    [one] Nos últimos 30 dias chegou um novo agendamento.
+   *[other] Nos últimos 30 dias chegaram { $count } novos agendamentos.
+}
+overview-links-page = Sua página
+overview-agenda-nothing-else = Nada mais nos próximos 14 dias.
+overview-setup-count = { $count ->
+    [one] 1 item para configurar
+   *[other] { $count } itens para configurar
+}
+overview-ruler-booked = Agendado
+overview-ruler-pending = Aguardando uma decisão
+overview-ruler-unavailable = Indisponível (sua agenda)
+overview-key-open = Aberto para agendamentos
+overview-ruler-unreadable = Evento recorrente que o calrs não consegue ler
+overview-ruler-unreadable-tip = Contado como ocupado por precaução. O diagnóstico mostra qual é o evento.
+overview-figures-title = Últimos 30 dias
 
 # Dashboard bookings (templates/dashboard_bookings.html)
 
@@ -402,7 +589,6 @@ bookings-page-title = Agendamentos
 bookings-pending-approval = Aguardando aprovação
 bookings-available-to-claim = Disponíveis para assumir
 bookings-upcoming = Próximos agendamentos
-bookings-with = { $title } com { $guest }
 bookings-guest-booked = Agendado pelo convidado:
 bookings-resource = Recurso:
 bookings-confirm = Confirmar
@@ -418,6 +604,31 @@ bookings-confirm-cancel = Confirmar o cancelamento
 bookings-back = Voltar
 bookings-empty = Ainda não há agendamentos futuros.<br>Compartilhe seus { $link } para que outras pessoas possam agendar com você.
 bookings-empty-link-label = links de tipos de evento
+bookings-search-placeholder = Buscar convidados, e-mails ou reuniões
+bookings-recent = Últimos 30 dias
+bookings-cancelled = Cancelados e recusados
+
+# Host notes on a booking (templates/booking_notes.html, bookings page, overview, host emails)
+
+host-notes-title = Notas dos anfitriões
+host-notes-hint = Visíveis para os anfitriões deste agendamento, para um membro da equipe que o assumiu e para um administrador agindo como um dos anfitriões. Nunca são mostradas ao convidado nem adicionadas ao convite ou ao evento da agenda.
+host-notes-placeholder = Por exemplo: o que foi dito numa ligação, o que preparar.
+host-notes-save = Salvar notas
+host-notes-saved = Notas salvas.
+host-notes-too-long = As notas dos anfitriões podem ter no máximo { $max } caracteres.
+host-notes-conflict = Estas notas foram alteradas depois que esta página foi aberta. A versão salva aparece abaixo; salvar de novo a substitui pelo texto do campo.
+host-notes-current = Versão salva:
+host-notes-last-edit = Última edição por { $name }, { $when }
+host-notes-last-edit-anon = Última edição: { $when }
+host-notes-edit = Editar a nota
+host-notes-marker = Nota dos anfitriões
+host-notes-cleared = (apagadas)
+host-notes-last-edit-as = Última edição por { $name } (administrador, como { $host }), { $when }
+dash-not-found-title = Não encontrado
+dash-not-found-body = Esta página não existe ou esta conta não tem acesso a ela.
+host-notes-from-guest = Do convidado:
+bookings-host-notes = Notas dos anfitriões:
+email-detail-host-notes = Notas dos anfitriões:
 
 # Dashboard teams listing (templates/dashboard_teams.html)
 
@@ -432,6 +643,8 @@ teams-empty = Ainda não há equipes.
 teams-empty-admin = { $link } para colaborar com sua equipe.
 teams-empty-admin-link-label = Crie uma
 teams-empty-member = As equipes são criadas pelos administradores. Peça a eles que criem uma e adicionem você como membro.
+teams-subtitle = Pessoas que compartilham reuniões, agendadas em rodízio ou todas juntas.
+teams-search-placeholder = Filtrar por nome ou link
 
 # Dashboard invite links (templates/dashboard_internal.html)
 
@@ -439,7 +652,6 @@ invite-links-page-title = Links de convite
 invite-links-heading = Links de convite
 invite-links-new = Novo evento interno
 invite-links-help = Gere links de agendamento de uso único para tipos de evento internos. Qualquer colega autenticado pode criar e compartilhar links aqui.
-invite-links-duration = { $minutes } min
 invite-links-hosted-by = Organizado por { $host }
 invite-links-get-link = Obter link
 invite-links-invites = Convites
@@ -462,6 +674,7 @@ sources-heading = Fontes de agenda
 sources-add = Adicionar
 sources-last-sync = Última sincronização:
 sources-sync-failing = Sincronização falhando desde { $since } UTC: { $error }
+sources-sync-check-password = O servidor de calendário recusou suas credenciais. Selecione “{ $edit }”, confira seu nome de usuário e salve sua senha atual.
 sources-sync = Sincronizar
 sources-full-resync = Ressincronização completa
 sources-full-resync-title = Limpar o cache e baixar novamente todos os eventos do servidor
@@ -472,10 +685,28 @@ sources-edit = Editar
 sources-remove = Remover
 sources-remove-confirm = Remover a fonte «{ $name }»? Isso apagará todos os eventos sincronizados a partir dela.
 sources-no-write-calendar = Nenhuma agenda de gravação selecionada. Os agendamentos confirmados ficam no calrs e não são enviados para esta agenda. Escolha uma abaixo para ativar a gravação.
+sources-write-calendar-read-only = A agenda em que os agendamentos são gravados agora é somente leitura, então eles não chegam até ela. Escolha abaixo uma em que você possa gravar.
+sources-write-calendar-refused = Essa agenda não pode receber agendamentos: não é uma das agendas desta fonte ou a conta não pode gravar nela. Escolha outra.
+sources-microsoft-not-ready = O calrs ainda não terminou de ler esta agenda. Até lá, suas páginas de agendamento não mostram horários livres. Isso leva até cerca de um minuto após conectar; se demorar mais, o erro de sincronização acima diz o motivo.
 sources-write-bookings-to = Gravar os agendamentos em:
 sources-write-none = Nenhuma (não gravar)
 sources-empty = Nenhuma fonte de agenda conectada. { $link } para verificar a disponibilidade.
 sources-empty-link-label = Adicione uma
+sources-subtitle = Agendas que o calrs lê para saber quando você está ocupado, e onde grava os novos agendamentos.
+sources-never-synced = Nunca sincronizado
+sources-calendars = Agendas
+sources-calendars-synced = Agendas sincronizadas: { $synced } de { $total }
+source-calendars-page-title = Agendas a sincronizar
+source-calendars-heading = Agendas a sincronizar
+source-calendars-back = Voltar às fontes de agenda
+source-calendars-help = Escolha quais agendas de { $name } o calrs sincroniza. Agendas desmarcadas nunca são baixadas e não bloqueiam a sua disponibilidade.
+source-calendars-select-all = Selecionar todas
+source-calendars-select-none = Desmarcar todas
+source-calendars-write-badge = Reservas gravadas aqui
+source-calendars-write-hint = As reservas confirmadas são gravadas nesta agenda, sincronizada ou não.
+source-calendars-save = Salvar
+source-calendars-saved = Salvo. As agendas recém-marcadas serão baixadas na próxima sincronização; use Sincronizar na página de fontes para baixá-las agora.
+source-calendars-empty = Nenhuma agenda encontrada nesta fonte ainda. Sincronize para descobri-las.
 
 # Dashboard event types listing (templates/dashboard_event_types.html)
 
@@ -486,8 +717,11 @@ event-types-badge-disabled = desativado
 event-types-badge-internal = interno
 event-types-badge-private = privado
 event-types-badge-resources = recursos
+event-types-badge-active = ativo
+event-types-badge-expired = expirado
+event-types-badge-range-from = a partir de { $date }
+event-types-badge-range-until = até { $date }
 event-types-send-invites = Enviar convites
-event-types-duration = { $minutes } min
 event-types-mode-collective = coletivo
 event-types-mode-round-robin = rodízio
 event-types-edit = Editar
@@ -503,10 +737,11 @@ event-types-delete = Excluir
 event-types-delete-confirm = Excluir o tipo de evento «{ $title }»? Esta ação não pode ser desfeita.
 event-types-duplicate = Duplicar
 event-types-duplicate-title = { $title } (cópia)
-event-types-duplicate-failed-title = Não foi possível duplicar
-event-types-duplicate-no-slug = Não há identificador livre para outra cópia deste tipo de evento.
 event-types-empty = Ainda não há tipos de evento. { $link } para começar a aceitar agendamentos.
 event-types-empty-link-label = Crie um
+event-types-subtitle = As reuniões que podem ser agendadas com você. Copie um link ou incorpore-o no seu site.
+event-types-search-placeholder = Filtrar por título ou link
+event-types-switch-label = Aceitando agendamentos
 
 # Markdown editor toolbar (templates/settings.html, templates/team_form.html)
 
@@ -522,6 +757,7 @@ editor-preview = Pré-visualização
 
 settings-page-title = Configurações
 settings-heading = Perfil e configurações
+settings-subtitle = Seu perfil público, idioma, fuso horário e horário de trabalho padrão.
 settings-public-page-label = Sua página de agendamento pública
 settings-copy = Copiar
 settings-copied = Copiado!
@@ -566,6 +802,8 @@ settings-add-window = Adicionar faixa de horário
 settings-remove-window = Remover a faixa
 settings-save = Salvar as configurações
 settings-appearance = Aparência
+settings-card-profile = Perfil
+settings-card-languages = Idiomas
 settings-theme-system = Sistema
 settings-theme-light = Claro
 settings-theme-dark = Escuro
@@ -610,6 +848,11 @@ auth-error-email-invalid = Por favor, informe um endereço de e-mail válido
 auth-error-email-domain = Domínio de e-mail não permitido
 auth-error-password-length = A senha deve ter pelo menos 12 caracteres
 auth-error-email-taken = Este e-mail já está cadastrado
+auth-sso-linked-elsewhere = Já existe uma conta com este e-mail vinculada a outra identidade SSO. Fale com a administração.
+auth-sso-local-mfa = Já existe uma conta com este e-mail que usa autenticação de dois fatores, então ela não pode ser vinculada ao SSO automaticamente. Fale com a administração.
+auth-sso-no-account = Não há nenhuma conta com este e-mail, e contas novas não são criadas automaticamente. Fale com a administração.
+auth-sso-unverified = Seu provedor de identidade não verificou seu e-mail. Peça à administração que o verifique no provedor e tente novamente.
+auth-sso-no-email = Seu provedor de identidade não enviou nenhum e-mail. Peça à administração que o compartilhe com o calrs e tente novamente.
 auth-error-create-failed = Não foi possível criar a conta
 
 # Calendar source test and write-back setup (templates/source_test.html, templates/source_write_setup.html)
@@ -663,14 +906,13 @@ team-profile-empty = Ainda não há tipos de evento disponíveis.
 troubleshoot-page-title = Diagnóstico
 troubleshoot-empty = Nenhum tipo de evento encontrado. { $link } para começar a diagnosticar a disponibilidade.
 troubleshoot-empty-link-label = Crie um
-troubleshoot-empty-team-only = Nenhum tipo de evento pessoal ou coletivo encontrado. Tipos de evento de equipe em rodízio não são compatíveis aqui.
 troubleshoot-subtitle = Veja por que os horários de { $title } estão disponíveis ou bloqueados
-troubleshoot-duration = { $minutes } min
-troubleshoot-buffer-before = { $minutes } min de intervalo antes
-troubleshoot-buffer-after = { $minutes } min de intervalo depois
-troubleshoot-min-notice = { $minutes } min de antecedência
+troubleshoot-buffer-before = { $duration } de intervalo antes
+troubleshoot-buffer-after = { $duration } de intervalo depois
+troubleshoot-min-notice = { $duration } de antecedência
 troubleshoot-blocked-override = Bloqueado por uma exceção de data (folga)
 troubleshoot-custom-hours-active = Exceção de horário personalizado ativa (substitui as regras semanais)
+troubleshoot-microsoft-not-ready = Sua agenda Microsoft ainda não terminou a primeira sincronização: até lá, todos os horários aparecem ocupados. Veja Fontes de agenda.
 troubleshoot-legend-available = Disponível
 troubleshoot-legend-calendar-event = Evento da agenda
 troubleshoot-legend-booking = Agendamento
@@ -684,9 +926,10 @@ troubleshoot-none-no-rules = Não há regras de disponibilidade para este dia da
 troubleshoot-none-all-bookable = Nenhum horário bloqueado dentro do período de disponibilidade. Todos os horários podem ser agendados.
 troubleshoot-label-outside = Fora da disponibilidade
 troubleshoot-label-available = Disponível
-troubleshoot-label-min-notice = Antecedência mínima ({ $minutes } min)
+troubleshoot-label-min-notice = Antecedência mínima ({ $duration })
 troubleshoot-label-beyond-horizon = Além do horizonte de agendamento ({ $days } dias)
-troubleshoot-label-buffer = Intervalo ({ $minutes } min)
+troubleshoot-label-outside-date-range = Fora do período agendável
+troubleshoot-label-buffer = Intervalo ({ $duration })
 troubleshoot-label-resource-busy = Recurso ocupado: { $names }
 troubleshoot-detail-around = Em torno de: { $label }
 troubleshoot-detail-around-booking = Em torno do agendamento de { $guest }
@@ -700,7 +943,7 @@ invites-back-teams = Voltar às equipes
 invites-back-event-types = Voltar aos tipos de evento
 invites-intro = Envie links de convite para { $title }
 invites-capped = <strong>A entrada foi limitada a { $max } destinatários por envio.</strong> Envie o restante em outra leva.
-invites-failed-hint = — consulte os logs do servidor para mais detalhes.
+invites-failed-hint = Consulte os logs do servidor para mais detalhes.
 invites-quick-link = Link rápido
 invites-quick-link-help = Gere um link de uso único e copie-o para a área de transferência.
 invites-get-link = Obter link
@@ -762,6 +1005,7 @@ source-form-heading-edit = Editar a fonte de agenda
 source-form-heading-add = Conectar uma agenda
 source-form-subtitle-edit = Atualize a conexão. Deixe a senha em branco para manter a atual. Depois de alterar a URL ou o usuário, execute uma sincronização para atualizar a lista de agendas detectadas.
 source-form-subtitle-add = Conecte um servidor CalDAV ou o Microsoft Exchange (EWS) para que o calrs possa verificar a disponibilidade quando alguém agendar.
+source-form-server-title = Servidor CalDAV ou Exchange
 source-form-backend = Backend
 source-form-preset = Predefinição
 source-form-connect-google = Conectar com o Google
@@ -790,6 +1034,8 @@ source-form-help-icloud = <strong>iCloud</strong> — Use <code>https://caldav.i
 source-form-help-zimbra = <strong>Zimbra</strong> — Use o endpoint DAV do seu servidor Zimbra.<br> Normalmente: <code>https://mail.example.com/dav/</code>
 source-form-help-sogo = <strong>SOGo</strong> — Use o endpoint DAV do SOGo.<br> Normalmente: <code>https://mail.example.com/SOGo/dav/</code>
 source-form-help-radicale = <strong>Radicale</strong> — Use a URL raiz do servidor.<br> Normalmente: <code>https://cal.example.com/</code>
+source-form-help-baikal = <strong>Baikal</strong>: Use o endpoint DAV do seu servidor Baikal.<br> Normalmente: <code>https://cal.example.com/dav.php/</code>
+source-form-help-kerio = <strong>Kerio Connect</strong>: Use o endpoint CalDAV do seu servidor Kerio Connect.<br> Normalmente: <code>https://mail.example.com/caldav/</code><br> O Kerio lista todas as agendas que você assina. Depois de adicionar a fonte, escolha quais sincronizar com o botão <em>Agendas</em>.
 source-form-help-exchange = <strong>Microsoft Exchange (EWS)</strong>. Use o endpoint SOAP:<br> <code>https://mail.example.com/EWS/Exchange.asmx</code><br> O usuário é o endereço da caixa postal; a senha precisa aceitar HTTP Basic sobre TLS (ative numa caixa de serviço se o seu tenant desativou o Basic).<br> Escolha também <strong>Microsoft Exchange (EWS)</strong> no menu Backend acima.
 source-form-help-google = <strong>Google Agenda</strong>: conexão via OAuth2. Não é preciso senha.<br>
 source-form-help-other = Informe a <strong>URL raiz DAV</strong> do seu servidor CalDAV, não a de uma agenda específica nem um link público.<br> O calrs descobrirá suas agendas automaticamente via PROPFIND (RFC 4791).
@@ -838,6 +1084,7 @@ team-settings-description-placeholder = Fale sobre esta equipe...
 team-settings-description-help = Aparece na página de agendamento pública da equipe. Aceita **negrito**, *itálico* e [links](url).
 team-settings-visibility-help = Equipes públicas aparecem na página de perfil da equipe. As privadas exigem um link de convite.
 team-settings-members-help = Gerencie quem faz parte desta equipe. Adicione usuários específicos ou vincule grupos OIDC para sincronização automática.
+team-settings-time-off-help = Ausências previstas dos membros, no seu fuso horário, { $timezone }. As notas deles continuam privadas.
 team-settings-role-member = Membro
 team-settings-role-admin = Administrador
 team-settings-oidc-group = Grupo OIDC
@@ -852,6 +1099,7 @@ team-settings-delete-confirm = Excluir a equipe «{ $name }»? Esta ação não 
 
 etf-heading-edit = Editar o tipo de evento
 etf-heading-new = Novo tipo de evento
+etf-disabled-banner = Este tipo de evento está desativado, por isso ninguém pode reservá-lo ainda.
 etf-team = Equipe
 etf-team-hint = (opcional: deixe em branco para um tipo de evento pessoal)
 etf-team-personal = Pessoal
@@ -924,7 +1172,7 @@ etf-view-week-short = semanal
 etf-view-column-short = de coluna
 etf-default-view-help = A visualização que os convidados veem primeiro. Eles podem trocar quando quiserem.
 etf-conflict-calendars = Agendas para conflitos
-etf-conflict-calendars-help = Escolha quais agendas verificar em busca de conflitos. Se nenhuma for escolhida, todas são usadas.
+etf-conflict-calendars-help = Escolha quais agendas verificar em busca de conflitos. Se nenhuma for escolhida, são verificadas as suas agendas ocupadas, mas não as que colegas compartilharam com você: escolha todas as agendas que devem bloquear, incluindo as compartilhadas.
 etf-no-resources = Ainda não há recursos compartilhados configurados. Adicione um (laboratório de demonstração, sala de reunião) no { $link } para exigi-lo aqui.
 etf-section-access = Acesso e notificações
 etf-visibility-public = Público: visível no seu perfil
@@ -935,6 +1183,9 @@ etf-vis-internal = Interno
 etf-reminder = Lembrete do agendamento
 etf-reminder-none = Sem lembrete
 etf-reminder-help = Enviar um e-mail de lembrete para você e para o convidado antes da reunião.
+etf-guest-footer = Rodapé do e-mail
+etf-guest-footer-placeholder = ex.: Dúvidas? Telefone: +55 11 91234-5678
+etf-guest-footer-help = Adicionado ao final de cada e-mail que o convidado recebe sobre este agendamento, em todos os idiomas. Substitui o rodapé padrão definido pelo administrador. Apenas negrito, itálico e links.
 etf-dynamic-group = Link de grupo dinâmico
 etf-dynamic-group-help = Crie um link de reunião improvisado que verifica a disponibilidade sua e de outros usuários.
 etf-dynamic-group-search = Busque um usuário para adicionar...
@@ -942,6 +1193,8 @@ etf-dynamic-group-note = Só aparecem os usuários que permitem links de grupo d
 etf-dynamic-group-url = URL do link de grupo
 etf-watcher-teams = Equipes observadoras
 etf-watcher-teams-help = As equipes selecionadas serão avisadas a cada agendamento. Seus membros podem assumir um agendamento para participar dele.
+etf-watcher-team-locked = Não é uma das suas equipes, ela continua vinculada
+etf-watcher-team-private = Uma equipe privada
 etf-save = Salvar as alterações
 etf-create = Criar o tipo de evento
 etf-js-loading = Carregando...
@@ -955,7 +1208,6 @@ etf-period-month = Por mês
 etf-period-year = Por ano
 
 # Event type form: runtime summary hints (templates/event_type_form.html)
-
 
 # %1 and %2 are substituted client-side; the values are only known once a field is edited.
 
@@ -1016,11 +1268,23 @@ etf-webhook-hint = A URL de reunião de cada agendamento vem do webhook que a ad
 # Admin panel (templates/admin.html)
 
 admin-page-title = Administração
-admin-heading = Painel de administração
 admin-action-refused = Ação recusada:
 admin-error-last-admin = Este é o último administrador ativo. Promova ou reative outro administrador primeiro.
 admin-logo = Logotipo da empresa
-admin-logo-help = Aparece nas páginas de agendamento públicas. Recomendado: PNG ou SVG, no máximo 2 MB.
+admin-logo-help = Aparece nas páginas de agendamento públicas. PNG, JPEG, GIF ou WebP, no máximo 2 MB.
+admin-logo-light = Tema claro
+admin-logo-dark = Tema escuro
+admin-logo-dark-help = Opcional. Aparece quando o visitante usa o tema escuro; sem ele, o logotipo claro é usado nos dois temas.
+admin-logo-refused = O logotipo não foi salvo. Envie uma imagem PNG, JPEG, GIF ou WebP de no máximo 2 MB.
+admin-favicon = Favicon
+admin-favicon-help = Aparece nas abas do navegador e nos favoritos. Recomendado: um PNG quadrado de pelo menos 32×32 pixels, no máximo 512 KB. Sem um, aparece o caranguejo do calrs.
+admin-favicon-saved = Favicon salvo.
+admin-favicon-refused = O favicon não foi salvo. Envie uma imagem PNG, JPEG, GIF ou WebP de no máximo 512 KB.
+admin-upload-save-failed = Não foi possível gravar o arquivo no diretório de dados do servidor. O log do servidor tem os detalhes.
+
+# User and team avatar uploads (#307)
+avatar-upload-refused = A imagem não foi salva. Envie uma imagem PNG, JPEG, GIF ou WebP de no máximo 2 MB.
+avatar-upload-save-failed = Não foi possível salvar a imagem no servidor. Tente novamente mais tarde ou peça ao seu administrador para verificar o log do servidor.
 admin-company-link = Link da empresa
 admin-company-link-help = Nas páginas de agendamento públicas, o logotipo aponta para esta URL. Deixe em branco para não criar link.
 admin-theme = Tema
@@ -1041,7 +1305,7 @@ admin-color-bg = Fundo
 admin-color-surface = Superfície
 admin-color-text = Texto
 admin-save-theme = Salvar o tema
-admin-users = Usuários ({ $count })
+admin-users = Usuários
 admin-user-filter = Filtrar por nome ou e-mail…
 admin-badge-admin = administrador
 admin-badge-disabled = desativado
@@ -1053,7 +1317,7 @@ admin-enable = Ativar
 admin-delete = Excluir
 admin-no-users-match = Nenhum usuário corresponde ao filtro.
 admin-no-users = Ainda não há usuários.
-admin-groups = Grupos ({ $count })
+admin-groups = Grupos
 admin-group-filter = Filtrar por nome do grupo…
 admin-group-name = Nome do grupo
 admin-weight = peso:
@@ -1069,6 +1333,14 @@ admin-base-url = URL base
 admin-base-url-help = URL pública desta instância. Usada nos redirecionamentos OIDC e nos links dos e-mails (aprovar/recusar, cancelar, lembretes).
 admin-private-hosts = Lista de hosts privados permitidos
 admin-private-hosts-help = Nomes de host, separados por vírgulas, que podem resolver para IPs privados ou reservados nas fontes CalDAV/EWS (exceção à proteção contra SSRF). Adicione apenas hosts que você controla (por exemplo, um servidor de agenda na mesma rede Docker). Deixe em branco para manter a proteção ativa em todos os hosts.
+admin-trusted-proxies = Proxies confiáveis
+admin-trusted-proxies-help = Endereços ou faixas CIDR dos proxies reversos cujo cabeçalho X-Forwarded-For é aceito para distinguir clientes nos limites de taxa. Deixe vazio para o padrão (faixas de loopback, privadas, locais únicas e link-local: um proxy no mesmo host ou na mesma rede Docker). Digite none se o calrs for acessado diretamente, para que um cliente não possa se passar por outro endereço.
+admin-trusted-proxies-everyone = Proxies confiáveis: “{ $entry }” confiaria em todos os endereços, e qualquer cliente poderia se passar por outro. Informe o endereço ou a faixa do seu proxy.
+admin-trusted-proxies-invalid = Proxies confiáveis: “{ $entry }” não é um endereço IP nem uma faixa CIDR.
+admin-german-formal = Tratamento em alemão
+admin-german-formal-du = Informal (du)
+admin-german-formal-sie = Formal (Sie)
+admin-german-formal-help = Como as páginas e os e-mails se dirigem aos visitantes cujo navegador pede alemão. Quem escolheu um idioma em Perfil e configurações mantém o seu.
 admin-unset-env = Remova a variável de ambiente para poder editar isto aqui.
 admin-save-system = Salvar as configurações do sistema
 admin-status = Status:
@@ -1176,6 +1448,8 @@ admin-sms-test-checked = Credenciais aceitas.
 admin-sms-test-error = O gateway de SMS recusou a requisição.
 admin-sms-captcha-warning = O formulário de agendamento é público e o número do destinatário vem do convidado, então SMS sem captcha é um relay aberto que outra pessoa pode cobrar de você. Configure o captcha acima e restrinja os países de destino nas configurações do seu gateway.
 admin-sms-sent-today = Enviados hoje:
+admin-sms-segments-today = Segmentos cobrados hoje:
+admin-sms-unknown-today = Sem resposta do gateway, contados no limite:
 admin-sms-of-cap = de { $cap }
 admin-sms-config-error = Erro na configuração de SMS:
 admin-sms-gateway = Gateway:
@@ -1188,8 +1462,8 @@ admin-sms-docs = Documentação da API do { $provider }
 admin-sms-country = Código de país padrão
 admin-sms-country-hint = (usado quando os convidados informam um número local)
 admin-sms-daily-cap = Limite diário
-admin-sms-daily-cap-hint = (mensagens por dia para toda a instância, 0 para não limitar)
-admin-sms-daily-cap-help = Passado o limite, o calrs para de enviar SMS e continua enviando e-mails, para que nenhum agendamento falhe porque o orçamento de SMS acabou.
+admin-sms-daily-cap-hint = (segmentos de SMS cobrados por dia UTC para toda a instância, 0 para não limitar)
+admin-sms-daily-cap-help = Uma mensagem de até 160 caracteres é um segmento, ou de até 70 se tiver um caractere fora do alfabeto GSM; uma mais longa é cobrada como um segmento a cada 153 caracteres (67), e as mensagens de teste também contam. Passado o limite, o calrs para de enviar SMS e continua enviando e-mails, para que nenhum agendamento falhe porque o orçamento de SMS acabou.
 admin-save-sms = Salvar as configurações de SMS
 admin-send-test-sms = Enviar uma mensagem de teste para
 admin-send-test-sms-hint-check = (deixe em branco para apenas verificar as credenciais)
@@ -1199,15 +1473,166 @@ admin-sms-clear-confirm = Excluir a configuração de SMS salva no banco de dado
 admin-sms-allow-all = Permitir que qualquer usuário ative os SMS nos seus tipos de evento
 admin-sms-allow-all-help = Desativado por padrão: os SMS gastam crédito da conta configurada aqui, então apenas administradores podem colocar um tipo de evento em modo SMS.
 admin-save-policy = Salvar a política
-admin-page-of = Página %1 de %2
-admin-show-more-js = Mostrar mais %1
-admin-show-fewer = Mostrar menos
+admin-guest-footer = Rodapé dos e-mails para convidados
+admin-guest-footer-help = Um texto curto adicionado ao final de cada e-mail enviado a convidados e participantes: confirmações, lembretes, cancelamentos etc. Os e-mails do anfitrião e do membro da equipe que assumiu o agendamento não mudam.
+admin-guest-footer-default = Rodapé padrão
+admin-guest-footer-default-help = Usado quando um tipo de evento não tem rodapé próprio. O mesmo texto é enviado em todos os idiomas. Apenas negrito, itálico e links.
+admin-guest-footer-allow-all = Permitir que qualquer usuário defina um rodapé nos seus tipos de evento
+admin-guest-footer-allow-all-help = Desativado por padrão: o rodapé sai em nome desta instância, então só administradores podem escrevê-lo. Um rodapé definido em um tipo de evento substitui o padrão acima.
+admin-save-guest-footer = Salvar o rodapé
+
+# Admin panel: overview, section tabs, users table (templates/admin.html)
+
+admin-copy = Copiar
+admin-copied = Copiado
+admin-sections = Seções da administração
+admin-tab-overview = Visão geral
+admin-tab-users = Usuários
+admin-tab-access = Login e segurança
+admin-tab-notifications = E-mail e SMS
+admin-tab-meetings = Links de reunião
+admin-tab-resources = Recursos
+admin-tab-branding = Identidade visual
+admin-tab-system = Sistema
+admin-att-title = Requer atenção
+admin-mast-users = { $count ->
+    [one] { $count } usuário
+   *[other] { $count } usuários
+}
+admin-mast-bookings = { $count ->
+    [one] { $count } agendamento
+   *[other] { $count } agendamentos
+}
+admin-mast-attention = { $count ->
+    [one] { $count } item requer atenção.
+   *[other] { $count } itens requerem atenção.
+}
+admin-mast-clear = Nada requer atenção.
+admin-sev-failing = Falhando
+admin-sev-missing = Ausente
+admin-sev-off = Desligado
+admin-sev-exposed = Exposto
+admin-sev-expiring = Expirando
+admin-sev-stale = Atrasado
+admin-fig-title = Números principais
+admin-chart-week-short = Sem. { $week }
+admin-chart-now = agora
+admin-chart-ended-key = Cancelados ou recusados, contados abaixo de cada semana
+admin-pct = { $value }%
+admin-att-review = Revisar
+admin-att-smtp-error = A configuração SMTP do ambiente é inválida: nenhum e-mail é enviado.
+admin-att-smtp-missing = O e-mail não está configurado: convidados e anfitriões não recebem confirmações, lembretes nem cancelamentos.
+admin-att-smtp-disabled = O envio de e-mails está desativado.
+admin-att-sources-failing = Fontes de calendário com falha na sincronização
+admin-att-writeback = Agendamentos futuros ausentes do calendário do anfitrião
+admin-att-sms-captcha = O SMS está configurado sem captcha: o formulário público de agendamento pode ser usado para enviar mensagens pagas.
+admin-att-resources-failing = Feeds de recursos com falha na sincronização
+admin-att-pending-expiring = Solicitações pendentes que expiram em até 24 horas
+admin-att-sources-stale = Fontes de calendário sem sincronização há mais de 24 horas
+admin-att-base-url = A URL base pública não está definida: os links nos e-mails e os redirecionamentos do login único podem não funcionar.
+admin-kpi-bookings = Agendamentos, últimos 30 dias
+admin-kpi-prev = 30 dias anteriores: { $count }
+admin-kpi-upcoming = Próximas reuniões
+admin-kpi-upcoming-week = Próximos 7 dias: { $count }
+admin-kpi-pending = Solicitações pendentes
+admin-kpi-pending-expiring = Expiram em até 24 horas: { $count }
+admin-kpi-pending-none = Nada aguardando aprovação
+admin-kpi-pending-ok = Nenhuma expira em até 24 horas
+admin-kpi-active = Usuários ativos
+admin-kpi-active-sub = Fizeram login nos últimos 30 dias, do total de contas ativas
+admin-chart-weekly = Agendamentos por semana
+admin-chart-weekly-help = Agendamentos feitos a cada semana nas últimas 12 semanas, por status atual.
+admin-series-confirmed = Confirmados
+admin-series-pending = Pendentes
+admin-series-ended = Cancelados ou recusados
+admin-chart-bar-label = Semana de { $week }: { $confirmed } confirmados, { $pending } pendentes, { $ended } cancelados ou recusados
+admin-chart-table = Mostrar como tabela
+admin-chart-week = Semana de
+admin-chart-total = Total
+admin-chart-empty = Nenhum agendamento nas últimas 12 semanas.
+admin-status-title = Agendamentos por status
+admin-status-empty = Nenhum agendamento ainda.
+admin-st-cancelled = Cancelados
+admin-st-declined = Recusados
+admin-svc-title = Serviços
+admin-svc-email = E-mail (SMTP)
+admin-svc-sms = SMS
+admin-svc-oidc = Login único (OIDC)
+admin-svc-google = Google Agenda
+admin-svc-microsoft = Microsoft 365 / Outlook.com
+admin-svc-registration = Cadastro aberto
+admin-svc-jitsi = Links de reunião Jitsi
+admin-svc-webhook = Webhook de reunião
+admin-svc-base-url = URL base pública
+admin-state-error = erro
+admin-top-event-types = Tipos de evento mais agendados
+admin-top-hosts = Anfitriões mais requisitados
+admin-top-help = Agendamentos confirmados feitos nos últimos 90 dias.
+admin-top-empty = Nenhum agendamento confirmado nos últimos 90 dias.
+admin-top-team = equipe
+admin-health-title = Saúde dos calendários
+admin-health-help = Estado de sincronização de cada fonte de calendário e agendamentos que não puderam ser gravados no calendário de um anfitrião.
+admin-health-healthy = Saudáveis
+admin-health-failing = Com falha
+admin-health-stale = Sem sincronizar há 24 h
+admin-health-disabled = Desativadas
+admin-health-writeback-count = Falhas de gravação
+admin-health-no-sources = Nenhuma fonte de calendário conectada ainda.
+admin-health-failing-title = Fontes com falha na sincronização
+admin-health-col-source = Fonte
+admin-health-col-owner = Proprietário
+admin-health-col-error = Último erro
+admin-health-col-since = Com falha desde
+admin-health-attempts = Tentativas com falha: { $count }
+admin-health-owner-hint = A disponibilidade continua sendo calculada a partir da última sincronização bem-sucedida. O proprietário vê o erro na página de fontes de calendário e recebe um e-mail se ele persistir.
+admin-health-writeback-title = Agendamentos ausentes do calendário do anfitrião
+admin-health-col-booking = Agendamento
+admin-health-col-host = Anfitrião
+admin-health-col-retry = Nova tentativa
+admin-health-retrying = nova tentativa agendada
+admin-health-retry-exhausted = tentativas esgotadas
+admin-health-resources-title = Feeds de recursos com falha na sincronização
+admin-inv-title = Inventário
+admin-inv-users = Contas de usuário
+admin-inv-users-sub = Administradores: { $admins }, desativadas: { $disabled }
+admin-inv-signin-sub = Senha: { $local }, SSO: { $sso }
+admin-inv-new-users = Novas contas, 30 dias
+admin-inv-mfa-sub = Contas locais com dois fatores ativado
+admin-inv-teams = Equipes
+admin-inv-groups-sub = Grupos OIDC: { $count }
+admin-inv-event-types = Tipos de evento
+admin-inv-event-types-sub = Ativos: { $enabled }, de equipe: { $team }
+admin-inv-bookings = Agendamentos
+admin-inv-bookings-sub = Confirmados: { $count }
+admin-inv-sources = Fontes de calendário
+admin-inv-sources-sub = Ativas: { $count }
+admin-inv-resources-failing = Feeds com falha: { $count }
+admin-inv-sms = SMS, últimos 30 dias
+admin-inv-sms-today = hoje: { $count }
+admin-users-filter-label = Filtrar usuários
+admin-filter-all = Todos
+admin-filter-admins = Administradores
+admin-filter-disabled = Desativados
+admin-filter-never = Nunca fizeram login
+admin-provider-local = Senha
+admin-provider-oidc = SSO
+admin-col-user = Usuário
+admin-col-role = Função
+admin-col-signin = Login
+admin-col-last = Último login
+admin-col-created = Entrou
+admin-col-actions = Ações
+admin-user-actions = Ações para { $name }
+admin-role-user = membro
+admin-badge-mfa = 2FA
+admin-delete-confirm-btn = Excluir permanentemente
+admin-users-shown = %1 de %2 usuários
 
 # Admin panel: strings carrying markup or literal braces (templates/admin.html)
 
 admin-delete-user-confirm = Excluir permanentemente o usuário { $email }?{"\u000A"}{"\u000A"}Isso remove a conta dele, o perfil de agendamento, as fontes de agenda, os tipos de evento e todos os dados que pertencem exclusivamente a ele. Agendamentos passados serão excluídos junto com os tipos de evento.{"\u000A"}{"\u000A"}Para usuários de OIDC/SSO: se o cadastro automático estiver ativado, esta pessoa será recriada no próximo login.{"\u000A"}{"\u000A"}Esta ação não pode ser desfeita.
 admin-system-settings-help = URL pública e configurações de segurança de rede. Também podem ser definidas pelas variáveis de ambiente <code>CALRS_BASE_URL</code> e <code>CALRS_ALLOW_PRIVATE_HOSTS</code>. Quando uma variável de ambiente está definida, ela <strong>tem prioridade</strong> sobre o valor abaixo.
-admin-set-by-env = — definido pelo ambiente ({ $var }), tem prioridade sobre o valor salvo
+admin-set-by-env = definido pelo ambiente ({ $var }), tem prioridade sobre o valor salvo
 admin-google-help = Para ativar a integração com o Google Agenda, crie credenciais OAuth2 no <a href="https://console.cloud.google.com/apis/credentials" target="_blank" style="color: var(--accent);">Google Cloud Console</a>. Ative a <strong>CalDAV API</strong> (leitura dos horários ocupados e gravação das reservas) e a <strong>Google Calendar API</strong> (links do Google Meet) e depois adicione { $redirect_uri } como URI de redirecionamento autorizado.
 admin-room-pattern-help = Marcadores disponíveis: <code>{"{"}username{"}"}</code> (organizador), <code>{"{"}event{"}"}</code> (identificador do tipo de evento), <code>{"{"}date{"}"}</code> (AAAAMMDD), <code>{"{"}random{"}"}</code> (8 caracteres). Padrão: { $default }.
 admin-room-pattern-warning = Sem <code>{"{"}random{"}"}</code> o nome da sala é previsível: dois convidados que agendem o mesmo tipo de evento no mesmo dia acabam na mesma sala e podem ver a reunião um do outro. Salas fixas são permitidas (por exemplo, uma sala pessoal por organizador), mas ative isso só se entender a contrapartida.
@@ -1221,12 +1646,6 @@ admin-sms-env-error-help = Corrija as variáveis de ambiente <code>CALRS_SMS_*</
 admin-sms-env-managed = Gerenciado por <strong>variáveis de ambiente</strong> (têm prioridade sobre o banco de dados). Altere as variáveis <code>CALRS_SMS_*</code>, ou remova-as para gerenciar os SMS daqui.
 admin-sms-env-help = Como alternativa, configure por variáveis de ambiente (que têm prioridade sobre isto): <code>CALRS_SMS_PROVIDER</code>, <code>CALRS_SMS_API_KEY</code>, <code>CALRS_SMS_API_SECRET</code>, <code>CALRS_SMS_SENDER</code>, <code>CALRS_SMS_BASE_URL</code>, <code>CALRS_SMS_DAILY_CAP</code>, <code>CALRS_SMS_DEFAULT_COUNTRY_CODE</code>.
 admin-sms-trial-warning = <strong>O modo de teste da Twilio está ativado</strong> (<code>CALRS_SMS_TWILIO_TRIAL</code>). Os convidados recebem o modelo predefinido da Twilio <code>sms_appointment_reminders</code> em vez da mensagem real, e apenas números verificados no seu console da Twilio são alcançados. É um recurso de teste para contas de avaliação. Remova a variável antes de aceitar agendamentos.
-
-admin-show-more =
-    { $count ->
-        [one] Mostrar mais { $count }
-       *[other] Mostrar mais { $count }
-    }
 
 # Calendar source form: backend picker (templates/source_form.html)
 
@@ -1253,6 +1672,8 @@ form-error-event-type-duration = A duração deve ser um número inteiro de minu
 form-error-event-type-number = Intervalos, antecedência mínima, lembrete e convidados adicionais devem ser números inteiros, 0 ou mais.
 form-error-event-type-horizon = O horizonte de agendamento deve ser um número inteiro de dias, 0 ou mais. Deixe em branco para não ter limite.
 form-error-location-required = Os detalhes do local são obrigatórios (por exemplo, um link de videochamada, um telefone ou um endereço).
+form-error-bookable-range-order = A data final deve ser igual ou posterior à data inicial.
+form-error-bookable-range-invalid = Informe as datas no formato AAAA-MM-DD.
 form-error-not-team-admin = Você não é administrador desta equipe.
 form-error-no-account = Nenhum perfil de agendamento encontrado. Por favor, fale com a administração.
 form-error-all-fields-required = Todos os campos são obrigatórios.
@@ -1291,6 +1712,7 @@ error-access-denied = Acesso negado.
 error-slot-unavailable = Este horário não está mais disponível.
 error-slot-too-soon = Este horário não está mais disponível (muito em cima da hora).
 error-slot-beyond-horizon = Este horário está além da janela de agendamento.
+error-slot-not-yet-bookable = Este horário ainda não está aberto para reservas.
 error-invite-required = Este tipo de evento exige um link de convite.
 error-invite-invalid = Link de convite inválido.
 error-invite-expired = Este link de convite expirou.
@@ -1304,8 +1726,6 @@ error-too-many-requests = Muitas requisições. Por favor, tente novamente mais 
 error-no-members-available = Nenhum membro da equipe está disponível para este horário.
 error-dynamic-group-public-only = Links de grupo dinâmicos só estão disponíveis para tipos de evento públicos.
 error-user-not-found = Usuário não encontrado.
-error-title-not-found = Não encontrado
-error-title-too-many-attempts = Muitas tentativas
 
 # Booking action error page: titles (templates/booking_action_error.html)
 
@@ -1348,6 +1768,7 @@ validate-email-length = O e-mail deve ter entre 1 e 255 caracteres.
 validate-email-invalid = Por favor, informe um endereço de e-mail válido.
 validate-notes-length = As observações não podem passar de 5000 caracteres.
 validate-date-too-far = Não é possível agendar com mais de um ano de antecedência.
+validate-guest-footer-too-long = O rodapé do e-mail não pode passar de 500 caracteres.
 
 # Additional guests and dynamic group links (src/web/mod.rs)
 
@@ -1371,8 +1792,16 @@ email-pending-expired-status = Pedido expirado
 email-pending-expired-headline = Seu pedido de agendamento expirou: o organizador não respondeu a tempo. Escolha outro horário, por favor.
 email-pending-expired-action = Escolher outro horário
 bae-body-host-busy = O organizador (ou um membro necessário da equipe) não está mais livre neste horário. Peça ao convidado para escolher outro horário.
+bae-body-host-not-synced = A agenda Microsoft de um organizador ainda não terminou a primeira sincronização, então o calrs não sabe se este horário está livre. Tente de novo em um minuto ou veja o erro de sincronização da fonte em Fontes de agenda.
 bookings-error-generic = Algo deu errado.
+bookings-error-no-bookable-dates = Este tipo de evento não tem mais datas disponíveis, então o convidado não poderia escolher um novo horário. Amplie primeiro o período de reserva.
+bookings-error-reschedule-pending = O convidado já foi solicitado a escolher um novo horário e ainda não respondeu.
+bookings-error-reschedule-resend-too-soon = A solicitação foi enviada ao convidado há menos de uma hora. Tente novamente mais tarde.
+bookings-resend-reschedule = Reenviar solicitação
+bookings-resend-reschedule-hint = Enviar de novo o mesmo link ao convidado (no máximo uma vez por hora)
 troubleshoot-detail-pending-request = { $title } (pedido pendente)
+troubleshoot-detail-claimed-booking = { $title } (agendamento assumido)
+troubleshoot-detail-unsupported-recurrence = { $calendar } (regra de repetição que o calrs não consegue ler, contada como ocupada desde o início)
 etf-pending-blocks-slot = Pedidos pendentes bloqueiam o horário
 etf-pending-blocks-slot-help = Enquanto um pedido aguarda sua resposta, ninguém mais pode agendar esse horário, nem neste nem nos seus outros tipos de evento.
 etf-pending-expiry = Expiração dos pedidos
@@ -1388,11 +1817,9 @@ etf-pending-expiry-hours =
 # Host, watcher and remaining guest emails (src/email.rs, #209)
 
 email-footer-sent-by = Enviado por
-email-footer-note = Notificação automática de agendamento. Gerencie seus agendamentos no seu painel do Cascade.
 email-sender-via = { $host } via { $instance }
 email-date-at-time = { $date } às { $time }
 email-detail-phone = Telefone:
-email-detail-firm = Empresa:
 email-detail-expires = Expira:
 email-detail-new-date = Nova data:
 email-detail-new-time = Novo horário:
@@ -1418,16 +1845,16 @@ email-host-confirmed-message = Você aprovou o agendamento com { $guest }.
 email-host-confirmed-footer = O evento foi adicionado à sua agenda.
 email-host-sync-failure-subject = Ação necessária: agenda não atualizada para { $event } ({ $date })
 email-host-sync-failure-heading = Sua agenda não foi atualizada
-email-host-sync-failure-intro = Este agendamento mudou de horário, mas o Cascade não conseguiu atualizar o evento no seu Google Agenda. O convidado tem o novo horário; sua agenda ainda mostra o antigo.
+email-host-sync-failure-intro = Este agendamento mudou de horário, mas o calrs não conseguiu atualizar o evento no seu Google Agenda. O convidado tem o novo horário; sua agenda ainda mostra o antigo.
 email-host-sync-failure-action = Abra o evento no Google Agenda e mova-o para o horário acima. Mova o evento existente em vez de recriá-lo, senão o link do Google Meet que o convidado já tem deixará de funcionar.
 email-writeback-failure-subject = Ação necessária: { $event } ({ $date }) não está na sua agenda
 email-writeback-failure-heading = Falta uma reserva na sua agenda
-email-writeback-failure-intro = O Cascade não conseguiu adicionar esta reserva à sua agenda, mesmo após várias tentativas. A reserva está confirmada e o convidado recebeu o convite.
-email-writeback-failure-action = Adicione você mesmo o evento à sua agenda para não perdê-lo e verifique a fonte de agenda no Cascade. O Cascade continua tentando por mais algumas horas; você não receberá este e-mail novamente para esta reserva.
+email-writeback-failure-intro = O calrs não conseguiu adicionar esta reserva à sua agenda, mesmo após várias tentativas. A reserva está confirmada e o convidado recebeu o convite.
+email-writeback-failure-action = Adicione você mesmo o evento à sua agenda para não perdê-lo e verifique a fonte de agenda no calrs. O calrs continua tentando por mais algumas horas; você não receberá este e-mail novamente para esta reserva.
 email-detail-error = Erro:
 email-source-failure-subject = Ação necessária: a fonte de agenda "{ $source }" não está sincronizando
 email-source-failure-heading = Uma fonte de agenda parou de sincronizar
-email-source-failure-intro = O Cascade não consegue sincronizar esta fonte de agenda há mais de uma hora. Suas páginas de reserva continuam oferecendo horários, mas eles se baseiam na última sincronização bem-sucedida, então eventos adicionados ou movidos desde então não são considerados.
+email-source-failure-intro = O calrs não consegue sincronizar esta fonte de agenda há mais de uma hora. Suas páginas de reserva continuam oferecendo horários, mas eles se baseiam na última sincronização bem-sucedida, então eventos adicionados ou movidos desde então não são considerados.
 email-source-failure-action = Verifique a fonte na página Fontes de agenda: a causa costuma ser uma senha expirada ou um acesso revogado. Você só terá notícias desta fonte de novo se ela se recuperar e falhar outra vez.
 email-detail-source = Fonte de agenda:
 email-detail-failing-since = Falhando desde:
@@ -1475,3 +1902,585 @@ email-invite-message = { $host } convidou você para agendar: { $event }
 email-invite-link = Clique no link abaixo para escolher um horário:
 email-invite-action = Escolher um horário
 email-cancel-reason-calendar-deleted = O organizador excluiu o evento da agenda.
+
+# Embed snippet generator (templates/embed.html)
+embed-page-title = Incorporar — { $title }
+embed-heading = Incorporar: { $title }
+embed-subtitle = Gere um trecho de código para incorporar este tipo de evento no seu próprio site.
+embed-warn-internal = Atenção: este tipo de evento é <strong>interno</strong>. Os visitantes do site incorporado precisarão de um link de convite válido para agendar — o trecho gerado não inclui um. Considere mudar a visibilidade para pública para incorporar diretamente.
+embed-warn-private = Atenção: este tipo de evento é <strong>privado</strong>. Os visitantes do site incorporado precisarão de um link de convite válido para agendar — o trecho gerado não inclui um. Considere mudar a visibilidade para pública para incorporar diretamente.
+embed-warn-private-team = Atenção: esta equipe é <strong>privada</strong>. Os visitantes do site incorporado não conseguem agendar sem o link de convite da equipe — o trecho gerado não inclui um. Considere tornar a equipe pública para incorporar diretamente.
+embed-need-username = Você precisa definir um <strong>nome de usuário</strong> antes de incorporar este tipo de evento — o link de incorporação é { $path }. { $link } e depois volte aqui.
+embed-need-username-link = Defina um nome de usuário nas configurações
+embed-username-placeholder = usuario
+embed-tab-inline = Em linha
+embed-tab-floating = Botão flutuante
+embed-tab-element = Clique em elemento
+embed-layout = Layout
+embed-theme = Tema
+embed-theme-auto = Automático (segue o visitante)
+embed-brand-color = Cor da marca
+embed-use-org-color = Usar a cor da organização
+embed-fix-time-format = Formato de hora fixo (oculta o seletor 12h/24h)
+embed-fixed-tz = Mostrar as horas no fuso horário do evento (oculta o seletor de fuso horário)
+embed-fixed-tz-hint = Ideal para compromissos presenciais. Os visitantes veem a hora local do evento, com o fuso horário indicado.
+embed-button-text = Texto do botão
+embed-button-default = Agendar uma reunião
+embed-button-position = Posição do botão
+embed-pos-bottom-right = Inferior direito
+embed-pos-bottom-left = Inferior esquerdo
+embed-pos-top-right = Superior direito
+embed-pos-top-left = Superior esquerdo
+embed-button-colors = Cores do botão
+embed-button-fg-placeholder = texto
+embed-button-colors-hint = Fundo / texto
+embed-show-icon = Mostrar ícone de calendário
+embed-element-help = Insira o trecho uma única vez no seu site e depois adicione os atributos data indicados a qualquer elemento clicável (botão, link, div) que deve abrir a janela de agendamento.
+embed-snippet = Trecho de código
+embed-loading = Carregando…
+embed-preview = Pré-visualização ao vivo
+embed-preview-back = voltar à pré-visualização
+embed-preview-floating-hint = Clique no botão para simular a janela de agendamento
+embed-preview-element-hint = Gatilhos de demonstração — no seu site, adicione os atributos data do trecho a qualquer elemento. Clique em um deles para testar a janela:
+embed-preview-text-link = ou clique neste link de texto
+embed-snippet-attr-comment = Adicione estes atributos a qualquer elemento clicável da sua página:
+
+# Leftovers in partly translated pages (host reschedule, impersonation banner, slots, team settings)
+host-resched-when = { $date } às { $start } – { $end }
+base-impersonating = Você está personificando { $name }
+slots-rescheduling-banner = Reagendando: { $title } (atualmente { $date } às { $time })
+slots-invite-required-title = O agendamento exige um link de convite
+team-settings-slug-url = Usado na URL da equipe: { $url }
+team-event-type-no-teams = Ainda não há equipes.
+team-event-type-not-team-admin = Você não é administrador de nenhuma equipe.
+
+# Google Calendar connection errors (src/web/sources.rs)
+google-error-not-configured = A integração com o Google Agenda não está configurada. Peça ao seu administrador para configurar as credenciais OAuth2 do Google no painel de administração.
+google-error-no-base-url = A URL base pública não está configurada. Defina-a pela variável de ambiente CALRS_BASE_URL ou no painel de administração, em Configurações do sistema, antes de usar os fluxos OAuth2.
+google-error-authorization = A autorização do Google falhou: { $error }
+google-error-token-exchange = A troca de token falhou: { $error }
+google-error-account-email = Não foi possível obter o e-mail da conta Google: { $error }
+
+# Admin panel notices (src/web/admin.rs)
+admin-resource-feed-invalid = URL do feed inválida: { $error }
+admin-resource-feed-check-failed = A verificação do feed falhou: { $error }
+admin-resource-caldav-invalid = URL CalDAV inválida: { $error }
+admin-resource-credentials-failed = Não foi possível salvar as credenciais: { $error }
+admin-resource-added = Recurso "{ $name }" adicionado. Eventos em cache: { $count }.
+admin-resource-updated = Recurso atualizado. Eventos em cache: { $count }.
+admin-resource-deleted = Recurso excluído.
+admin-resource-not-found = Recurso não encontrado.
+admin-resource-synced = Feed sincronizado. Eventos em cache: { $count }.
+admin-resource-sync-error = A sincronização falhou: { $error }
+admin-resource-no-caldav-url = Nenhuma URL CalDAV configurada, e não foi possível deduzir uma a partir da URL do feed.
+admin-resource-no-write-credentials = Nenhuma credencial de escrita disponível (sem conta de serviço, e nenhum membro que autorizou tem uma fonte de calendário correspondente).
+admin-resource-write-passed = Teste de escrita bem-sucedido com { $user } (criado: { $created }, limpo: { $cleaned }).
+admin-resource-write-verified = verificado
+admin-resource-write-unverified = não verificado
+admin-resource-write-check-calendar = verifique o calendário do recurso
+admin-resource-write-failed = O teste de escrita falhou. Último erro: { $error }
+admin-base-url-invalid = A URL base deve ser uma URL http(s) absoluta, por ex. https://cal.example.com
+admin-company-link-invalid = O link da empresa deve começar com http:// ou https://
+admin-smtp-host-required = O host SMTP é obrigatório.
+admin-smtp-from-invalid = Informe um endereço de e-mail de remetente válido.
+admin-smtp-port-invalid = A porta SMTP deve ser um número entre 1 e 65535.
+admin-smtp-tls-invalid = O modo TLS deve ser "starttls", "tls" ou "none".
+admin-smtp-password-required = É necessária uma senha ao configurar o SMTP pela primeira vez.
+admin-sms-switch-needs-secret = Para trocar de gateway SMS, é preciso informar a credencial desse gateway.
+admin-sms-settings-invalid = Configurações de SMS: { $error }.
+admin-sms-sender-format = Um remetente SMS numérico deve estar no formato internacional, por ex. +5511912345678.
+admin-sms-not-configured = O SMS não está configurado.
+admin-sms-load-failed = Não foi possível carregar a configuração de SMS.
+admin-sms-check-accepted = Credenciais aceitas pelo gateway.
+admin-sms-bad-number = Esse número de telefone não é utilizável.
+admin-sms-test-body = Mensagem de teste do calrs. Seu gateway SMS funciona.
+admin-sms-test-accepted = Mensagem de teste aceita pelo gateway.
+admin-sms-test-over-cap = O limite diário de SMS foi atingido, então a mensagem de teste não foi enviada. Mensagens de teste contam para o limite diário como qualquer outra.
+admin-sms-test-ledger-failed = Não foi possível registrar o uso de SMS, então a mensagem de teste não foi enviada.
+
+## Local multi-factor authentication
+
+mfa-title = Autenticação de dois fatores
+mfa-invalid = A verificação falhou. Confira sua senha ou código. Cada código só pode ser usado uma vez; espere um novo se necessário. Após muitas tentativas, espere 15 minutos. Se a configuração expirou, comece novamente.
+mfa-restart = Voltar ao login
+mfa-manage = Gerenciar autenticação de dois fatores
+mfa-recovery-help = Guarde estes códigos de recuperação em um lugar seguro. Eles são exibidos apenas uma vez. Cada código substitui um código do aplicativo para um único uso. Os novos códigos substituem todos os anteriores.
+mfa-continue = Continuar para o painel
+mfa-continue-consent = Continuar para a página de aprovação
+mfa-enabled = A autenticação de dois fatores está ativada.
+mfa-disabled = A autenticação de dois fatores está desativada.
+mfa-required-help = Seu administrador exige autenticação de dois fatores para contas locais. Você não pode desativá-la.
+mfa-code = Código do aplicativo ou código de recuperação
+mfa-regenerate = Gerar novos códigos de recuperação
+mfa-disable = Desativar autenticação de dois fatores
+mfa-enable = Configurar autenticação de dois fatores
+mfa-changes-help = As alterações exigem sua senha. Desativar a autenticação ou substituir os códigos também exige um código e encerra suas outras sessões.
+mfa-back = Voltar às configurações
+mfa-setup-help = Escaneie este QR code com seu aplicativo de autenticação ou digite a chave abaixo. Digite um código de seis dígitos para concluir. A configuração expira após 10 minutos.
+mfa-qr-alt = QR code de configuração do aplicativo
+mfa-login-help = Digite um código do seu aplicativo de autenticação ou um dos seus códigos de recuperação. Este login expira após 10 minutos.
+mfa-totp-code = Código de seis dígitos do aplicativo
+mfa-verify = Verificar
+mfa-policy-help = Esta política se aplica a contas locais. O SSO usa a MFA do provedor de identidade. Administradores locais precisam configurar MFA antes de alterar esta política. Exigir MFA encerra as sessões locais sem verificação MFA e exige a configuração no próximo login.
+mfa-policy = Política de MFA para contas locais
+mfa-optional = Opcional
+mfa-required = Obrigatória
+mfa-save-policy = Salvar política de MFA
+
+# First day of the week (#330)
+week-start-label = Primeiro dia da semana
+week-start-inherit-site = Usar padrão do site
+week-start-inherit-owner = Usar padrão do proprietário
+
+## Booking directory and personal favorites
+
+directory-title = Diretório de reuniões
+directory-help = Encontre o link de reunião de um colega ou equipe. Adicione aos favoritos as reuniões que você compartilha com frequência para vê-las no seu painel.
+directory-search = Buscar por pessoa, equipe ou título da reunião
+directory-find = Buscar
+directory-favorites-only = Somente favoritos
+directory-favorites = Reuniões favoritas
+directory-browse = Explorar diretório
+directory-generate = Gerar link de convite
+directory-invite-help = Convite de uso único, válido por 7 dias.
+directory-add = Adicionar { $title } aos favoritos
+directory-remove = Remover { $title } dos favoritos
+directory-added = Adicionado aos favoritos.
+directory-removed = Removido dos favoritos.
+directory-error = Não foi possível concluir esta ação. Atualize a página e tente novamente.
+directory-manual-copy = Copie este link manualmente:
+directory-empty = Nenhuma reunião encontrada. Tente outra busca.
+directory-favorites-empty = Nenhum favorito encontrado. Adicione reuniões aos favoritos no diretório para vê-las aqui.
+directory-with-hosts = Com { $names }
+
+microsoft-calendar-title = Calendário Microsoft 365 / Outlook.com
+microsoft-calendar-help = Conecte seu calendário Microsoft com consentimento delegado. Sua conta Microsoft pode ser diferente da conta de acesso ao calrs. Para Exchange local, use EWS abaixo.
+microsoft-calendar-connect = Conectar calendário Microsoft
+microsoft-calendar-unconfigured = Um administrador precisa configurar primeiro o aplicativo Microsoft.
+microsoft-admin-help = Registre um aplicativo Web com este URI de redirecionamento exato. Solicite permissões delegadas Calendars.ReadWrite, User.Read e offline_access, não permissões de aplicativo. Cada usuário conecta sua própria conta. Não são necessários fluxos implícitos ou de cliente público.
+microsoft-tenant-label = Locatário Microsoft
+microsoft-tenant-help = common permite deliberadamente contas corporativas, escolares e pessoais se o registro do aplicativo aceitar ambas as categorias. Use organizations para contas corporativas/escolares, consumers para pessoais, ou um UUID de locatário / domínio verificado para restringir o acesso.
+microsoft-admin-save = Salvar configurações Microsoft
+microsoft-error-impersonation = Você não pode conectar o calendário Microsoft enquanto estiver usando a identidade de outro usuário.
+microsoft-error-start = Não foi possível iniciar a autorização Microsoft. Confira a configuração do aplicativo, a URL pública HTTPS e se esta fonte pertence à sua conta.
+microsoft-error-state = O estado de autorização Microsoft é inválido, expirou, já foi usado ou sua sessão mudou. Inicie a conexão novamente.
+microsoft-error-consent = A autorização Microsoft não foi concluída. Comece novamente e permita leitura e gravação do calendário, acesso ao perfil e acesso offline.
+microsoft-error-connect = Não foi possível conectar o calendário Microsoft. Confira as configurações e permissões. Para reconectar, escolha a conta Microsoft original; para usar outra conta, adicione uma nova fonte.
+microsoft-error-sync = A conta Microsoft está conectada, mas a sincronização falhou. Confira se a conta tem um calendário Exchange Online ou Outlook.com. Volte às fontes de calendário para tentar sincronizar ou conectar novamente.
+microsoft-error-selection = A conta Microsoft está conectada, mas não foi possível carregar a seleção do calendário. Volte às fontes de calendário.
+microsoft-error-settings = As configurações Microsoft não foram salvas. Confira o UUID do cliente, o locatário e o acesso ao banco de dados. Um segredo em branco mantém o segredo existente.
+microsoft-error-heading = Calendário Microsoft não conectado
+microsoft-error-settings-heading = Configurações Microsoft não salvas
+microsoft-error-back-admin = Voltar ao painel de administração
+source-test-microsoft-ok = Conexão com o calendário Microsoft OK.
+source-test-microsoft-failed = Falha na conexão com o calendário Microsoft. Verifique o acesso ao calendário ou reconecte.
+source-test-microsoft-credentials = Não foi possível carregar as credenciais do calendário Microsoft. Reconecte sua conta.
+microsoft-callback-needs-https = Defina como URL base pública uma origem HTTPS, sem caminho, para ver a URL de retorno a registrar.
+source-form-backend-ews = Microsoft Exchange local (EWS)
+
+# Global Exchange (EWS) impersonation: admin card and managed sources
+sources-admin-managed = Gerenciada pelo admin
+sources-admin-managed-title = Provisionada pelo administrador
+sources-locked-notice = Seu administrador gerencia o Exchange de forma centralizada. Adicionar outras fontes de calendário está desativado.
+sources-locked-by-admin = O administrador desativou a adição de fontes de calendário pessoais. Seu calendário do Exchange é gerenciado de forma centralizada.
+sources-managed-no-edit = Esta fonte de calendário foi provisionada pelo administrador e não pode ser editada.
+sources-managed-no-remove = Esta fonte de calendário foi provisionada pelo administrador e não pode ser removida.
+sources-managed-global-disabled = Esta fonte é gerenciada pelo administrador, mas o Exchange global está desativado.
+admin-ews-title = Exchange (EWS): personificação global
+admin-ews-help = Configure um único endpoint do Exchange Web Services e uma conta de serviço com a função RBAC <code>ApplicationImpersonation</code>. O calendário de cada usuário é então lido por personificação, sem que ele informe credenciais. PowerShell no Exchange: <code>New-ManagementRoleAssignment -Name CalrsImpersonation -Role ApplicationImpersonation -User svc-calrs@seudominio</code>.
+admin-ews-endpoint = Endpoint
+admin-ews-managed-count = Fontes gerenciadas:
+admin-ews-enable = Ativar o Exchange global por personificação
+admin-ews-url = URL do endpoint EWS
+admin-ews-username = Usuário da conta de serviço
+admin-ews-password = Senha da conta de serviço
+admin-ews-password-keep = (deixe vazio para manter a atual)
+admin-ews-password-unchanged = (inalterada)
+admin-ews-password-placeholder = senha da conta de serviço
+admin-ews-domain = Domínio das caixas
+admin-ews-optional = (opcional)
+admin-ews-domain-help = Preencha os dois quando os endereços que o calrs conhece (UPN do AD, e-mail do OIDC) estiverem em outro domínio que as caixas do Exchange. Só é reescrito um endereço exatamente no domínio dos usuários, mantendo a parte local: <code>alice@example.local</code> → <code>alice@example.com</code>. Endereços de qualquer outro domínio são usados como estão. Deixe os dois vazios para personificar o endereço do calrs de cada usuário como está.
+admin-ews-auto = Provisionar para todos os usuários (existentes + futuros)
+admin-ews-auto-help = Quando marcada, cada usuário ativo com endereço confiável recebe uma fonte do Exchange gerenciada: contas criadas com calrs user create, contas SSO cujo e-mail o provedor de identidade verificou e endereços confirmados abaixo. Salvar executa o processo imediatamente.
+admin-ews-lock = Impedir que usuários comuns adicionem suas próprias fontes de calendário
+admin-ews-lock-help = Administradores não são afetados. As fontes já adicionadas pelos usuários permanecem até você excluí-las.
+admin-ews-disable-note = Enquanto o recurso está desativado, as fontes gerenciadas são mantidas, mas não são sincronizadas, e nenhuma reserva é gravada nelas. Reativá-lo as retoma.
+admin-ews-remove = Remover as fontes gerenciadas e apagar a senha da conta de serviço
+admin-ews-remove-confirm = Excluir todas as fontes Exchange gerenciadas, com os calendários e horários ocupados que o calrs guardou delas, e a senha salva da conta de serviço? O Exchange global é desativado. As reservas já gravadas nas caixas de correio permanecem lá.
+admin-ews-notice-removed = Fontes gerenciadas removidas: { $count }. A senha da conta de serviço foi apagada e o Exchange global está desativado. As reservas já gravadas nas caixas de correio permanecem lá.
+admin-ews-notice-https-required = O endpoint EWS deve usar https://: a senha da conta de serviço é enviada em cada solicitação. Nada foi salvo.
+admin-ews-notice-password-cleared = Configurações salvas. O endpoint ou a conta de serviço mudou, então a senha salva foi apagada: ela precisa ser informada novamente para o Exchange global funcionar.
+admin-ews-notice-source-removed = Fonte gerenciada removida, com seus calendários e horários ocupados em cache.
+admin-ews-row-remove = Remover
+admin-ews-row-remove-confirm = Remover a fonte Exchange gerenciada de { $email }, com seus calendários e horários ocupados em cache? O provisionamento automático a recria no próximo salvamento, confirmação ou login SSO; suspender a conta impede isso.
+admin-ews-trust-no-mailbox = nenhuma (o endereço não corresponde a nenhuma caixa de correio)
+admin-ews-notice-selections-reset = A caixa de correio lida por algumas fontes gerenciadas mudou, então seus calendários são redescobertos. Tipos de evento cuja seleção de calendários foi redefinida: { $count } (listados no log do servidor).
+admin-ews-notice-reconfirm = A substituição de domínio agora associa alguns endereços confirmados a outra caixa de correio. Endereços a confirmar novamente: { $count } (veja a lista abaixo).
+admin-ews-row-taken-over = Assumida de { $user } em { $when }
+admin-ews-notice-trust-changed = Nada foi confirmado: o endereço desta conta, ou a caixa de correio que ele abre, mudou desde que a página foi exibida. Revise a lista novamente.
+sources-managed-user-untrusted = Esta fonte é gerenciada pelo administrador, mas o endereço da conta ainda não foi confirmado, então ela não é sincronizada.
+sources-managed-user-suspended = Esta fonte é gerenciada pelo administrador, mas a conta está desativada, então ela não é sincronizada.
+admin-ews-save = Salvar configurações do EWS
+admin-ews-save-provision = Salvar e provisionar agora todos os usuários
+admin-ews-status-title = Status de sincronização por usuário
+admin-ews-status-summary = { $ok } de { $total } caixas gerenciadas estão sincronizando. Um usuário sem caixa do Exchange (por ex. uma conta de admin local) sempre mostrará um erro. Isso é esperado.
+admin-ews-col-user = Usuário
+admin-ews-col-mailbox = Caixa de correio
+admin-ews-col-last-sync = Última sincronização
+admin-ews-col-status = Status
+admin-ews-row-disabled = desativada
+admin-ews-row-synced = Sincronizada
+admin-ews-row-never = Nunca sincronizada
+admin-ews-row-no-mailbox = Sem caixa do Exchange
+admin-ews-notice-saved = Configurações do Exchange salvas.
+admin-ews-notice-provisioned = Configurações do Exchange salvas. Fontes gerenciadas criadas: { $count }.
+admin-ews-notice-invalid-url = A URL do endpoint EWS não é válida (somente http(s), sem endereço privado fora da lista permitida). Nada foi salvo.
+admin-ews-notice-incomplete = Para ativar o Exchange global, preencha a URL do endpoint, a conta de serviço e a senha. Nada foi salvo.
+admin-ews-notice-provision-failed = Configurações salvas, mas o provisionamento das fontes gerenciadas falhou. Veja o log do servidor.
+admin-ews-registration-warning = O cadastro aberto está ativado. Contas criadas assim nunca recebem uma fonte do Exchange gerenciada, nem com "provisionar agora todos os usuários": nada prova que o endereço é delas. Para dar uma caixa a uma delas, confirme o endereço abaixo, ou execute calrs user trust-email, quando souber que pertence a essa pessoa.
+admin-ews-from-domain = Domínio dos usuários
+admin-ews-notice-override-domains = A substituição de domínio precisa dos dois domínios, cada um um domínio simples como example.com: aquele com que seus usuários entram e o das caixas deles. Nada foi salvo.
+admin-ews-notice-trusted = Endereço confirmado. Enquanto o Exchange global estiver ativo, a fonte gerenciada do usuário é criada agora: veja a tabela de status.
+admin-ews-row-suspended = Conta desativada: não sincroniza
+admin-ews-row-untrusted = Endereço não confirmado: não sincroniza
+admin-ews-row-conflict = Não provisionada: a fonte de outro usuário já lê esta caixa
+admin-ews-trust-title = Endereços a confirmar
+admin-ews-trust-help = Estas contas ativas nos domínios permitidos têm um endereço que ninguém garantiu (cadastro aberto, ou criadas antes desta verificação), então não recebem nenhuma fonte do Exchange gerenciada. Confirme um endereço só quando souber que pertence a essa pessoa: ao confirmar, o calrs lê para ela o calendário dessa caixa.
+admin-ews-trust-confirm = Confirmar
+admin-ews-search = Buscar por usuário ou caixa de correio
+admin-ews-no-match = Nenhuma caixa gerenciada ou endereço a confirmar corresponde a esta busca.
+admin-ews-conflicts-more = Caixa de correio já usada por outro usuário: mostrando { $shown } de { $total }.
+admin-ews-http-warning = O endpoint usa http://: a palavra-passe da conta de serviço é enviada sem cifragem. Prefira https://.
+# Time off (templates/time_off.html, src/web/time_off.rs, troubleshoot view)
+
+nav-time-off = Ausências
+time-off-page-title = Ausências
+time-off-heading = Ausências
+time-off-subtitle = Períodos em que você não aceita agendamentos. Todos os tipos de evento que você oferece seguem esses períodos, pessoais e de equipe. Os convidados só veem que esses horários não estão disponíveis.
+time-off-upcoming = Programadas
+time-off-empty = Nenhuma ausência programada.
+time-off-kept-notice = Os agendamentos já feitos dentro de um período são mantidos: adicionar uma ausência não cancela nada. Cancele ou reagende esses agendamentos em Agendamentos, se precisar.
+time-off-pending-notice = Solicitações aguardando sua aprovação dentro de um período não podem mais ser aprovadas: recuse-as ou exclua a ausência antes.
+time-off-in-progress = Em andamento
+time-off-entered-in = Informada em { $timezone }
+time-off-delete = Excluir
+time-off-delete-confirm = Excluir esta ausência? Os horários dela voltam a poder ser agendados.
+time-off-add-heading = Adicionar ausência
+time-off-from = De
+time-off-to = Até
+time-off-time-optional = Hora (opcional)
+time-off-times-help = Deixe os horários em branco para bloquear dias inteiros, incluindo as duas datas. Os horários estão no seu fuso horário, { $timezone }.
+time-off-label = Nota (opcional)
+time-off-label-help = Só você a vê, aqui e em Diagnóstico. Convidados e colegas de equipe nunca a veem.
+time-off-team-admins-notice = Os administradores das suas equipes e os da instância veem as datas e horários das suas ausências, nunca a nota.
+time-off-add-submit = Adicionar ausência
+time-off-added = Ausência adicionada.
+time-off-deleted = Ausência excluída.
+time-off-range = De { $start } a { $end }
+time-off-at = { $date } às { $time }
+time-off-same-day = { $date }, das { $start } às { $end }
+time-off-from-time = { $date }, a partir das { $time }
+time-off-until-time = { $date }, até as { $time }
+time-off-impersonating = Você está vendo esta página como { $name }. Aqui as ausências são somente leitura para você e as notas ficam ocultas.
+time-off-error-date = Informe as datas como AAAA-MM-DD e os horários como HH:MM.
+time-off-error-order = O fim precisa ser depois do início.
+time-off-error-too-long = Um período pode durar no máximo um ano.
+time-off-error-past = Este período já terminou.
+time-off-error-label = A nota pode ter no máximo 200 caracteres.
+time-off-error-too-many = Você já tem 100 períodos programados. Exclua alguns antes de adicionar outros.
+time-off-hint = Para bloquear datas em todos os tipos de evento de uma vez, use { $link }.
+troubleshoot-label-time-off = Ausência
+troubleshoot-legend-time-off = Ausência
+
+directory-all-favorites = Todos os favoritos
+pager-label = Páginas
+pager-range = { $from } a { $to } de { $total }
+pager-previous = Anterior
+pager-next = Próxima
+admin-users-search = Buscar
+admin-figures-cached = Números de agendamentos calculados há { $seconds } s.
+
+# OAuth connection consent (templates/auth/consent.html)
+oauth-title = Conectar um aplicativo
+oauth-intro = Permitir que este aplicativo acesse o calrs como { $email }? O nome é fornecido pelo desenvolvedor. Confira o endereço de retorno antes de aprovar.
+oauth-events = Consultar os tipos de evento aos quais você tem acesso
+oauth-blocks = Consultar seus horários ocupados
+oauth-invites = Criar links de convite com suas permissões
+oauth-allow = Permitir acesso
+oauth-deny = Negar
+
+# Connected apps (templates/dashboard_apps.html, admin user menu)
+
+apps-page-title = Aplicativos conectados
+apps-heading = Aplicativos conectados
+apps-subtitle = Aplicativos que você autorizou a agir em seu nome, como assistentes de IA conectados por MCP. Revogar um corta o acesso dele na hora.
+apps-approved = Aprovado em { $date }
+apps-last-used = Último uso em { $date }
+apps-never-used = Ainda não usado
+apps-revoke = Revogar
+apps-revoke-confirm = Revogar o acesso de { $name }? O aplicativo precisará ser aprovado de novo para se reconectar.
+apps-revoked = Acesso revogado.
+apps-empty = Nenhum aplicativo conectado. Um cliente MCP pede sua aprovação na primeira vez que se conecta.
+oauth-slots = Ler os horários reserváveis dos tipos de evento que você gerencia
+oauth-bookings-read = Ler as reservas que você recebe como anfitrião, com os dados dos convidados
+oauth-bookings-write = Reservar, cancelar e reagendar nos tipos de evento que você gerencia, enviando e-mails aos convidados
+oauth-api-closed = Este aplicativo pede para usar a API REST, que nesta instância só administradores podem usar. Ele não pode ser aprovado.
+api-tokens-page-title = Tokens de API
+api-tokens-heading = Tokens de API
+api-tokens-subtitle = Tokens que seus próprios scripts usam para chamar a API REST do calrs em seu nome. Um token funciona até expirar ou até você revogá-lo.
+api-tokens-not-allowed = Nesta instância, apenas administradores podem criar tokens de API.
+api-tokens-new = Novo token
+api-tokens-name = Nome
+api-tokens-name-hint = Para que serve, por exemplo Sincronização CRM
+api-tokens-scopes = Permissões
+api-tokens-expiry = Expira
+api-tokens-expiry-7 = Em 7 dias
+api-tokens-expiry-30 = Em 30 dias
+api-tokens-expiry-90 = Em 90 dias
+api-tokens-expiry-365 = Em um ano
+api-tokens-expiry-never = Nunca
+api-tokens-create = Criar token
+api-tokens-created = Copie este token agora: ele é mostrado apenas uma vez.
+api-tokens-created-on = Criado em { $date }
+api-tokens-expires-on = Expira em { $date }
+api-tokens-never-expires = Nunca expira
+api-tokens-revoke-confirm = Revogar { $name }? Os scripts que o usam param de funcionar na hora.
+api-tokens-revoked = Token revogado.
+api-tokens-empty = Nenhum token de API ainda.
+api-tokens-error-name = Dê ao token um nome com no máximo 100 caracteres.
+api-tokens-error-scope = Escolha pelo menos uma permissão.
+api-tokens-error-limit = Você já tem 20 tokens. Revogue um primeiro.
+api-tokens-docs = Como usar um token está descrito no capítulo API REST da documentação do calrs.
+api-docs-title = Referência da API
+api-docs-subtitle = Todos os endpoints da API REST do calrs, descritos pela própria instância.
+api-docs-closed = Nesta instância, apenas administradores podem usar a API REST.
+api-docs-try = Para testar uma requisição, escolha Authorize e cole um token de acesso pessoal. Esta página nunca envia sua sessão para a API.
+api-docs-tokens = Tokens de API
+api-docs-spec = Documento OpenAPI (JSON)
+api-docs-guide = Guia da API REST
+api-docs-noscript = A referência interativa precisa de JavaScript. O documento OpenAPI descreve a mesma API.
+admin-api-tokens = Tokens de API
+admin-api-tokens-allow-all = Permitir que todos os usuários usem a API REST
+admin-api-tokens-allow-all-help = Desativado por padrão: apenas administradores podem criar tokens de acesso pessoal ou conectar aplicativos à API REST por OAuth, já que ambos leem dados dos convidados. Desativar suspende os tokens e os aplicativos de API de outros usuários até ser reativado. Clientes MCP não são afetados.
+admin-revoke-apps = Revogar aplicativos conectados ({ $count })
+
+# Write destination per event type (#47)
+etf-write-destination = Gravar os agendamentos confirmados em
+etf-write-destination-default = Padrão (configuração da fonte)
+etf-write-destination-help = Somente para este tipo de evento. Por padrão, eles são gravados na agenda de gravação de cada uma das suas fontes. Em um tipo de evento de equipe, vale apenas para os agendamentos que você conduz.
+etf-write-destination-team = Cada membro escolhe onde são gravados os agendamentos que conduz, em { $link }.
+sources-destinations-heading = Agendamentos por tipo de evento
+sources-destinations-help = Escolha a agenda em que os agendamentos confirmados de cada tipo de evento são gravados. Em um tipo de evento de equipe, vale para os agendamentos que você conduz; os outros membros escolhem a deles. Os agendamentos já gravados mudam na próxima gravação: uma remarcação, uma aprovação, uma nova tentativa ou uma reivindicação.
+sources-destinations-saved = Salvo. Os novos agendamentos vão para as agendas escolhidas aqui.
+write-destination-not-yours = Nada foi salvo: escolha uma das suas próprias agendas, para um tipo de evento que você conduz.
+write-destination-unavailable = { $name } (indisponível)
+write-destination-refused = Esta agenda recusou o último agendamento ({ $error }), que foi gravado conforme a configuração da fonte. O próximo agendamento tentará de novo.
+# Booking webhooks (templates/webhooks.html, admin card, #168)
+webhooks-title = Webhooks
+webhooks-back = Voltar aos tipos de evento
+webhooks-subtitle = O calrs envia uma mensagem JSON assinada para estes endereços quando uma reserva é feita, solicitada, aprovada, recusada, expira, é cancelada ou remarcada.
+webhooks-not-allowed = Nesta instância, os webhooks são restritos aos administradores.
+webhooks-endpoints = Destinos
+webhooks-empty = Nenhum webhook ainda. Adicione um abaixo para o calrs avisar outro sistema sobre suas reservas.
+webhooks-scope = Enviar eventos de
+webhooks-scope-personal = Todos os meus tipos de evento pessoais
+webhooks-scope-event-type = Tipo de evento: { $title }
+webhooks-scope-team-event-type = Tipo de evento: { $title } ({ $team })
+webhooks-added-by = Adicionado por { $name }
+webhooks-state-off = Desativado
+webhooks-never-sent = Nada enviado ainda
+webhooks-state-ok = Último envio bem-sucedido
+webhooks-state-failing = Último envio com falha
+webhooks-queued =
+    { $count ->
+        [one] 1 envio aguardando nova tentativa
+       *[other] { $count } envios aguardando nova tentativa
+    }
+webhooks-gave-up =
+    { $count ->
+        [one] 1 envio abandonado após todas as tentativas
+       *[other] { $count } envios abandonados após todas as tentativas
+    }
+webhooks-send-test = Enviar teste
+webhooks-enable = Ativar
+webhooks-disable = Desativar
+webhooks-delete = Remover
+webhooks-delete-confirm = Remover este webhook? Os envios ainda pendentes são descartados.
+webhooks-edit = Editar
+webhooks-url = URL
+webhooks-url-hint = (https)
+webhooks-secret = Segredo de assinatura
+webhooks-secret-hint = (pelo menos { $min } caracteres, assina cada requisição, nunca é mostrado de novo)
+webhooks-save = Salvar
+webhooks-add = Adicionar um webhook
+webhooks-add-submit = Adicionar webhook
+webhooks-privacy-note = Cada mensagem contém o nome, o e-mail, o telefone e as observações do convidado. Envie apenas para um sistema ao qual você confia esses dados.
+webhooks-notice-created = Webhook adicionado. Use "Enviar teste" para verificar se ele chega.
+webhooks-notice-updated = Webhook salvo.
+webhooks-notice-deleted = Webhook removido.
+webhooks-notice-enabled = Webhook ativado.
+webhooks-notice-disabled = Webhook desativado. Os envios ainda pendentes foram descartados.
+webhooks-notice-test-ok = Teste entregue: o destino respondeu com um status 2xx.
+webhooks-error-url = Informe uma URL completa, como https://hooks.example.com/calrs.
+webhooks-error-https = A URL deve começar com https://. O http simples só funciona para um host da lista de hosts privados permitidos.
+webhooks-error-credentials = Retire o usuário e a senha da URL: o segredo de assinatura autentica o calrs.
+webhooks-error-secret = O segredo de assinatura deve ter de 16 a 256 caracteres.
+webhooks-error-scope = Você não pode adicionar um webhook a esse tipo de evento.
+webhooks-error-limit = Este escopo já tem o máximo de 10 webhooks.
+webhooks-error-test = O teste não foi entregue. O motivo aparece junto ao webhook.
+admin-webhooks = Webhooks de reservas
+admin-webhooks-help =
+    { $count ->
+        [one] 1 webhook está configurado nesta instância.
+       *[other] { $count } webhooks estão configurados nesta instância.
+    }
+admin-webhooks-allow-all = Permitir que qualquer usuário adicione webhooks
+admin-webhooks-allow-all-help = Desativado por padrão: um webhook envia nomes, e-mails e telefones de convidados para um endereço escolhido pelo usuário, então só administradores podem adicionar um. Desativar isto interrompe os webhooks adicionados por outros usuários.
+admin-webhooks-manage = Gerenciar seus webhooks
+webhooks-events = Eventos
+webhooks-events-all = Todos os eventos
+webhooks-event-created = Reservada (confirmada)
+webhooks-event-requested = Solicitada (aguardando aprovação)
+webhooks-event-confirmed = Aprovada
+webhooks-event-declined = Recusada
+webhooks-event-expired = Expirada sem resposta
+webhooks-event-cancelled = Cancelada
+webhooks-event-rescheduled = Remarcada
+webhooks-error-events = Escolha pelo menos um evento.
+webhooks-error-test-limit = Testes demais em pouco tempo. Aguarde alguns minutos e tente de novo.
+webhooks-added-by-former = Adicionado por um ex-membro
+webhooks-signature-help = Cada requisição é assinada: <code>X-Calrs-Signature: sha256=&lt;hex&gt;</code> é um HMAC-SHA256 do corpo bruto, com o segredo de assinatura como chave. O conteúdo e as verificações do receptor estão descritos na página Webhooks da documentação do calrs.
+webhooks-state-suspended = Suspenso: quem o adicionou não pode mais gerenciar este tipo de evento. Assuma-o para retomá-lo.
+webhooks-adopt = Assumir
+webhooks-notice-adopted = Webhook assumido e retomado.
+webhooks-event-claimed = Assumida por um observador
+webhooks-error-address = Este endereço não pode ser usado: o calrs só envia para endereços públicos da Internet, a menos que o host esteja na lista de hosts privados permitidos.
+webhooks-adopt-help = Assumi-lo o torna seu e o retoma. Confirme o endereço para o qual ele envia e defina um novo segredo de assinatura: quem o adicionou pode conhecer o anterior. Os envios ainda pendentes são descartados.
+webhooks-error-not-suspended = Só é possível assumir um webhook suspenso.
+webhooks-error-new-secret = A URL agora aponta para outro host: informe também um novo segredo de assinatura.
+webhooks-url-masked-hint = (só quem o adicionou vê a URL completa: informe-a de novo para salvar)
+
+# Booking questions (#210): booking form, answers, event type editor
+
+book-question-choose = Escolha uma opção
+book-question-pick-one = Marque pelo menos uma caixa.
+book-question-read-policy = Ler a política
+book-question-new-tab = (abre em uma nova aba)
+answer-yes = Sim
+answer-no = Não
+answer-agreed = Aceito
+answer-not-agreed = Não aceito
+answer-you-agreed = Você aceitou
+answer-you-did-not-agree = Você não aceitou
+answer-agreed-recorded-by = Aceito, registrado por { $name }
+answer-recorded-for-you-by = Registrado em seu nome por { $name }
+bookings-answers = Respostas
+validate-notes-required = Por favor, adicione uma nota para o anfitrião.
+validate-question-required = Por favor, responda a "{ $question }".
+validate-question-too-long = A resposta a "{ $question }" é longa demais.
+validate-question-unknown-option = A resposta a "{ $question }" não é uma das opções oferecidas.
+validate-questions-invalid = Não foi possível ler as perguntas de agendamento. Recarregue a página e tente de novo.
+validate-questions-too-many = Um tipo de evento pode fazer no máximo { $max } perguntas de agendamento.
+validate-question-kind = Pergunta { $position }: esse tipo de pergunta não está disponível.
+validate-question-kind-change = Pergunta { $position }: uma pergunta salva mantém o seu tipo. Remova-a e adicione uma nova.
+validate-question-label-empty = Pergunta { $position }: a pergunta está vazia.
+validate-question-label-too-long = Pergunta { $position }: a pergunta é longa demais (200 caracteres, 1000 para uma caixa de seleção).
+validate-question-help-too-long = Pergunta { $position }: o texto de ajuda é longo demais (no máximo 500 caracteres).
+validate-question-options-few = Pergunta { $position }: informe pelo menos duas opções.
+validate-question-options-many = Pergunta { $position }: no máximo 30 opções.
+validate-question-option-empty = Pergunta { $position }: uma opção está vazia.
+validate-question-option-too-long = Pergunta { $position }: uma opção é longa demais (no máximo 200 caracteres).
+validate-question-option-duplicate = Pergunta { $position }: duas opções têm o mesmo texto.
+validate-question-link = Pergunta { $position }: o link da política precisa ser um endereço completo começando com https:// ou http://.
+etf-section-booking-form = Formulário de agendamento
+etf-booking-form-help = Os convidados sempre informam nome e e-mail. Adicione as perguntas de que este tipo de evento precisa: os convidados respondem ao agendar e as respostas chegam até você com o agendamento.
+etf-notes-mode = Campo de notas
+etf-notes-mode-off = Oculto
+etf-notes-mode-optional = Opcional
+etf-notes-mode-required = Obrigatório
+etf-q-empty = Nenhuma pergunta ainda.
+etf-q-add = Adicionar uma pergunta
+etf-q-kind = Tipo
+etf-q-kind-short-text = Texto curto
+etf-q-kind-long-text = Texto longo
+etf-q-kind-single-choice = Uma opção
+etf-q-kind-multiple-choice = Várias opções
+etf-q-kind-checkbox = Caixa de seleção
+etf-q-label = Pergunta
+etf-q-help = Texto de ajuda
+etf-q-required = Obrigatória
+etf-q-options = Opções
+etf-q-option = Opção %1
+etf-q-add-option = Adicionar uma opção
+etf-q-remove-option = Remover esta opção
+etf-q-consent = Esta caixa registra um consentimento (política de privacidade, gravação)
+etf-q-link = Link da política
+etf-q-link-help = Opcional. Aparece abaixo da caixa e abre em uma nova aba.
+etf-q-in-calendar = Escrever a resposta no evento da agenda
+etf-q-in-calendar-help = Desative para respostas sensíveis: quem pode ler a sua agenda as veria.
+etf-q-not-in-calendar = Fora do evento da agenda
+etf-q-consent-word = Consentimento
+etf-q-edit = Editar
+etf-q-done = Pronto
+etf-q-move-up = Mover para cima
+etf-q-move-down = Mover para baixo
+etf-q-remove = Remover
+etf-q-untitled = Pergunta sem título
+etf-q-kind-locked = Uma pergunta salva mantém o seu tipo.
+etf-q-limit = No máximo %1 perguntas.
+etf-q-preview = Ver a página de agendamento
+etf-q-key = Chave para webhooks: %1
+etf-hint-questions-one = 1 pergunta
+etf-hint-questions-other = %1 perguntas
+etf-hint-no-questions = Nenhuma pergunta
+
+# Language names, for the languages a host speaks (landing.rs).
+language-name-en = inglês
+language-name-fr = francês
+language-name-de = alemão
+language-name-es = espanhol
+language-name-it = italiano
+language-name-pt = português
+language-name-nl = holandês
+language-name-pl = polonês
+language-name-et = estoniano
+language-name-ar = árabe
+language-name-zh = chinês
+language-name-ja = japonês
+language-name-ko = coreano
+language-name-ru = russo
+language-name-uk = ucraniano
+language-name-sv = sueco
+language-name-da = dinamarquês
+language-name-nb = norueguês
+language-name-fi = finlandês
+language-name-cs = tcheco
+language-name-ro = romeno
+language-name-el = grego
+language-name-tr = turco
+language-name-hi = hindi
+language-name-he = hebraico
+language-name-hu = húngaro
+
+# Sections and order of the landing pages (landing.rs, event type form, settings).
+etf-section = Seção
+etf-section-placeholder = Para começar
+etf-section-help = Reuniões com a mesma seção ficam agrupadas sob ela na página pública, como foi escrita.
+etf-section-order-link = Alterar a ordem
+settings-based-in = Localização
+settings-based-in-placeholder = Paris, França
+settings-based-in-help = Uma cidade ou região, exibida abaixo do seu nome na sua página pública.
+settings-speaks = Idiomas que você fala
+settings-speaks-help = Exibidos abaixo do seu nome na sua página pública, no idioma de cada visitante.
+page-order-heading = Ordem da sua página
+page-order-team-heading = Ordem da página de { $team }
+page-order-subtitle = Seções e reuniões aparecem nesta ordem na página pública. A seção de uma reunião é definida nas configurações dela.
+page-order-back = Voltar
+page-order-empty = Ainda não há reuniões.
+page-order-up = Mover para cima
+page-order-down = Mover para baixo
+page-order-section-up = Mover { $section } para cima
+page-order-section-down = Mover { $section } para baixo
+page-order-type-up = Mover { $title } para cima
+page-order-type-down = Mover { $title } para baixo
+page-order-not-listed = Fora da página pública (desativada, interna ou privada)

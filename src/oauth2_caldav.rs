@@ -38,18 +38,43 @@ pub fn build_google_auth_url(client_id: &str, redirect_uri: &str, state: &str) -
 /// `get_valid_access_token` *before* `ATTACH_DEADLINE` wraps `attach_meet`, so
 /// an unbounded token refresh could hang the guest booking forever.
 async fn post_to_google_token(op: &str, form: &[(&str, &str)]) -> Result<TokenResponse> {
-    let client = reqwest::Client::builder()
+    // No redirects: Google's token endpoint answers directly, and a
+    // redirect would carry the refresh token or the client secret along.
+    let client = crate::net_guard::plain_builder()
         .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default();
     let resp = client.post(GOOGLE_TOKEN_URL).form(form).send().await?;
 
-    if !resp.status().is_success() {
+    let status = resp.status();
+    if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        bail!("Google token {} failed: {}", op, body);
+        bail!("{}", token_error_message(op, status, &body));
     }
 
     Ok(resp.json().await?)
+}
+
+/// The error for a refused token request: the HTTP status and the OAuth
+/// `error` code (RFC 6749 section 5.2, `invalid_grant` and the like), never
+/// the body itself. The body can carry a description written for a person,
+/// and this message reaches the logs and the sources page.
+fn token_error_message(op: &str, status: reqwest::StatusCode, body: &str) -> String {
+    let code = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error")?.as_str().map(str::to_string))
+        // An error code is a short token; anything else is not one.
+        .filter(|c| {
+            !c.is_empty()
+                && c.len() <= 64
+                && c.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        });
+    match code {
+        Some(code) => format!("Google token {op} failed: HTTP {status} ({code})"),
+        None => format!("Google token {op} failed: HTTP {status}"),
+    }
 }
 
 /// Exchange an authorization code for access + refresh tokens.
@@ -87,7 +112,7 @@ pub async fn refresh_access_token(
     pool: &SqlitePool,
     key: &[u8; 32],
     source_id: &str,
-) -> Result<String> {
+) -> Result<zeroize::Zeroizing<String>> {
     // Load source credentials
     let row: (String, String) = sqlx::query_as(
         "SELECT refresh_token_enc, oauth2_provider FROM caldav_sources WHERE id = ?",
@@ -97,67 +122,38 @@ pub async fn refresh_access_token(
     .await?;
     let (refresh_token_enc, provider) = row;
 
+    if provider != "google" {
+        bail!("Unsupported OAuth2 provider: {}", provider);
+    }
+
     let refresh_token = crate::crypto::decrypt_password(key, &refresh_token_enc)?;
 
-    let (access_token, rotated_refresh, expires_in) = match provider.as_str() {
-        "google" => {
-            // The client secret is encrypted at rest; decrypt only for the
-            // token request.
-            let (client_id, client_secret_enc): (String, String) = sqlx::query_as(
-                "SELECT google_oauth2_client_id, google_oauth2_client_secret FROM auth_config LIMIT 1",
-            )
-            .fetch_one(pool)
-            .await?;
-            let client_secret =
-                crate::crypto::decrypt_value(key, &client_secret_enc).map_err(|e| {
-                    anyhow::anyhow!("Google OAuth2 client secret decryption failed: {}", e)
-                })?;
-            let token = post_to_google_token(
-                "refresh",
-                &[
-                    ("client_id", &client_id),
-                    ("client_secret", &client_secret),
-                    ("refresh_token", &refresh_token),
-                    ("grant_type", "refresh_token"),
-                ],
-            )
-            .await?;
-            (
-                token.access_token,
-                token.refresh_token,
-                token.expires_in.unwrap_or(3600),
-            )
-        }
-        "microsoft" => {
-            let (client_id, client_secret_enc, tenant): (String, String, String) =
-                sqlx::query_as(
-                    "SELECT microsoft_oauth2_client_id, microsoft_oauth2_client_secret, microsoft_oauth2_tenant FROM auth_config LIMIT 1",
-                )
-                .fetch_one(pool)
-                .await?;
-            let client_secret =
-                crate::crypto::decrypt_value(key, &client_secret_enc).map_err(|e| {
-                    anyhow::anyhow!("Microsoft OAuth2 client secret decryption failed: {}", e)
-                })?;
-            let token = crate::microsoft_graph::refresh_token(
-                &client_id,
-                &client_secret,
-                &tenant,
-                &refresh_token,
-            )
-            .await?;
-            (
-                token.access_token,
-                token.refresh_token,
-                token.expires_in.unwrap_or(3600),
-            )
-        }
-        other => bail!("Unsupported OAuth2 provider: {}", other),
-    };
+    // Load admin-configured Google OAuth2 credentials. The client_secret is
+    // encrypted at rest (see crypto::encrypt_value); decrypt before use.
+    let creds: (String, String) = sqlx::query_as(
+        "SELECT google_oauth2_client_id, google_oauth2_client_secret FROM auth_config LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await?;
+    let (client_id, client_secret_enc) = creds;
+    let client_secret = crate::crypto::decrypt_value(key, &client_secret_enc)
+        .map_err(|e| anyhow::anyhow!("Google OAuth2 client secret decryption failed: {}", e))?;
+
+    let token = post_to_google_token(
+        "refresh",
+        &[
+            ("client_id", &client_id),
+            ("client_secret", &client_secret),
+            ("refresh_token", &refresh_token),
+            ("grant_type", "refresh_token"),
+        ],
+    )
+    .await?;
+    let expires_in = token.expires_in.unwrap_or(3600);
     let expires_at = chrono::Utc::now() + chrono::Duration::seconds(expires_in);
 
     // Encrypt and store the new access token
-    let access_token_enc = crate::crypto::encrypt_password(key, &access_token)?;
+    let access_token_enc = crate::crypto::encrypt_password(key, &token.access_token)?;
     sqlx::query(
         "UPDATE caldav_sources SET access_token_enc = ?, token_expires_at = ? WHERE id = ?",
     )
@@ -169,7 +165,7 @@ pub async fn refresh_access_token(
 
     // Google may rotate the refresh token on a refresh response. Persist it so
     // the next refresh doesn't fail with the now-invalid stored token.
-    if let Some(new_refresh) = rotated_refresh {
+    if let Some(new_refresh) = token.refresh_token {
         let refresh_enc = crate::crypto::encrypt_password(key, &new_refresh)?;
         sqlx::query("UPDATE caldav_sources SET refresh_token_enc = ? WHERE id = ?")
             .bind(&refresh_enc)
@@ -180,7 +176,7 @@ pub async fn refresh_access_token(
     }
 
     tracing::info!(source_id = %source_id, "refreshed OAuth2 access token");
-    Ok(access_token)
+    Ok(zeroize::Zeroizing::new(token.access_token))
 }
 
 /// Get a valid access token for an OAuth2 source.
@@ -191,7 +187,7 @@ pub async fn get_valid_access_token(
     source_id: &str,
     access_token_enc: &str,
     token_expires_at: Option<&str>,
-) -> Result<String> {
+) -> Result<zeroize::Zeroizing<String>> {
     let needs_refresh = match token_expires_at {
         Some(exp) => {
             let expires = chrono::DateTime::parse_from_rfc3339(exp)
@@ -252,7 +248,9 @@ pub fn google_caldav_url_for_email(email: &str) -> String {
 
 /// Fetch the authenticated Google account's email via the OIDC userinfo endpoint.
 pub async fn fetch_google_email(access_token: &str) -> Result<String> {
-    let resp = reqwest::Client::new()
+    let resp = crate::net_guard::plain_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?
         .get("https://openidconnect.googleapis.com/v1/userinfo")
         .bearer_auth(access_token)
         .send()
@@ -323,5 +321,33 @@ mod tests {
         assert!(url.contains("response_type=code"), "url: {}", url);
         assert!(url.contains("access_type=offline"), "url: {}", url);
         assert!(url.contains("prompt=consent"), "url: {}", url);
+    }
+
+    #[test]
+    fn token_errors_carry_the_status_and_the_oauth_code_only() {
+        let bad_request = reqwest::StatusCode::BAD_REQUEST;
+        let body = r#"{"error": "invalid_grant", "error_description": "Token has been expired or revoked for alice@example.com."}"#;
+        let message = token_error_message("refresh", bad_request, body);
+        assert_eq!(
+            message,
+            "Google token refresh failed: HTTP 400 Bad Request (invalid_grant)"
+        );
+        assert!(!message.contains("alice@example.com"), "{message}");
+
+        // Not JSON, no `error`, or an `error` that is no code: status only.
+        for body in [
+            "<html>Service Unavailable for alice@example.com</html>",
+            r#"{"error_description": "secret detail"}"#,
+            r#"{"error": {"message": "secret detail"}}"#,
+            r#"{"error": "not a code: alice@example.com"}"#,
+            "",
+        ] {
+            let message =
+                token_error_message("exchange", reqwest::StatusCode::SERVICE_UNAVAILABLE, body);
+            assert_eq!(
+                message, "Google token exchange failed: HTTP 503 Service Unavailable",
+                "{body}"
+            );
+        }
     }
 }

@@ -1,12 +1,14 @@
 use anyhow::Result;
-use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use clap::Subcommand;
 use colored::Colorize;
 use sqlx::SqlitePool;
 use tabled::{Table, Tabled};
 use uuid::Uuid;
 
+use crate::booking_window::{parse_optional_date, today_in, BookingWindow};
 use crate::utils::{convert_event_to_tz, parse_ical_datetime};
+use std::ops::Range;
 
 #[derive(Debug, Subcommand)]
 pub enum EventTypeCommands {
@@ -30,6 +32,12 @@ pub enum EventTypeCommands {
         /// Buffer after (minutes)
         #[arg(long, default_value = "0")]
         buffer_after: i32,
+        /// First day an appointment may take place on (YYYY-MM-DD, inclusive)
+        #[arg(long, value_parser = parse_cli_date)]
+        bookable_from: Option<NaiveDate>,
+        /// Last day an appointment may take place on (YYYY-MM-DD, inclusive)
+        #[arg(long, value_parser = parse_cli_date)]
+        bookable_until: Option<NaiveDate>,
     },
     /// List event types
     List,
@@ -37,19 +45,54 @@ pub enum EventTypeCommands {
     Slots {
         /// Event type slug
         slug: String,
-        /// Number of days to show (clamped to the event type's booking horizon)
+        /// Number of days to show, from the first bookable day (clamped to the
+        /// booking horizon and the bookable date range)
         #[arg(long, default_value = "7")]
         days: i32,
     },
 }
 
-/// Clamp a requested day count to an event type's rolling booking horizon.
-/// A horizon of N days leaves days 0..=N bookable, so it caps the window at
-/// N + 1 days. `None` means unlimited and leaves the request untouched.
-fn clamp_days_to_horizon(days: i32, horizon: Option<i32>) -> i32 {
-    match horizon {
-        Some(h) => days.min(h.saturating_add(1)),
-        None => days,
+pub(super) fn check_buffers(before: i32, after: i32) -> Result<()> {
+    anyhow::ensure!(
+        crate::booking_window::valid_buffers(before, after),
+        "Buffers must be between 0 and {} minutes",
+        crate::booking_window::MAX_BUFFER_MINUTES
+    );
+    Ok(())
+}
+
+fn parse_cli_date(s: &str) -> Result<NaiveDate, String> {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| format!("'{s}' is not a YYYY-MM-DD date"))
+}
+
+/// The days `slots` prints, as offsets from today: `days` days starting at the
+/// first bookable day, cut at the last one. A horizon of N days leaves days
+/// 0..=N bookable; a bookable date range moves the start forward and caps the
+/// end. The range is empty when nothing is bookable.
+fn slot_day_offsets(days: i32, today: NaiveDate, window: &BookingWindow) -> Range<i32> {
+    let (first, last) = window.effective_date_bounds(today);
+    let start = (first - today).num_days().min(i32::MAX as i64) as i32;
+    let last_offset =
+        ((last - today).num_days() + 1).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let end = start.saturating_add(days.max(0)).min(last_offset);
+    start..end.max(start)
+}
+
+/// The `list` column for a bookable date range, with its state when it is
+/// not currently running.
+fn format_bookable(window: &BookingWindow, today: NaiveDate) -> String {
+    let range = match (window.bookable_from, window.bookable_until) {
+        (Some(from), Some(until)) => format!("{from} – {until}"),
+        (Some(from), None) => format!("from {from}"),
+        (None, Some(until)) => format!("until {until}"),
+        (None, None) => return String::new(),
+    };
+    if window.is_expired(today) {
+        format!("{range} (expired)")
+    } else if window.bookable_from.is_some_and(|from| today < from) {
+        format!("{range} (upcoming)")
+    } else {
+        range
     }
 }
 
@@ -63,14 +106,17 @@ struct EventTypeRow {
     duration: String,
     #[tabled(rename = "Active")]
     active: String,
+    #[tabled(rename = "Bookable")]
+    bookable: String,
 }
 
-/// Bookings that make the host of `et_id` busy around a window, as raw
-/// (start_at, end_at) strings for `booking_time::busy_range`. The host is the
+/// Bookings that make the host of `et_id` busy around a window, as local
+/// ranges in `host_tz` widened by each booking's own buffers (#422). The host is the
 /// event type owner, and the rule is the web slot engine's
 /// (`booking_time::user_busy_bookings`): their own bookings, bookings assigned
 /// to them on other people's team event types, unassigned collective team
-/// bookings, and pending requests whose event type holds the slot. Bookings
+/// bookings, bookings they claimed as a watcher, and pending requests whose
+/// event type holds the slot. Bookings
 /// of other users on the same instance do not count. The window bounds are
 /// ISO local times and are widened by two days on each side, like the web
 /// path, because stored times may be UTC.
@@ -79,25 +125,28 @@ pub(crate) async fn host_busy_bookings(
     et_id: &str,
     window_start_iso: &str,
     window_end_iso: &str,
-) -> Result<Vec<(String, String)>> {
-    let host: Option<String> = sqlx::query_scalar(
-        "SELECT a.user_id FROM event_types et JOIN accounts a ON a.id = et.account_id WHERE et.id = ?",
-    )
-    .bind(et_id)
-    .fetch_optional(pool)
-    .await?
-    .flatten();
-    let Some(host) = host else {
+    host_tz: chrono_tz::Tz,
+) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>> {
+    let Some(host) = event_type_host(pool, et_id).await? else {
         return Ok(Vec::new());
     };
-    let rows = sqlx::query_as(&format!(
-        "SELECT CASE b.time_version WHEN 1 THEN b.start_at ELSE rtrim(b.start_at, 'Z') END AS start_at, CASE b.time_version WHEN 1 THEN b.end_at ELSE rtrim(b.end_at, 'Z') END AS end_at FROM bookings b
+    // Each booking read as the web reads it: a legacy wall clock in its own
+    // event type's zone (else its owner's), not in this host's.
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(String, String, i64, Option<String>, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT b.start_at, b.end_at, b.time_version,
+                COALESCE(NULLIF(et.timezone, ''), u.timezone), {} FROM bookings b
          JOIN event_types et ON et.id = b.event_type_id
          JOIN accounts a ON a.id = et.account_id
+         LEFT JOIN users u ON u.id = a.user_id
          WHERE {}
-           AND b.start_at <= strftime('%Y-%m-%dT%H:%M:%S', ?, '+2 days') AND b.end_at >= strftime('%Y-%m-%dT%H:%M:%S', ?, '-2 days')",
-        crate::booking_time::user_busy_bookings(true)
+           AND {}",
+        crate::booking_time::BOOKING_BUFFERS,
+        crate::booking_time::user_busy_bookings(true),
+        crate::booking_time::BUFFERED_BOOKING_WINDOW,
     ))
+    .bind(&host)
+    .bind(&host)
     .bind(&host)
     .bind(&host)
     .bind(&host)
@@ -105,7 +154,168 @@ pub(crate) async fn host_busy_bookings(
     .bind(window_start_iso)
     .fetch_all(pool)
     .await?;
-    Ok(rows)
+    Ok(rows
+        .iter()
+        .filter_map(|(s, e, version, zone, before, after)| {
+            let legacy_tz = zone
+                .as_deref()
+                .and_then(|z| z.parse().ok())
+                .unwrap_or(chrono_tz::Tz::UTC);
+            crate::booking_time::stored_buffered_busy_range(
+                s,
+                e,
+                *version,
+                legacy_tz,
+                host_tz,
+                (*before, *after),
+            )
+        })
+        .collect())
+}
+
+/// The user who hosts `et_id` on the CLI paths: the owner of its account.
+pub(crate) async fn event_type_host(pool: &SqlitePool, et_id: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT a.user_id FROM event_types et JOIN accounts a ON a.id = et.account_id WHERE et.id = ?",
+    )
+    .bind(et_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten())
+}
+
+/// The users whose time off (#46) gates `et_id` on the CLI paths, the way
+/// the web slot engine resolves them: every eligible member of a
+/// collective team event type (enabled, not excluded by a zero weight),
+/// otherwise the owner. The CLI checks no member's calendar, so time off is
+/// the only per-member check it makes.
+async fn time_off_hosts(pool: &SqlitePool, et_id: &str) -> Result<Option<Vec<String>>> {
+    let row: Option<(Option<String>, String, Option<String>)> = sqlx::query_as(
+        "SELECT et.team_id, et.scheduling_mode, a.user_id FROM event_types et \
+         JOIN accounts a ON a.id = et.account_id WHERE et.id = ?",
+    )
+    .bind(et_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((team_id, mode, owner)) = row else {
+        return Ok(Some(Vec::new()));
+    };
+    match team_id {
+        Some(team_id) if mode == "collective" => {
+            let members: Vec<String> = sqlx::query_scalar(
+                "SELECT u.id FROM users u JOIN team_members tm ON tm.user_id = u.id \
+                 LEFT JOIN event_type_member_weights etw ON etw.user_id = u.id AND etw.event_type_id = ? \
+                 WHERE tm.team_id = ? AND u.enabled = 1 AND COALESCE(etw.weight, 1) > 0",
+            )
+            .bind(et_id)
+            .bind(&team_id)
+            .fetch_all(pool)
+            .await?;
+            // An empty collective roster offers nothing, as on the web.
+            Ok((!members.is_empty()).then_some(members))
+        }
+        _ => Ok(Some(owner.into_iter().collect())),
+    }
+}
+
+/// Time off (#46) around a window, as busy intervals in `host_tz`, for
+/// every user `et_id` needs (see [`time_off_hosts`]), the way the web slot
+/// engine adds it. A collective event type with nobody eligible is busy
+/// over the whole window. A failed read is an error, not a free host.
+pub(crate) async fn host_time_off(
+    pool: &SqlitePool,
+    et_id: &str,
+    window_start: NaiveDateTime,
+    window_end: NaiveDateTime,
+    host_tz: chrono_tz::Tz,
+) -> Result<Vec<(NaiveDateTime, NaiveDateTime)>> {
+    let Some(users) = time_off_hosts(pool, et_id).await? else {
+        return Ok(vec![(window_start, window_end)]);
+    };
+    let mut busy = Vec::new();
+    for user in users {
+        // The CLI reports a failed read instead of failing closed silently.
+        let off =
+            crate::time_off::try_busy_intervals(pool, &user, window_start, window_end, host_tz)
+                .await
+                .map_err(|e| anyhow::anyhow!("could not read the time off of {user}: {e}"))?;
+        busy.extend(off);
+    }
+    Ok(busy)
+}
+
+/// The parts of a window no Microsoft calendar of `et_id`'s hosts was read
+/// for (see [`crate::commands::sync::microsoft_gap_intervals`]), the way the
+/// web slot engine treats them: on a collective team event type any eligible
+/// member's gap blocks; on a round-robin one a time is blocked only where
+/// every eligible member has one (anyone else could take it); otherwise the
+/// owner's.
+pub(crate) async fn host_microsoft_gaps(
+    pool: &SqlitePool,
+    et_id: &str,
+    window_start: NaiveDateTime,
+    window_end: NaiveDateTime,
+    host_tz: chrono_tz::Tz,
+) -> Result<
+    Vec<(
+        NaiveDateTime,
+        NaiveDateTime,
+        crate::commands::sync::CoverageGap,
+    )>,
+> {
+    let row: Option<(Option<String>, String, Option<String>)> = sqlx::query_as(
+        "SELECT et.team_id, et.scheduling_mode, a.user_id FROM event_types et \
+         JOIN accounts a ON a.id = et.account_id WHERE et.id = ?",
+    )
+    .bind(et_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((team_id, mode, owner)) = row else {
+        return Ok(Vec::new());
+    };
+    let gaps_of = |user: String| async move {
+        crate::commands::sync::microsoft_gap_intervals(
+            pool,
+            &user,
+            window_start,
+            window_end,
+            host_tz,
+        )
+        .await
+    };
+    let Some(team_id) = team_id else {
+        return Ok(match owner {
+            Some(owner) => gaps_of(owner).await,
+            None => Vec::new(),
+        });
+    };
+    let members: Vec<String> = sqlx::query_scalar(
+        "SELECT u.id FROM users u JOIN team_members tm ON tm.user_id = u.id \
+         LEFT JOIN event_type_member_weights etw ON etw.user_id = u.id AND etw.event_type_id = ? \
+         WHERE tm.team_id = ? AND u.enabled = 1 AND COALESCE(etw.weight, 1) > 0",
+    )
+    .bind(et_id)
+    .bind(&team_id)
+    .fetch_all(pool)
+    .await?;
+    let mut per_member = Vec::with_capacity(members.len());
+    for member in members {
+        per_member.push(gaps_of(member).await);
+    }
+    if mode == "collective" {
+        return Ok(per_member.into_iter().flatten().collect());
+    }
+    // Round robin: each member's gap runs from some start to the window's
+    // end, so the times nobody can vouch for start at the latest of them.
+    if per_member.is_empty() || per_member.iter().any(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    Ok(per_member
+        .into_iter()
+        .flatten()
+        .max_by_key(|(start, _, _)| *start)
+        .into_iter()
+        .collect())
 }
 
 /// Fetch non-recurring, busy (non-cancelled, OPAQUE) events for `et_id` whose
@@ -119,15 +329,15 @@ pub(crate) async fn host_busy_bookings(
 /// event sorts lexically after its own date prefix ("20260618T100000" >
 /// "20260618"), so a window ending on the event's own date would silently miss
 /// it. Returns raw (start_at, end_at, timezone) rows for tz conversion by the
-/// caller.
+/// caller. Events keep their own zone's wall clock while the window is
+/// host-local, so the SQL bounds carry two days of slack: a row outside the
+/// window once converted only blocks times no slot is offered at (#420).
 async fn fetch_nonrecurring_busy_events(
     pool: &SqlitePool,
     et_id: &str,
     window_start: NaiveDateTime,
     window_end: NaiveDateTime,
 ) -> Result<Vec<(String, String, Option<String>)>> {
-    let end_compact = window_end.format("%Y%m%dT%H%M%S").to_string();
-    let start_compact = window_start.format("%Y%m%dT%H%M%S").to_string();
     let rows = sqlx::query_as(
         "SELECT e.start_at, e.end_at, e.timezone FROM events e
          JOIN calendars c ON c.id = e.calendar_id
@@ -135,19 +345,20 @@ async fn fetch_nonrecurring_busy_events(
          JOIN accounts a ON a.id = cs.account_id
          WHERE a.user_id = (SELECT ha.user_id FROM event_types het
                             JOIN accounts ha ON ha.id = het.account_id WHERE het.id = ?)
-           AND c.is_busy = 1
-           AND (NOT EXISTS (SELECT 1 FROM event_type_calendars WHERE event_type_id = ?)
+           AND c.sync_enabled = 1
+           AND ((c.is_busy = 1 AND NOT EXISTS (SELECT 1 FROM event_type_calendars etc JOIN calendars sc ON sc.id = etc.calendar_id WHERE etc.event_type_id = ? AND sc.sync_enabled = 1))
                 OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
-           AND (e.rrule IS NULL OR e.rrule = '')
+           AND (e.rrule IS NULL OR e.rrule = '') AND e.rdate = 0
            AND (e.status IS NULL OR e.status != 'CANCELLED')
            AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
-           AND e.start_at <= ? AND e.end_at >= ?",
+           AND e.start_at <= strftime('%Y%m%dT%H%M%S', ?, '+2 days')
+           AND e.end_at >= strftime('%Y%m%dT%H%M%S', ?, '-2 days')",
     )
     .bind(et_id)
     .bind(et_id)
     .bind(et_id)
-    .bind(&end_compact)
-    .bind(&start_compact)
+    .bind(window_end.format("%Y-%m-%dT%H:%M:%S").to_string())
+    .bind(window_start.format("%Y-%m-%dT%H:%M:%S").to_string())
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -162,7 +373,15 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             description,
             buffer_before,
             buffer_after,
+            bookable_from,
+            bookable_until,
         } => {
+            check_buffers(buffer_before, buffer_after)?;
+            if let (Some(from), Some(until)) = (bookable_from, bookable_until) {
+                if from > until {
+                    anyhow::bail!("--bookable-until must be on or after --bookable-from");
+                }
+            }
             let account: (String,) = sqlx::query_as("SELECT id FROM accounts LIMIT 1")
                 .fetch_optional(pool)
                 .await?
@@ -171,8 +390,8 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             let id = Uuid::new_v4().to_string();
 
             sqlx::query(
-                "INSERT INTO event_types (id, account_id, title, slug, description, duration_min, buffer_before, buffer_after)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO event_types (id, account_id, title, slug, description, duration_min, buffer_before, buffer_after, bookable_from, bookable_until)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(&account.0)
@@ -182,6 +401,8 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             .bind(duration)
             .bind(buffer_before)
             .bind(buffer_after)
+            .bind(bookable_from)
+            .bind(bookable_until)
             .execute(pool)
             .await?;
 
@@ -213,8 +434,17 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             );
         }
         EventTypeCommands::List => {
-            let types: Vec<(String, String, i32, bool)> = sqlx::query_as(
-                "SELECT slug, title, duration_min, enabled FROM event_types ORDER BY created_at",
+            let types: Vec<(
+                String,
+                String,
+                String,
+                i32,
+                bool,
+                Option<String>,
+                Option<String>,
+            )> = sqlx::query_as(
+                "SELECT id, slug, title, duration_min, enabled, bookable_from, bookable_until
+                     FROM event_types ORDER BY created_at",
             )
             .fetch_all(pool)
             .await?;
@@ -224,9 +454,20 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
                 return Ok(());
             }
 
-            let rows: Vec<EventTypeRow> = types
-                .into_iter()
-                .map(|(slug, title, duration, enabled)| EventTypeRow {
+            let mut rows: Vec<EventTypeRow> = Vec::with_capacity(types.len());
+            for (id, slug, title, duration, enabled, from, until) in types {
+                let window = BookingWindow {
+                    bookable_from: parse_optional_date(from.as_deref()),
+                    bookable_until: parse_optional_date(until.as_deref()),
+                    ..BookingWindow::default()
+                };
+                let bookable = if window.has_date_range() {
+                    let today = today_in(crate::booking_time::event_timezone(pool, &id).await?);
+                    format_bookable(&window, today)
+                } else {
+                    String::new()
+                };
+                rows.push(EventTypeRow {
                     slug,
                     title,
                     duration: format!("{}min", duration),
@@ -235,14 +476,16 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
                     } else {
                         "✗".to_string()
                     },
-                })
-                .collect();
+                    bookable,
+                });
+            }
 
             println!("{}", Table::new(rows));
         }
         EventTypeCommands::Slots { slug, days } => {
-            let et: Option<(String, i32, i32, i32, i32, Option<i32>, Option<i32>)> = sqlx::query_as(
-                "SELECT id, duration_min, buffer_before, buffer_after, min_notice_min, slot_interval_min, booking_horizon_days
+            #[allow(clippy::type_complexity)]
+            let et: Option<(String, i32, i32, i32, i32, Option<i32>, Option<i32>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT id, duration_min, buffer_before, buffer_after, min_notice_min, slot_interval_min, booking_horizon_days, bookable_from, bookable_until
                  FROM event_types WHERE slug = ? AND enabled = 1",
             )
             .bind(&slug)
@@ -257,6 +500,8 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
                 min_notice,
                 slot_interval,
                 booking_horizon,
+                bookable_from,
+                bookable_until,
             ) = match et {
                 Some(e) => e,
                 None => {
@@ -264,12 +509,14 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
                     return Ok(());
                 }
             };
+            check_buffers(buffer_before, buffer_after)?;
             let interval = slot_interval.filter(|v| *v > 0).unwrap_or(duration);
 
-            // A rolling horizon of N days makes days 0..=N bookable, so it caps
-            // the window at N + 1 days. Clamp here so the CLI shows the same
-            // window the booking page offers.
-            let days = clamp_days_to_horizon(days, booking_horizon);
+            let window = BookingWindow {
+                horizon_days: booking_horizon,
+                bookable_from: parse_optional_date(bookable_from.as_deref()),
+                bookable_until: parse_optional_date(bookable_until.as_deref()),
+            };
 
             let rules: Vec<(i32, String, String)> = sqlx::query_as(
                 "SELECT day_of_week, start_time, end_time FROM availability_rules WHERE event_type_id = ?",
@@ -289,14 +536,32 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             // Get busy events for the period
             let host_tz = crate::booking_time::event_timezone(pool, &et_id).await?;
             let now = chrono::Utc::now().with_timezone(&host_tz).naive_local();
+            // Show the same window the booking page offers: start at the
+            // first bookable day, stop at the horizon or the end of the range.
+            let offsets = slot_day_offsets(days, now.date(), &window);
+            if offsets.is_empty() {
+                // Nothing is bookable (an expired range, say): skip the busy
+                // and resource lookups, which would otherwise run up to a
+                // distant `bookable_from`.
+                println!("Available slots for {} ({}min):\n", slug.bold(), duration);
+                return Ok(());
+            }
             let min_start = Utc::now() + Duration::minutes(min_notice as i64);
-            let end_date = now.date() + Duration::days(days as i64);
+            let (window_start_dt, window_end_dt) = crate::booking_window::slot_busy_window(
+                now.date(),
+                offsets.start,
+                offsets.end - offsets.start,
+                buffer_before,
+                buffer_after,
+            );
+            let end_date = window_end_dt.date();
             let end_iso = end_date.format("%Y-%m-%dT23:59:59").to_string();
-            let now_iso = now.format("%Y-%m-%dT%H:%M:%S").to_string();
-            let window_end_dt = end_date.and_hms_opt(23, 59, 59).unwrap_or(now);
+            let start_iso = window_start_dt.format("%Y-%m-%dT%H:%M:%S").to_string();
 
             // Non-recurring events (with timezone for conversion)
-            let events = fetch_nonrecurring_busy_events(pool, &et_id, now, window_end_dt).await?;
+            let events =
+                fetch_nonrecurring_busy_events(pool, &et_id, window_start_dt, window_end_dt)
+                    .await?;
 
             let mut busy_events: Vec<(String, String)> = events
                 .iter()
@@ -311,29 +576,35 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
                 })
                 .collect();
 
-            // The host's bookings, converted by `busy_range` at the
-            // comparison below (UTC rows) or kept as wall clock (legacy rows).
-            let booking_busy = host_busy_bookings(pool, &et_id, &now_iso, &end_iso)
+            // The host's bookings with their own buffers, as local times.
+            let booking_busy = host_busy_bookings(pool, &et_id, &start_iso, &end_iso, host_tz)
                 .await
                 .unwrap_or_default();
+            for (s, e) in booking_busy {
+                busy_events.push((
+                    s.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                    e.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                ));
+            }
 
-            busy_events.extend(booking_busy);
-
-            // Expand recurring events
-            let end_compact_rrule = end_date.format("%Y%m%dT235959").to_string();
+            // Expand recurring events. A series' DTSTART is in its own zone's
+            // wall clock, possibly a day ahead of the host's (#420).
+            let end_compact_rrule = (end_date + Duration::days(2))
+                .format("%Y%m%dT235959")
+                .to_string();
             let recurring: Vec<(String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT e.start_at, e.end_at, e.rrule, e.raw_ical, e.timezone FROM events e
+                "SELECT e.start_at, e.end_at, COALESCE(e.rrule, ''), e.raw_ical, e.timezone FROM events e
                  JOIN calendars c ON c.id = e.calendar_id
                  JOIN caldav_sources cs ON cs.id = c.source_id
                  JOIN accounts a ON a.id = cs.account_id
                  WHERE a.user_id = (SELECT ha.user_id FROM event_types het
                                     JOIN accounts ha ON ha.id = het.account_id WHERE het.id = ?)
-                   AND c.is_busy = 1
-                   AND (NOT EXISTS (SELECT 1 FROM event_type_calendars WHERE event_type_id = ?)
+                   AND c.sync_enabled = 1
+                   AND ((c.is_busy = 1 AND NOT EXISTS (SELECT 1 FROM event_type_calendars etc JOIN calendars sc ON sc.id = etc.calendar_id WHERE etc.event_type_id = ? AND sc.sync_enabled = 1))
                         OR c.id IN (SELECT calendar_id FROM event_type_calendars WHERE event_type_id = ?))
                    AND (e.status IS NULL OR e.status != 'CANCELLED')
                    AND (e.transp IS NULL OR e.transp != 'TRANSPARENT')
-                   AND e.rrule IS NOT NULL AND e.rrule != '' AND (e.start_at <= ? OR e.start_at <= ?)",
+                   AND ((e.rrule IS NOT NULL AND e.rrule != '') OR e.rdate = 1) AND (e.start_at <= ? OR e.start_at <= ?)",
             )
             .bind(&et_id).bind(&et_id).bind(&et_id)
             .bind(&end_iso)
@@ -343,30 +614,42 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             .unwrap_or_default();
 
             for (s, e, rrule_str, raw_ical, event_tz) in &recurring {
-                if let (Some(ev_start), Some(ev_end)) =
-                    (parse_ical_datetime(s), parse_ical_datetime(e))
-                {
-                    let exdates = raw_ical
-                        .as_deref()
-                        .map(|raw| crate::rrule::extract_exdates(raw, event_tz.as_deref()))
-                        .unwrap_or_default();
-                    let occurrences = crate::rrule::expand_rrule(
-                        ev_start,
-                        ev_end,
-                        rrule_str,
-                        &exdates,
-                        now,
-                        window_end_dt,
-                    );
-                    for (os, oe) in occurrences {
-                        let cs = convert_event_to_tz(os, event_tz.as_deref(), host_tz);
-                        let ce = convert_event_to_tz(oe, event_tz.as_deref(), host_tz);
-                        busy_events.push((
-                            cs.format("%Y-%m-%dT%H:%M:%S").to_string(),
-                            ce.format("%Y-%m-%dT%H:%M:%S").to_string(),
-                        ));
-                    }
+                for (cs, ce) in crate::rrule::occurrences_in(
+                    s,
+                    e,
+                    rrule_str,
+                    raw_ical.as_deref(),
+                    event_tz.as_deref(),
+                    window_start_dt,
+                    window_end_dt,
+                    host_tz,
+                ) {
+                    busy_events.push((
+                        cs.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                        ce.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                    ));
                 }
+            }
+
+            // Times no Microsoft calendar of the hosts was read for, as on
+            // the web slot pages: `booking create` refuses them too.
+            for (s, e, _) in
+                host_microsoft_gaps(pool, &et_id, window_start_dt, window_end_dt, host_tz).await?
+            {
+                busy_events.push((
+                    s.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                    e.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                ));
+            }
+
+            // The host's time off, as on the web slot pages (#46).
+            for (s, e) in
+                host_time_off(pool, &et_id, window_start_dt, window_end_dt, host_tz).await?
+            {
+                busy_events.push((
+                    s.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                    e.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                ));
             }
 
             // Required shared resources: same blocking intervals as the web
@@ -374,7 +657,7 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             let resource_busy = crate::resources::blocking_intervals_for_event_type(
                 pool,
                 &et_id,
-                now,
+                window_start_dt,
                 window_end_dt,
                 host_tz,
                 None,
@@ -392,7 +675,7 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
             let slot_duration = Duration::minutes(duration as i64);
             let slot_step = Duration::minutes(interval.max(1) as i64);
 
-            for day_offset in 0..days {
+            for day_offset in offsets {
                 let date = now.date() + Duration::days(day_offset as i64);
                 let date_str = date.format("%Y-%m-%d").to_string();
 
@@ -458,8 +741,14 @@ pub async fn run(pool: &SqlitePool, cmd: EventTypeCommands) -> Result<()> {
                         }
 
                         // Check conflicts with busy events
-                        let buf_start = slot_start - Duration::minutes(buffer_before as i64);
-                        let buf_end = slot_end + Duration::minutes(buffer_after as i64);
+                        let (buf_start, buf_end) = crate::booking_time::buffered_busy_range(
+                            &start.to_rfc3339(),
+                            &end.to_rfc3339(),
+                            host_tz,
+                            buffer_before.into(),
+                            buffer_after.into(),
+                        )
+                        .unwrap();
 
                         let has_conflict =
                             busy_events.iter().any(
@@ -560,6 +849,8 @@ mod tests {
                 description: Some("A quick intro call".to_string()),
                 buffer_before: 5,
                 buffer_after: 5,
+                bookable_from: None,
+                bookable_until: None,
             },
         )
         .await;
@@ -593,6 +884,8 @@ mod tests {
                 description: None,
                 buffer_before: 0,
                 buffer_after: 0,
+                bookable_from: None,
+                bookable_until: None,
             },
         )
         .await
@@ -630,6 +923,8 @@ mod tests {
                 description: None,
                 buffer_before: 0,
                 buffer_after: 0,
+                bookable_from: None,
+                bookable_until: None,
             },
         )
         .await;
@@ -658,6 +953,8 @@ mod tests {
                 description: None,
                 buffer_before: 0,
                 buffer_after: 0,
+                bookable_from: None,
+                bookable_until: None,
             },
         )
         .await
@@ -672,6 +969,8 @@ mod tests {
                 description: None,
                 buffer_before: 0,
                 buffer_after: 0,
+                bookable_from: None,
+                bookable_until: None,
             },
         )
         .await
@@ -701,6 +1000,8 @@ mod tests {
                 description: None,
                 buffer_before: 0,
                 buffer_after: 0,
+                bookable_from: None,
+                bookable_until: None,
             },
         )
         .await
@@ -716,6 +1017,8 @@ mod tests {
                 description: None,
                 buffer_before: 0,
                 buffer_after: 0,
+                bookable_from: None,
+                bookable_until: None,
             },
         )
         .await;
@@ -816,7 +1119,73 @@ mod tests {
         assert!(busy.is_empty(), "{busy:?}");
     }
 
+    /// The window is host-local but events keep their own zone's wall clock:
+    /// an event in Los Angeles ending at 01:00 ends at 10:00 in Paris, inside
+    /// a window opening at 09:30 there (#420).
+    #[tokio::test]
+    async fn slots_busy_query_reads_events_stored_in_another_timezone() {
+        let pool = setup_db().await;
+        let (_user_id, account_id) = seed_account(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO caldav_sources (id, account_id, name, url, username)
+                 SELECT 'src', id, 'S', 'https://x/dav', 'u' FROM accounts;
+             INSERT INTO calendars (id, source_id, href, display_name, is_busy)
+                 VALUES ('cal', 'src', '/c/', 'C', 1);
+             INSERT INTO events (id, calendar_id, uid, summary, start_at, end_at, all_day, timezone, status, transp)
+                 VALUES ('ev', 'cal', 'u1', 'Busy', '20261214T003000', '20261214T010000', 0, 'America/Los_Angeles', 'CONFIRMED', 'OPAQUE');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let et_id = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO event_types (id, account_id, slug, title, duration_min, timezone) VALUES (?, ?, 'demo', 'Demo', 30, 'Europe/Paris')")
+            .bind(&et_id)
+            .bind(&account_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let day = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let busy = fetch_nonrecurring_busy_events(
+            &pool,
+            &et_id,
+            day.and_hms_opt(9, 30, 0).unwrap(),
+            day.and_hms_opt(23, 59, 59).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(busy.len(), 1, "{busy:?}");
+        let paris: chrono_tz::Tz = "Europe/Paris".parse().unwrap();
+        let (start, end, tz) = &busy[0];
+        let convert =
+            |s: &str| convert_event_to_tz(parse_ical_datetime(s).unwrap(), tz.as_deref(), paris);
+        assert_eq!(
+            (convert(start), convert(end)),
+            (
+                day.and_hms_opt(9, 30, 0).unwrap(),
+                day.and_hms_opt(10, 0, 0).unwrap()
+            )
+        );
+    }
+
     // --- Rolling booking horizon (migration 063) ---
+
+    /// How many days `slots` prints for a horizon-only window.
+    fn clamp_days_to_horizon(days: i32, horizon: Option<i32>) -> i32 {
+        let window = BookingWindow {
+            horizon_days: horizon,
+            ..BookingWindow::default()
+        };
+        slot_day_offsets(days, today(), &window).len() as i32
+    }
+
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 11, 2).unwrap()
+    }
+
+    fn date(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
 
     #[test]
     fn clamp_days_to_horizon_leaves_request_alone_when_unlimited() {
@@ -866,6 +1235,146 @@ mod tests {
 
     /// The CLI used to count every booking on the instance as busy for every
     /// host. It now follows the web rule: only what makes this host busy.
+    /// A collective team event type needs every eligible member, so any
+    /// member's time off blocks it on the CLI too (#46).
+    #[tokio::test]
+    async fn host_time_off_covers_the_collective_roster() {
+        let pool = setup_db().await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, email, name, role, auth_provider, username, enabled) VALUES
+                 ('owner', 'owner@x', 'Owner', 'admin', 'local', 'owner', 1),
+                 ('m1', 'm1@x', 'M1', 'user', 'local', 'm1', 1),
+                 ('m2', 'm2@x', 'M2', 'user', 'local', 'm2', 1);
+             INSERT INTO accounts (id, name, email, timezone, user_id) VALUES
+                 ('acc-owner', 'Owner', 'owner@x', 'UTC', 'owner');
+             INSERT INTO teams (id, name, slug, visibility) VALUES ('t', 'T', 't', 'public');
+             INSERT INTO team_members (team_id, user_id, role, source) VALUES
+                 ('t', 'm1', 'member', 'direct'), ('t', 'm2', 'member', 'direct');
+             INSERT INTO event_types (id, account_id, team_id, slug, title, duration_min, scheduling_mode)
+                 VALUES ('et-team', 'acc-owner', 't', 'demo', 'Demo', 30, 'collective');
+             INSERT INTO user_time_off (id, user_id, start_at, end_at, timezone) VALUES
+                 ('off-m1', 'm1', '2030-03-18T09:00:00Z', '2030-03-18T10:00:00Z', 'UTC');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let at = |h| {
+            NaiveDate::from_ymd_opt(2030, 3, 18)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+        };
+        let utc = chrono_tz::Tz::UTC;
+        let busy = || host_time_off(&pool, "et-team", at(0), at(23), utc);
+        assert_eq!(busy().await.unwrap(), vec![(at(9), at(10))]);
+
+        // A member excluded by a zero weight does not count.
+        sqlx::query("INSERT INTO event_type_member_weights (event_type_id, user_id, weight) VALUES ('et-team', 'm1', 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(busy().await.unwrap().is_empty());
+
+        // Nobody eligible: nothing can be booked.
+        sqlx::query("UPDATE users SET enabled = 0 WHERE id = 'm2'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(busy().await.unwrap(), vec![(at(0), at(23))]);
+    }
+
+    /// Microsoft gaps follow the team: a collective event type is blocked by
+    /// any member's unread calendar, a round-robin one only when every
+    /// member has one, from the latest of their starts.
+    #[tokio::test]
+    async fn microsoft_gaps_follow_the_scheduling_mode() {
+        let pool = setup_db().await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, email, name, role, auth_provider, username, enabled) VALUES
+                 ('owner', 'owner@x', 'Owner', 'admin', 'local', 'owner', 1),
+                 ('m1', 'm1@x', 'M1', 'user', 'local', 'm1', 1),
+                 ('m2', 'm2@x', 'M2', 'user', 'local', 'm2', 1);
+             INSERT INTO accounts (id, name, email, timezone, user_id) VALUES
+                 ('acc-owner', 'Owner', 'owner@x', 'UTC', 'owner'),
+                 ('acc-m1', 'M1', 'm1@x', 'UTC', 'm1'),
+                 ('acc-m2', 'M2', 'm2@x', 'UTC', 'm2');
+             INSERT INTO teams (id, name, slug, visibility) VALUES ('t', 'T', 't', 'public');
+             INSERT INTO team_members (team_id, user_id, role, source) VALUES
+                 ('t', 'm1', 'member', 'direct'), ('t', 'm2', 'member', 'direct');
+             INSERT INTO event_types (id, account_id, team_id, slug, title, duration_min, scheduling_mode)
+                 VALUES ('et-team', 'acc-owner', 't', 'demo', 'Demo', 30, 'collective');
+             INSERT INTO caldav_sources (id, account_id, name, url, username, provider_type) VALUES
+                 ('ms1', 'acc-m1', 'M', 'https://graph.microsoft.com/v1.0', 'u', 'microsoft');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let day = NaiveDate::from_ymd_opt(2030, 3, 18).unwrap();
+        let (start, end) = (
+            day.and_hms_opt(0, 0, 0).unwrap(),
+            day.and_hms_opt(23, 0, 0).unwrap(),
+        );
+        let utc = chrono_tz::Tz::UTC;
+        let gaps = || host_microsoft_gaps(&pool, "et-team", start, end, utc);
+        let spans = |g: Vec<(
+            NaiveDateTime,
+            NaiveDateTime,
+            crate::commands::sync::CoverageGap,
+        )>| { g.into_iter().map(|(s, e, _)| (s, e)).collect::<Vec<_>>() };
+        // Collective: m1's unread calendar blocks the team.
+        assert_eq!(spans(gaps().await.unwrap()), [(start, end)]);
+        // Round robin: m2 can take it.
+        sqlx::query("UPDATE event_types SET scheduling_mode = 'round_robin' WHERE id = 'et-team'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(gaps().await.unwrap().is_empty());
+        sqlx::query("INSERT INTO caldav_sources (id, account_id, name, url, username, provider_type) VALUES ('ms2', 'acc-m2', 'M', 'https://graph.microsoft.com/v1.0', 'u', 'microsoft')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(spans(gaps().await.unwrap()), [(start, end)]);
+    }
+
+    /// `event-type slots` adds the host's time off (#46), and only theirs.
+    #[tokio::test]
+    async fn host_time_off_counts_only_the_host() {
+        let pool = setup_db().await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, email, name, role, auth_provider, username, enabled) VALUES
+                 ('host', 'host@x', 'Host', 'admin', 'local', 'host', 1),
+                 ('other', 'other@x', 'Other', 'user', 'local', 'other', 1);
+             INSERT INTO accounts (id, name, email, timezone, user_id) VALUES
+                 ('acc-host', 'Host', 'host@x', 'UTC', 'host'),
+                 ('acc-other', 'Other', 'other@x', 'UTC', 'other');
+             INSERT INTO event_types (id, account_id, slug, title, duration_min) VALUES
+                 ('et-host', 'acc-host', 'mine', 'Mine', 30),
+                 ('et-other', 'acc-other', 'theirs', 'Theirs', 30);
+             INSERT INTO user_time_off (id, user_id, start_at, end_at, timezone) VALUES
+                 ('off-host', 'host', '2030-03-18T09:00:00Z', '2030-03-18T12:00:00Z', 'UTC'),
+                 ('off-other', 'other', '2030-03-18T13:00:00Z', '2030-03-18T15:00:00Z', 'UTC');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let at = |h| {
+            NaiveDate::from_ymd_opt(2030, 3, 18)
+                .unwrap()
+                .and_hms_opt(h, 0, 0)
+                .unwrap()
+        };
+        let paris = chrono_tz::Europe::Paris;
+        let busy = host_time_off(&pool, "et-host", at(0), at(23), paris)
+            .await
+            .unwrap();
+        // In the host's zone: Paris is UTC+1 in March.
+        assert_eq!(busy, vec![(at(10), at(13))]);
+        assert!(host_time_off(&pool, "missing", at(0), at(23), paris)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
     #[tokio::test]
     async fn host_busy_bookings_only_counts_the_host() {
         let pool = setup_db().await;
@@ -895,11 +1404,12 @@ mod tests {
             "et-host",
             "2030-03-18T00:00:00",
             "2030-03-18T23:59:59",
+            chrono_tz::Tz::UTC,
         )
         .await
         .unwrap()
         .into_iter()
-        .map(|(s, _)| s)
+        .map(|(s, _)| s.format("%Y-%m-%dT%H:%M:%S").to_string())
         .collect();
         starts.sort();
         assert_eq!(
@@ -910,5 +1420,178 @@ mod tests {
                 "2030-03-18T13:00:00"
             ]
         );
+    }
+
+    /// A booking stored before UTC timestamps is a wall clock in its own
+    /// event type's zone, as the web slot grid reads it: a 09:00 New York
+    /// booking keeps a Paris host busy at 15:00, not at 09:00.
+    #[tokio::test]
+    async fn host_busy_bookings_read_a_legacy_booking_in_its_own_zone() {
+        let pool = setup_db().await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, email, name, role, auth_provider, username, enabled) VALUES
+                 ('host', 'host@x', 'Host', 'admin', 'local', 'host', 1);
+             INSERT INTO accounts (id, name, email, timezone, user_id) VALUES
+                 ('acc-host', 'Host', 'host@x', 'Europe/Paris', 'host');
+             INSERT INTO event_types (id, account_id, slug, title, duration_min, timezone) VALUES
+                 ('et-paris', 'acc-host', 'here', 'Here', 30, 'Europe/Paris'),
+                 ('et-ny', 'acc-host', 'there', 'There', 30, 'America/New_York');
+             INSERT INTO bookings (id, event_type_id, uid, guest_name, guest_email, guest_timezone, start_at, end_at, status, cancel_token, reschedule_token, time_version) VALUES
+                 ('legacy-ny', 'et-ny', 'u1', 'G', 'g@x', 'UTC', '2030-12-16T09:00:00', '2030-12-16T09:30:00', 'confirmed', 'c1', 'r1', 0);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let paris: chrono_tz::Tz = "Europe/Paris".parse().unwrap();
+        let busy = host_busy_bookings(
+            &pool,
+            "et-paris",
+            "2030-12-16T00:00:00",
+            "2030-12-16T23:59:59",
+            paris,
+        )
+        .await
+        .unwrap();
+        let shown: Vec<String> = busy
+            .iter()
+            .map(|(s, e)| format!("{} {}", s.format("%H:%M"), e.format("%H:%M")))
+            .collect();
+        assert_eq!(shown, vec!["15:00 15:30"]);
+    }
+
+    // --- Bookable date range (migration 076) ---
+
+    #[test]
+    fn slot_day_offsets_without_window_starts_today() {
+        assert_eq!(
+            slot_day_offsets(7, today(), &BookingWindow::default()),
+            0..7
+        );
+    }
+
+    #[test]
+    fn slot_day_offsets_start_at_a_future_range_and_stop_at_its_end() {
+        // Today is 2 Nov; the fair runs 10–12 Nov (inclusive).
+        let window = BookingWindow {
+            bookable_from: Some(date("2026-11-10")),
+            bookable_until: Some(date("2026-11-12")),
+            ..BookingWindow::default()
+        };
+        assert_eq!(slot_day_offsets(7, today(), &window), 8..11);
+    }
+
+    #[test]
+    fn slot_day_offsets_are_empty_once_the_range_has_ended() {
+        let window = BookingWindow {
+            bookable_until: Some(date("2026-11-01")),
+            ..BookingWindow::default()
+        };
+        assert!(slot_day_offsets(7, today(), &window).is_empty());
+    }
+
+    #[test]
+    fn slot_day_offsets_intersect_range_and_horizon() {
+        // A 9-day horizon reaches 11 Nov, so the 12th is cut off.
+        let window = BookingWindow {
+            horizon_days: Some(9),
+            bookable_from: Some(date("2026-11-10")),
+            bookable_until: Some(date("2026-11-12")),
+        };
+        assert_eq!(slot_day_offsets(7, today(), &window), 8..10);
+    }
+
+    #[test]
+    fn format_bookable_marks_upcoming_and_expired_ranges() {
+        let window = BookingWindow {
+            bookable_from: Some(date("2026-11-10")),
+            bookable_until: Some(date("2026-11-12")),
+            ..BookingWindow::default()
+        };
+        assert_eq!(
+            format_bookable(&window, today()),
+            "2026-11-10 – 2026-11-12 (upcoming)"
+        );
+        assert_eq!(
+            format_bookable(&window, date("2026-11-11")),
+            "2026-11-10 – 2026-11-12"
+        );
+        assert_eq!(
+            format_bookable(&window, date("2026-11-13")),
+            "2026-11-10 – 2026-11-12 (expired)"
+        );
+        let open_ended = BookingWindow {
+            bookable_from: Some(date("2027-01-05")),
+            ..BookingWindow::default()
+        };
+        assert_eq!(
+            format_bookable(&open_ended, today()),
+            "from 2027-01-05 (upcoming)"
+        );
+        let until_only = BookingWindow {
+            bookable_until: Some(date("2026-11-20")),
+            ..BookingWindow::default()
+        };
+        assert_eq!(format_bookable(&until_only, today()), "until 2026-11-20");
+    }
+
+    #[tokio::test]
+    async fn create_stores_the_bookable_range() {
+        let pool = setup_db().await;
+        seed_account(&pool).await;
+        run(
+            &pool,
+            EventTypeCommands::Create {
+                title: "Fair".into(),
+                slug: "fair".into(),
+                duration: 30,
+                description: None,
+                buffer_before: 0,
+                buffer_after: 0,
+                bookable_from: Some(date("2026-11-10")),
+                bookable_until: Some(date("2026-11-12")),
+            },
+        )
+        .await
+        .unwrap();
+        let stored: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT bookable_from, bookable_until FROM event_types WHERE slug = 'fair'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                Some("2026-11-10".to_string()),
+                Some("2026-11-12".to_string())
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn create_rejects_an_end_before_the_start() {
+        let pool = setup_db().await;
+        seed_account(&pool).await;
+        let result = run(
+            &pool,
+            EventTypeCommands::Create {
+                title: "Backwards".into(),
+                slug: "backwards".into(),
+                duration: 30,
+                description: None,
+                buffer_before: 0,
+                buffer_after: 0,
+                bookable_from: Some(date("2026-11-12")),
+                bookable_until: Some(date("2026-11-10")),
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM event_types WHERE slug = 'backwards'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0, "an invalid range must not be stored");
     }
 }

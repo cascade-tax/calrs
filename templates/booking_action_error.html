@@ -1,14 +1,13 @@
 {% extends "base.html" %}
 
-{% block title %}{{ title }}{% endblock %}
-{% block head %}{% include "_booking_action_head.html" %}{% endblock %}
+{% block title %}{% if page_title %}{{ page_title }}{% else %}{{ title }}{% endif %}{% endblock %}
 
 {% block content %}
-<div class="card">
-  <div class="action-head">
-    <div class="check check-error"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg></div>
-    <h1>{{ title }}</h1>
-    <p class="subtitle">{{ message }}</p>
-  </div>
+{% include "partials/public_logo.html" %}
+<div class="card" style="text-align: center;">
+  <div class="check" style="background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning);">!</div>
+  <h1>{{ title }}</h1>
+  <p class="subtitle">{{ message }}</p>
+  {% if back_href %}<p><a href="{{ back_href }}">{{ back_label }}</a></p>{% endif %}
 </div>
 {% endblock %}

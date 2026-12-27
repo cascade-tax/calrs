@@ -4,12 +4,28 @@ use super::*;
 
 // --- Dashboard: Sources ---
 
+#[derive(Deserialize)]
+pub(super) struct SourcesQuery {
+    /// Outcome of the last "Bookings by meeting" save: `saved` or `refused`.
+    destinations: Option<String>,
+    /// A refused write destination (`write-calendar`).
+    error: Option<String>,
+}
+
 pub(super) async fn dashboard_sources(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
+    Query(query): Query<SourcesQuery>,
 ) -> impl IntoResponse {
     let user = &auth_user.user;
+    let error_message = match query.error.as_deref() {
+        Some("write-calendar") => {
+            crate::i18n::translate(auth_user.lang, "sources-write-calendar-refused", None)
+        }
+        _ => String::new(),
+    };
 
+    #[allow(clippy::type_complexity)]
     let sources: Vec<(
         String,
         String,
@@ -22,8 +38,10 @@ pub(super) async fn dashboard_sources(
         String,
         Option<String>,
         Option<String>,
+        Option<String>,
+        bool,
     )> = sqlx::query_as(
-        "SELECT cs.id, cs.name, cs.url, cs.username, cs.last_synced, cs.enabled, cs.write_calendar_href, cs.auth_type, cs.provider_type, cs.last_sync_error, cs.sync_failing_since
+        "SELECT cs.id, cs.name, cs.url, cs.username, cs.last_synced, cs.enabled, cs.write_calendar_href, cs.auth_type, cs.provider_type, cs.last_sync_error, cs.sync_failing_since, cs.last_full_sync, cs.managed
          FROM caldav_sources cs
          JOIN accounts a ON a.id = cs.account_id
          WHERE a.user_id = ?
@@ -34,8 +52,10 @@ pub(super) async fn dashboard_sources(
     .await
     .unwrap_or_default();
 
-    let all_calendars: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT c.source_id, c.href, c.display_name
+    // Every calendar of the user's sources, for the synced count (#324) and
+    // the write-back choices.
+    let all_calendars: Vec<(String, String, Option<String>, bool, bool)> = sqlx::query_as(
+        "SELECT c.source_id, c.href, c.display_name, c.sync_enabled, c.read_only
          FROM calendars c
          JOIN caldav_sources cs ON cs.id = c.source_id
          JOIN accounts a ON a.id = cs.account_id
@@ -62,39 +82,119 @@ pub(super) async fn dashboard_sources(
                 provider_type,
                 last_sync_error,
                 sync_failing_since,
+                last_full_sync,
+                managed,
             )| {
-                let cals: Vec<minijinja::Value> = all_calendars
-                    .iter()
-                    .filter(|(sid, _, _)| sid == id)
-                    .map(|(_, href, display)| {
+                let supports_write_back =
+                    crate::providers::factory::supports_write_back(provider_type);
+                let source_calendars = || all_calendars.iter().filter(|c| &c.0 == id);
+                // A Microsoft source with no complete snapshot yet makes its
+                // owner busy everywhere (`microsoft_coverage_gap`).
+                let not_ready = *enabled
+                    && provider_type == crate::providers::factory::kinds::MICROSOFT
+                    && last_full_sync.is_none();
+                // Write-back choices: every calendar can receive bookings,
+                // synced or not (#324), except one the account cannot write
+                // to, unless it is already the one configured.
+                let cals: Vec<minijinja::Value> = source_calendars()
+                    .filter(|_| supports_write_back)
+                    .filter(|(_, href, _, _, read_only)| {
+                        !*read_only || write_cal.as_deref() == Some(href.as_str())
+                    })
+                    .map(|(_, href, display, _, _)| {
                         context! {
                             href => href,
                             name => display.as_deref().unwrap_or(href),
                         }
                     })
                     .collect();
+                // Selected before the account lost write access: still
+                // shown, with a warning, since its writes now fail.
+                let write_calendar_read_only =
+                    source_calendars().any(|(_, href, _, _, read_only)| {
+                        *read_only && write_cal.as_deref() == Some(href.as_str())
+                    });
+                let calendar_count = source_calendars().count();
+                let synced_count = source_calendars()
+                    .filter(|(_, _, _, sync_enabled, _)| *sync_enabled)
+                    .count();
+                // Only the rendered error chain survives a sync. Match the
+                // CalDAV status text, not a 401 in a calendar URL (#485).
+                let check_password = !*managed
+                    && provider_type == crate::providers::factory::kinds::CALDAV
+                    && auth_type == "basic"
+                    && last_sync_error
+                        .as_deref()
+                        .is_some_and(|error| error.contains("returned 401 Unauthorized"));
                 context! {
                     id => id,
+                    synced_count => synced_count,
+                    calendar_count => calendar_count,
                     id_short => &id[..8.min(id.len())],
                     name => name,
-                    url => url,
-                    username => username,
+                    // A feed's link is its credential, so its row holds none.
+                    url => if provider_type == crate::providers::factory::kinds::PUBLISHED_ICS {
+                        crate::i18n::translate(auth_user.lang, "source-published-private-link", None)
+                    } else {
+                        url.clone()
+                    },
+                    // A managed source's username is the shared service
+                    // account: not something every user needs to read.
+                    username => if *managed && user.role != "admin" { "" } else { username.as_str() },
                     last_synced => last_synced.as_deref().unwrap_or("never"),
+                    last_synced_iso => utc_iso(last_synced.as_deref()),
                     // Availability is still served from the last good sync;
                     // this tells the owner it is stale (#162).
                     sync_error => last_sync_error.as_deref().unwrap_or(""),
+                    check_password => check_password,
                     sync_failing_since => sync_failing_since.as_deref().unwrap_or(""),
                     enabled => enabled,
                     write_calendar_href => write_cal.as_deref().unwrap_or(""),
+                    write_calendar_read_only => write_calendar_read_only,
+                    not_ready => not_ready,
                     auth_type => auth_type,
                     provider_type => provider_type,
                     provider_label => crate::providers::factory::label(provider_type),
-                    supports_write_back => crate::providers::factory::supports_write_back(provider_type),
+                    supports_write_back => supports_write_back,
+                    // Provisioned by the admin's global Exchange config.
+                    managed => managed,
                     calendars => cals,
                 }
             },
         )
         .collect();
+
+    // Bookings by meeting (#47): every event type the user hosts, with the
+    // calendar its confirmed bookings go to. Shown once there is a calendar
+    // to choose.
+    let choices = destination_choices(&state.pool, &user.id).await;
+    let destination_calendars: Vec<minijinja::Value> = choices
+        .iter()
+        .map(|(id, name)| context! { id => id, name => name })
+        .collect();
+    let mut destinations: Vec<minijinja::Value> = Vec::new();
+    for (id, title, team, selected, refused) in hosted_event_types(&state.pool, &user.id).await {
+        // A stored choice whose source is disabled stays selected, marked
+        // unavailable, so saving the page unchanged keeps it.
+        let unavailable =
+            unavailable_option(&state.pool, &user.id, auth_user.lang, &selected, &choices).await;
+        if destination_calendars.is_empty() && unavailable.is_none() {
+            continue;
+        }
+        destinations.push(context! {
+            id => id,
+            title => title,
+            team => team,
+            selected => selected,
+            unavailable => unavailable,
+            refused => refused,
+        });
+    }
+    let destinations_status = match query.destinations.as_deref() {
+        Some("saved") => "saved",
+        Some("refused") => "refused",
+        _ => "",
+    };
 
     let tmpl = match state.templates.get_template("dashboard_sources.html") {
         Ok(t) => t,
@@ -108,8 +208,14 @@ pub(super) async fn dashboard_sources(
             sidebar => sidebar_context(&auth_user, "sources"),
             lang => auth_user.lang,
             sources => sources_ctx,
+            error => error_message,
+            destinations => destinations,
+            destination_calendars => destination_calendars,
+            destinations_status => destinations_status,
             impersonating => impersonating,
             impersonating_name => impersonating_name,
+            lock_user_sources => ews_admin::source_lockdown(&state, &auth_user).await.is_some(),
+            is_admin => user.role == "admin",
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
@@ -119,7 +225,7 @@ pub(super) async fn dashboard_sources(
 pub(super) struct SourceForm {
     _csrf: Option<String>,
     provider: Option<String>,
-    /// Backend protocol: CalDAV, EWS, or a read-only published ICS feed.
+    /// Backend protocol: "caldav" (default), "ews" or "published_ics".
     #[serde(default)]
     provider_type: Option<String>,
     name: String,
@@ -146,23 +252,24 @@ fn parse_provider_type(raw: Option<&str>) -> Result<String, String> {
 }
 
 /// Preset list shown in the source-add form. Tuple is
-/// `(id, display name, default URL, backend)`, where `backend` is `caldav`
-/// or `ews`. The template uses the backend tag to keep the Backend dropdown
-/// in sync with the preset choice.
+/// `(id, display name, default URL, backend)`, where `backend` is a provider
+/// type. The template uses the backend tag to keep the Backend dropdown in
+/// sync with the preset choice. Cascade lists the calendars its users have
+/// first; `google` and `microsoft` connect by consent, not by this form.
 fn caldav_providers() -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
     vec![
         ("google", "Google Calendar", "", "caldav"),
         (
+            "microsoft",
+            "Microsoft 365 / Outlook",
+            "",
+            crate::providers::factory::kinds::MICROSOFT,
+        ),
+        (
             "published_ics",
             "Published calendar / free-busy (ICS)",
             "",
-            "published_ics",
-        ),
-        (
-            "microsoft",
-            "Microsoft 365 / Office 365",
-            crate::microsoft_graph::API_BASE,
-            "microsoft_graph",
+            crate::providers::factory::kinds::PUBLISHED_ICS,
         ),
         (
             "bluemind",
@@ -197,8 +304,20 @@ fn caldav_providers() -> Vec<(&'static str, &'static str, &'static str, &'static
         ),
         ("radicale", "Radicale", "https://cal.example.com/", "caldav"),
         (
+            "baikal",
+            "Baikal",
+            "https://cal.example.com/dav.php/",
+            "caldav",
+        ),
+        (
+            "kerio",
+            "Kerio Connect",
+            "https://mail.example.com/caldav/",
+            "caldav",
+        ),
+        (
             "exchange",
-            "Microsoft Exchange (EWS)",
+            "Microsoft Exchange on-premises (EWS)",
             "https://mail.example.com/EWS/Exchange.asmx",
             "ews",
         ),
@@ -209,10 +328,13 @@ fn caldav_providers() -> Vec<(&'static str, &'static str, &'static str, &'static
 pub(super) async fn new_source_form(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
-) -> impl IntoResponse {
+) -> Response {
+    if let Some(resp) = ews_admin::source_lockdown(&state, &auth_user).await {
+        return resp;
+    }
     let tmpl = match state.templates.get_template("source_form.html") {
         Ok(t) => t,
-        Err(e) => return internal_error_html("template render", &e),
+        Err(e) => return internal_error_html("template render", &e).into_response(),
     };
 
     let providers: Vec<minijinja::Value> = caldav_providers()
@@ -220,25 +342,7 @@ pub(super) async fn new_source_form(
         .map(|(id, name, url, backend)| context! { id => id, name => name, url => url, backend => backend })
         .collect();
 
-    let google_configured: bool = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT google_oauth2_client_id FROM auth_config LIMIT 1",
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None)
-    .flatten()
-    .map(|s| !s.is_empty())
-    .unwrap_or(false);
-    let microsoft_configured = sqlx::query_as::<_, (Option<String>, Option<String>)>(
-        "SELECT microsoft_oauth2_client_id, microsoft_oauth2_client_secret FROM auth_config LIMIT 1",
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None)
-    .is_some_and(|(id, secret)| {
-        id.is_some_and(|value| !value.is_empty())
-            && secret.is_some_and(|value| !value.is_empty())
-    });
+    let (google_configured, microsoft_configured) = oauth_connect_configured(&state).await;
 
     let (impersonating, impersonating_name, _) = impersonation_ctx(&auth_user);
     Html(
@@ -259,6 +363,18 @@ pub(super) async fn new_source_form(
         })
         .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
+    .into_response()
+}
+
+/// A trigger can refuse a write without returning a SQL error.
+fn require_source_write(
+    result: Result<sqlx::sqlite::SqliteQueryResult, sqlx::Error>,
+) -> Result<(), sqlx::Error> {
+    if result?.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(sqlx::Error::RowNotFound)
+    }
 }
 
 pub(super) async fn create_source(
@@ -268,6 +384,9 @@ pub(super) async fn create_source(
     Form(form): Form<SourceForm>,
 ) -> impl IntoResponse {
     if let Err(resp) = verify_csrf_token(&headers, &form._csrf) {
+        return resp;
+    }
+    if let Some(resp) = ews_admin::source_lockdown(&state, &auth_user).await {
         return resp;
     }
     let user = &auth_user.user;
@@ -288,94 +407,80 @@ pub(super) async fn create_source(
                 &crate::i18n::translate(auth_user.lang, "form-error-no-account", None),
                 &form,
             )
+            .await
             .into_response()
         }
     };
 
+    let mut url = form.url.trim().to_string();
+    let mut username = form.username.trim().to_string();
+    let name = form.name.trim().to_string();
+    let mut secret = zeroize::Zeroizing::new(form.password.clone());
+
     let provider_type = match parse_provider_type(form.provider_type.as_deref()) {
         Ok(p) => p,
         Err(msg) => {
-            return render_source_form_error(&state, &auth_user, &msg, &form).into_response();
-        }
-    };
-    let is_published = provider_type == crate::providers::factory::kinds::PUBLISHED_ICS;
-    let submitted_url = form.url.trim().to_string();
-    let submitted_username = form.username.trim().to_string();
-    let name = form.name.trim().to_string();
-
-    let missing_required = name.is_empty()
-        || submitted_url.is_empty()
-        || (!is_published && (submitted_username.is_empty() || form.password.is_empty()));
-    if missing_required {
-        let message = if is_published {
-            "Display name and published calendar URL are required."
-        } else {
-            "All fields are required."
-        };
-        return render_source_form_error(&state, &auth_user, message, &form).into_response();
-    }
-
-    let normalized_url = if is_published {
-        match crate::providers::published_ics::validate_subscription_url(&submitted_url) {
-            Ok(url) => url,
-            Err(e) => {
-                return render_source_form_error(&state, &auth_user, &e.to_string(), &form)
-                    .into_response()
-            }
-        }
-    } else {
-        submitted_url
-    };
-
-    // Validate URL against SSRF (HTTPS-only, no private targets).
-    if !is_published {
-        if let Err(e) = crate::providers::factory::validate_url(&provider_type, &normalized_url) {
-            return render_source_form_error(&state, &auth_user, &e.to_string(), &form)
+            return render_source_form_error(&state, &auth_user, &msg, &form)
+                .await
                 .into_response();
         }
+    };
+
+    let is_published = provider_type == crate::providers::factory::kinds::PUBLISHED_ICS;
+    if name.is_empty()
+        || url.is_empty()
+        || (!is_published && (username.is_empty() || secret.is_empty()))
+    {
+        let message = if is_published {
+            crate::i18n::translate(auth_user.lang, "form-error-published-fields", None)
+        } else {
+            crate::i18n::translate(auth_user.lang, "form-error-all-fields-required", None)
+        };
+        return render_source_form_error(&state, &auth_user, &message, &form)
+            .await
+            .into_response();
     }
 
-    // A published URL is itself the bearer credential. Encrypt it in the
-    // credential column and persist only a harmless sentinel in the ordinary
-    // URL field so listings, exports, and logs cannot disclose it.
-    let provider_secret = if is_published {
-        normalized_url.clone()
+    // Validate URL against SSRF (HTTPS-only, no private targets) for both
+    // CalDAV and EWS — the validator is shared. A published feed's URL is its
+    // credential: it is kept encrypted, like a password, and only a sentinel
+    // goes in the column every listing shows.
+    let checked = if is_published {
+        crate::providers::published_ics::validate_subscription_url(&url).map(|feed| {
+            secret = zeroize::Zeroizing::new(feed);
+            url = crate::providers::published_ics::PRIVATE_URL_SENTINEL.to_string();
+            username = String::new();
+        })
     } else {
-        form.password.clone()
+        crate::providers::factory::validate_url(&provider_type, &url)
     };
-    let stored_url = if is_published {
-        crate::providers::published_ics::PRIVATE_URL_SENTINEL.to_string()
-    } else {
-        normalized_url.clone()
-    };
-    let stored_username = if is_published {
-        String::new()
-    } else {
-        submitted_username
-    };
+    if let Err(e) = checked {
+        return render_source_form_error(&state, &auth_user, &e.to_string(), &form)
+            .await
+            .into_response();
+    }
 
     // Test connection unless skip requested
     let skip_test = form.no_test.as_deref() == Some("on");
     if !skip_test {
-        let client = match crate::providers::build_provider(
-            &provider_type,
-            &stored_url,
-            &stored_username,
-            &provider_secret,
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                return render_source_form_error(&state, &auth_user, &e.to_string(), &form)
-                    .into_response();
-            }
-        };
+        let client =
+            match crate::providers::build_provider(&provider_type, &url, &username, &secret) {
+                Ok(c) => c,
+                Err(e) => {
+                    return render_source_form_error(&state, &auth_user, &e.to_string(), &form)
+                        .await
+                        .into_response();
+                }
+            };
         match client.check_connection().await {
             Ok(_) => {} // fine, even if features not explicitly advertised
             Err(e) => {
                 let msg = if is_published {
-                    format!(
-                        "Feed check failed: {}. Check that this is the ICS subscription link.",
-                        e
+                    tr1(
+                        auth_user.lang,
+                        "form-error-published-check",
+                        "error",
+                        &e.to_string(),
                     )
                 } else {
                     tr1(
@@ -385,73 +490,57 @@ pub(super) async fn create_source(
                         &e.to_string(),
                     )
                 };
-                return render_source_form_error(&state, &auth_user, &msg, &form).into_response();
+                return render_source_form_error(&state, &auth_user, &msg, &form)
+                    .await
+                    .into_response();
             }
         }
     }
 
     let id = uuid::Uuid::new_v4().to_string();
-    let password_enc = match crate::crypto::encrypt_password(&state.secret_key, &provider_secret) {
+    let password_enc = match crate::crypto::encrypt_password(&state.secret_key, &secret) {
         Ok(enc) => enc,
-        Err(_) => {
-            return render_error_page(
-                &state,
-                &headers,
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong",
-                "Encryption error.",
-            )
-            .into_response()
-        }
+        Err(e) => return internal_error_response("encrypt calendar source credentials", &e),
     };
 
-    if let Err(e) = sqlx::query(
-        "INSERT INTO caldav_sources (id, account_id, name, url, username, password_enc, auth_type, provider_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    let saved = sqlx::query(
+        "INSERT INTO caldav_sources (id, account_id, name, url, username, password_enc, provider_type) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&account_id)
     .bind(&name)
-    .bind(&stored_url)
-    .bind(&stored_username)
+    .bind(&url)
+    .bind(&username)
     .bind(&password_enc)
-    // `auth_type` describes the credential mechanism and is constrained to
-    // basic/OAuth2 by the existing schema. The provider kind distinguishes
-    // this encrypted bearer URL from a username/password source.
-    .bind("basic")
     .bind(&provider_type)
     .execute(&state.pool)
-    .await
-    {
-        return render_error_page(
-            &state,
-            &headers,
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "Something went wrong",
-            &format!("Could not store calendar source: {}", e),
-        )
-        .into_response();
+    .await;
+
+    if let Err(e) = require_source_write(saved) {
+        return internal_error_response("create calendar source", &e);
     }
 
     tracing::info!(source_name = %name, provider = %provider_type, user = %auth_user.user.email, "calendar source added");
 
+    // A feed saved without its check is not fetched here either.
+    if is_published && skip_test {
+        return Redirect::to("/dashboard/sources").into_response();
+    }
+
     // Auto-sync immediately after creating the source, then redirect to
     // write-back setup if calendars were found.
-    let (messages, calendar_count) = if is_published && skip_test {
-        (Vec::new(), 0)
-    } else {
-        run_sync(
-            &state.pool,
-            &state.secret_key,
-            &id,
-            &provider_type,
-            &stored_url,
-            &stored_username,
-            &provider_secret,
-        )
-        .await
-    };
+    let (messages, calendar_count) = run_sync(
+        &state.pool,
+        &state.secret_key,
+        &id,
+        &provider_type,
+        &url,
+        &username,
+        &secret,
+    )
+    .await;
 
-    if crate::providers::factory::supports_write_back(&provider_type) && calendar_count > 0 {
+    if calendar_count > 0 && crate::providers::factory::supports_write_back(&provider_type) {
         let joined_messages = messages.join("\n");
         let encoded_messages = urlencoding::encode(&joined_messages);
         return Redirect::to(&format!(
@@ -464,7 +553,24 @@ pub(super) async fn create_source(
     Redirect::to("/dashboard/sources").into_response()
 }
 
-fn render_source_form_error(
+/// Whether the Google and Microsoft connect cards can start a flow.
+async fn oauth_connect_configured(state: &AppState) -> (bool, bool) {
+    let google = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT google_oauth2_client_id FROM auth_config LIMIT 1",
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap_or(None)
+    .flatten()
+    .map(|s| !s.is_empty())
+    .unwrap_or(false);
+    let microsoft = crate::microsoft_oauth::load_config(&state.pool)
+        .await
+        .is_ok();
+    (google, microsoft)
+}
+
+async fn render_source_form_error(
     state: &AppState,
     auth_user: &crate::auth::AuthUser,
     error: &str,
@@ -480,6 +586,7 @@ fn render_source_form_error(
         .map(|(id, name, url, backend)| context! { id => id, name => name, url => url, backend => backend })
         .collect();
 
+    let (google_configured, microsoft_configured) = oauth_connect_configured(state).await;
     let (impersonating, impersonating_name, _) = impersonation_ctx(auth_user);
     Html(
         tmpl.render(context! {
@@ -490,6 +597,8 @@ fn render_source_form_error(
             form_url => form.url.as_str(),
             form_username => form.username.as_str(),
             error => error,
+            google_oauth2_configured => google_configured,
+            microsoft_oauth2_configured => microsoft_configured,
             sidebar => sidebar_context(auth_user, "sources"),
             lang => auth_user.lang,
             impersonating => impersonating,
@@ -499,23 +608,41 @@ fn render_source_form_error(
     )
 }
 
-/// Render the source form in editing mode with the given values.
+/// Only the non-secret fields are shown again after an unsuccessful edit.
+struct SourceEdit<'a> {
+    provider_type: &'a str,
+    preset: Option<&'a str>,
+    name: &'a str,
+    url: &'a str,
+    username: &'a str,
+}
+
 fn render_source_edit_form(
     state: &AppState,
     auth_user: &crate::auth::AuthUser,
     source_id: &str,
-    name: &str,
-    url: &str,
-    username: &str,
-    provider_type: &str,
+    fields: SourceEdit<'_>,
     error: &str,
 ) -> Html<String> {
     let tmpl = match state.templates.get_template("source_form.html") {
         Ok(t) => t,
-        Err(e) => return Html(format!("Template error: {}", e)),
+        Err(e) => return internal_error_html("template render", &e),
     };
 
-    let providers: Vec<minijinja::Value> = caldav_providers()
+    // The preset only supplies hints. The stored protocol decides which
+    // hints apply, and OAuth connections have their own reconnect flow.
+    let mut presets = caldav_providers();
+    presets.retain(|(id, _, _, backend)| *backend == fields.provider_type && *id != "google");
+    let default_preset = match fields.provider_type {
+        crate::providers::factory::kinds::EWS => "exchange",
+        crate::providers::factory::kinds::PUBLISHED_ICS => "published_ics",
+        _ => "other",
+    };
+    let preset = fields
+        .preset
+        .filter(|p| presets.iter().any(|(id, ..)| id == p))
+        .unwrap_or(default_preset);
+    let providers: Vec<minijinja::Value> = presets
         .iter()
         .map(|(id, name, url, backend)| context! { id => id, name => name, url => url, backend => backend })
         .collect();
@@ -526,18 +653,18 @@ fn render_source_edit_form(
             editing => true,
             source_id => source_id,
             providers => providers,
-            form_provider => if provider_type == crate::providers::factory::kinds::PUBLISHED_ICS { "published_ics" } else { "other" },
-            form_provider_type => provider_type,
-            form_name => name,
-            form_url => url,
-            form_username => username,
+            form_provider => preset,
+            form_provider_type => fields.provider_type,
+            form_name => fields.name,
+            form_url => fields.url,
+            form_username => fields.username,
             error => error,
             sidebar => sidebar_context(auth_user, "sources"),
             lang => auth_user.lang,
             impersonating => impersonating,
             impersonating_name => impersonating_name,
         })
-        .unwrap_or_else(|e| format!("Template error: {}", e)),
+        .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
 }
 
@@ -547,8 +674,13 @@ pub(super) async fn edit_source_form(
     Path(source_id): Path<String>,
 ) -> impl IntoResponse {
     let user = &auth_user.user;
+    // A managed source takes its endpoint and credentials from the admin's
+    // global Exchange config: there is nothing to edit on the row itself.
+    if ews_admin::is_managed_source(&state.pool, &user.id, &source_id).await {
+        return ews_admin::forbidden(auth_user.lang, "sources-managed-no-edit");
+    }
     // Verify ownership and load current values.
-    let source: Option<(String, String, String, Option<String>, String)> = sqlx::query_as(
+    let source: Option<(String, String, String, String, String)> = sqlx::query_as(
         "SELECT cs.name, cs.url, cs.username, cs.auth_type, cs.provider_type
          FROM caldav_sources cs
          JOIN accounts a ON a.id = cs.account_id
@@ -567,23 +699,23 @@ pub(super) async fn edit_source_form(
 
     // OAuth2 sources can't be edited via the basic-auth form; the only
     // useful "edit" is re-running the consent flow.
-    if auth_type.as_deref() == Some("oauth2") {
+    if auth_type == "oauth2" {
         return Redirect::to("/dashboard/sources").into_response();
     }
 
-    let form_url = if provider_type == crate::providers::factory::kinds::PUBLISHED_ICS {
-        ""
-    } else {
-        &url
-    };
+    // The feed's URL is its credential: the form never shows the stored one.
+    let is_published = provider_type == crate::providers::factory::kinds::PUBLISHED_ICS;
     render_source_edit_form(
         &state,
         &auth_user,
         &source_id,
-        &name,
-        form_url,
-        &username,
-        &provider_type,
+        SourceEdit {
+            provider_type: &provider_type,
+            preset: None,
+            name: &name,
+            url: if is_published { "" } else { &url },
+            username: &username,
+        },
         "",
     )
     .into_response()
@@ -600,9 +732,13 @@ pub(super) async fn update_source(
         return resp;
     }
     let user = &auth_user.user;
+    if ews_admin::is_managed_source(&state.pool, &user.id, &source_id).await {
+        return ews_admin::forbidden(auth_user.lang, "sources-managed-no-edit");
+    }
 
     // Confirm the source belongs to this user and grab the existing
     // password (used as fallback when the form leaves it blank).
+    #[allow(clippy::type_complexity)]
     let existing: Option<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT cs.password_enc, cs.auth_type, cs.provider_type
          FROM caldav_sources cs
@@ -630,132 +766,52 @@ pub(super) async fn update_source(
     let username = form.username.trim().to_string();
     let name = form.name.trim().to_string();
 
+    let render_error = |error: &str| {
+        render_source_edit_form(
+            &state,
+            &auth_user,
+            &source_id,
+            SourceEdit {
+                provider_type: &provider_type,
+                preset: form.provider.as_deref(),
+                name: &name,
+                url: &url,
+                username: &username,
+            },
+            error,
+        )
+        .into_response()
+    };
+
     if provider_type == crate::providers::factory::kinds::PUBLISHED_ICS {
-        if name.is_empty() {
-            return render_source_edit_form(
-                &state,
-                &auth_user,
-                &source_id,
-                &form.name,
-                &form.url,
-                "",
-                &provider_type,
-                "Display name is required.",
-            )
-            .into_response();
-        }
-
-        if url.is_empty() {
-            let _ = sqlx::query("UPDATE caldav_sources SET name = ? WHERE id = ?")
-                .bind(&name)
-                .bind(&source_id)
-                .execute(&state.pool)
-                .await;
-            return Redirect::to("/dashboard/sources").into_response();
-        }
-
-        let normalized = match crate::providers::published_ics::validate_subscription_url(&url) {
-            Ok(value) => value,
-            Err(e) => {
-                return render_source_edit_form(
-                    &state,
-                    &auth_user,
-                    &source_id,
-                    &name,
-                    &url,
-                    "",
-                    &provider_type,
-                    &e.to_string(),
-                )
-                .into_response()
-            }
-        };
-        if form.no_test.as_deref() != Some("on") {
-            let provider = crate::providers::published_ics::PublishedIcsProvider::new(&normalized);
-            if let Err(e) = crate::providers::CalendarProvider::check_connection(&provider).await {
-                return render_source_edit_form(
-                    &state,
-                    &auth_user,
-                    &source_id,
-                    &name,
-                    &url,
-                    "",
-                    &provider_type,
-                    &format!("Feed check failed: {}", e),
-                )
-                .into_response();
-            }
-        }
-        let new_enc = match crate::crypto::encrypt_password(&state.secret_key, &normalized) {
-            Ok(value) => value,
-            Err(_) => {
-                return render_error_page(
-                    &state,
-                    &headers,
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong",
-                    "Encryption error.",
-                )
-                .into_response()
-            }
-        };
-        let _ = sqlx::query(
-            "UPDATE caldav_sources SET name = ?, url = ?, username = '', password_enc = ?, last_synced = NULL WHERE id = ?",
-        )
-        .bind(&name)
-        .bind(crate::providers::published_ics::PRIVATE_URL_SENTINEL)
-        .bind(&new_enc)
-        .bind(&source_id)
-        .execute(&state.pool)
-        .await;
-        let _ =
-            sqlx::query("UPDATE calendars SET sync_token = NULL, ctag = NULL WHERE source_id = ?")
-                .bind(&source_id)
-                .execute(&state.pool)
-                .await;
-        let _ = run_sync_for_source(
-            &state.pool,
-            &state.secret_key,
-            &source_id,
-            crate::providers::published_ics::PRIVATE_URL_SENTINEL,
-            "",
-            Some(&new_enc),
-            "published_ics",
-            None,
-            None,
-            &provider_type,
-        )
-        .await;
-        tracing::info!(source_id = %source_id, source_name = %name, user = %auth_user.user.email, "published calendar source updated");
-        return Redirect::to("/dashboard/sources").into_response();
-    }
-
-    if url.is_empty() || username.is_empty() || name.is_empty() {
-        return render_source_edit_form(
+        let skip_test = form.no_test.as_deref() == Some("on");
+        return match update_published_source(
             &state,
-            &auth_user,
-            &source_id,
-            &form.name,
-            &form.url,
-            &form.username,
-            &provider_type,
-            "Name, URL, and username are required.",
-        )
-        .into_response();
-    }
-
-    if let Err(e) = crate::caldav::validate_caldav_url(&url) {
-        return render_source_edit_form(
-            &state,
-            &auth_user,
+            auth_user.lang,
             &source_id,
             &name,
             &url,
-            &username,
-            &provider_type,
-            &e.to_string(),
+            skip_test,
         )
-        .into_response();
+        .await
+        {
+            Ok(()) => {
+                tracing::info!(source_id = %source_id, source_name = %name, user = %auth_user.user.email, "published calendar source updated");
+                Redirect::to("/dashboard/sources").into_response()
+            }
+            Err(PublishedEditError::Refused(message)) => render_error(&message),
+            Err(PublishedEditError::Failed(e)) => {
+                internal_error_response("edit published calendar source", &e)
+            }
+        };
+    }
+
+    if url.is_empty() || username.is_empty() || name.is_empty() {
+        return render_error("Name, URL, and username are required.");
+    }
+
+    if let Err(e) = crate::providers::factory::validate_url(&provider_type, &url) {
+        return render_error(&e.to_string());
     }
 
     // Resolve the password we'll actually use for the test + storage.
@@ -764,76 +820,66 @@ pub(super) async fn update_source(
     // sync will use afterwards.
     let password_changed = !form.password.is_empty();
     let plaintext_password = if password_changed {
-        form.password.clone()
+        zeroize::Zeroizing::new(form.password.clone())
     } else {
         match crate::crypto::decrypt_password(&state.secret_key, &existing_password_enc) {
             Ok(p) => p,
             Err(_) => {
-                return render_error_page(
-                    &state,
-                    &headers,
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong",
-                    "Failed to decrypt stored credentials.",
-                )
-                .into_response()
+                return render_error(&crate::i18n::translate(
+                    auth_user.lang,
+                    "error-decrypt-failed",
+                    None,
+                ));
             }
         }
     };
 
     let skip_test = form.no_test.as_deref() == Some("on");
     if !skip_test {
-        let client = crate::caldav::CaldavClient::new(&url, &username, &plaintext_password);
+        let client = match crate::providers::build_provider(
+            &provider_type,
+            &url,
+            &username,
+            &plaintext_password,
+        ) {
+            Ok(client) => client,
+            Err(e) => return render_error(&e.to_string()),
+        };
         if let Err(e) = client.check_connection().await {
-            let msg = format!("Connection failed: {}. Check the URL and credentials, or check \"Skip connection test\" to save anyway.", e);
-            return render_source_edit_form(
-                &state,
-                &auth_user,
-                &source_id,
-                &name,
-                &url,
-                &username,
-                &provider_type,
-                &msg,
-            )
-            .into_response();
+            return render_error(&tr1(
+                auth_user.lang,
+                "form-error-connection-failed",
+                "error",
+                &e.to_string(),
+            ));
         }
     }
 
-    if password_changed {
-        let new_enc = match crate::crypto::encrypt_password(&state.secret_key, &plaintext_password)
-        {
-            Ok(enc) => enc,
+    let new_enc = if password_changed {
+        match crate::crypto::encrypt_password(&state.secret_key, &plaintext_password) {
+            Ok(enc) => Some(enc),
             Err(_) => {
-                return render_error_page(
-                    &state,
-                    &headers,
-                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Something went wrong",
-                    "Encryption error.",
-                )
-                .into_response()
+                return render_error(&crate::i18n::translate(
+                    auth_user.lang,
+                    "form-error-encryption",
+                    None,
+                ))
             }
-        };
-        let _ = sqlx::query(
-            "UPDATE caldav_sources SET name = ?, url = ?, username = ?, password_enc = ? WHERE id = ?",
-        )
-        .bind(&name)
-        .bind(&url)
-        .bind(&username)
-        .bind(&new_enc)
-        .bind(&source_id)
-        .execute(&state.pool)
-        .await;
+        }
     } else {
-        let _ =
-            sqlx::query("UPDATE caldav_sources SET name = ?, url = ?, username = ? WHERE id = ?")
-                .bind(&name)
-                .bind(&url)
-                .bind(&username)
-                .bind(&source_id)
-                .execute(&state.pool)
-                .await;
+        None
+    };
+    if let Err(e) = crate::commands::source::save_source_edit(
+        &state.pool,
+        &source_id,
+        &name,
+        &url,
+        &username,
+        new_enc.as_deref(),
+    )
+    .await
+    {
+        return internal_error_response("edit calendar source", &e);
     }
 
     tracing::info!(
@@ -841,10 +887,77 @@ pub(super) async fn update_source(
         source_name = %name,
         password_changed = %password_changed,
         user = %auth_user.user.email,
-        "CalDAV source updated"
+        provider = %provider_type, "calendar source updated"
     );
 
     Redirect::to("/dashboard/sources").into_response()
+}
+
+enum PublishedEditError {
+    /// Shown on the form.
+    Refused(String),
+    Failed(anyhow::Error),
+}
+
+/// Rename a published feed and, when `feed_url` is given, replace its link.
+/// A blank one keeps the stored link, which the form cannot show.
+async fn update_published_source(
+    state: &AppState,
+    lang: &str,
+    source_id: &str,
+    name: &str,
+    feed_url: &str,
+    skip_test: bool,
+) -> Result<(), PublishedEditError> {
+    use crate::providers::published_ics::{validate_subscription_url, PRIVATE_URL_SENTINEL};
+    use PublishedEditError::{Failed, Refused};
+
+    if name.is_empty() {
+        return Err(Refused(crate::i18n::translate(
+            lang,
+            "form-error-published-name",
+            None,
+        )));
+    }
+    let feed = match feed_url {
+        "" => None,
+        url => Some(validate_subscription_url(url).map_err(|e| Refused(e.to_string()))?),
+    };
+    if let Some(feed) = feed.as_deref().filter(|_| !skip_test) {
+        let kind = crate::providers::factory::kinds::PUBLISHED_ICS;
+        let provider = crate::providers::build_provider(kind, "", "", feed).map_err(Failed)?;
+        provider.check_connection().await.map_err(|e| {
+            Refused(tr1(
+                lang,
+                "form-error-published-check",
+                "error",
+                &e.to_string(),
+            ))
+        })?;
+    }
+    let encrypted = feed
+        .as_deref()
+        .map(|feed| crate::crypto::encrypt_password(&state.secret_key, feed))
+        .transpose()
+        .map_err(Failed)?;
+    crate::commands::source::save_source_edit(
+        &state.pool,
+        source_id,
+        name,
+        PRIVATE_URL_SENTINEL,
+        "",
+        encrypted.as_deref(),
+    )
+    .await
+    .map_err(Failed)?;
+    if encrypted.is_some() && !skip_test {
+        // A failed fetch is recorded on the source and shown on the page.
+        if let Err(e) = run_sync_for_source(&state.pool, &state.secret_key, source_id, false).await
+        {
+            tracing::warn!(%source_id, error = %e, "could not sync an edited published calendar");
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn remove_source(
@@ -858,9 +971,15 @@ pub(super) async fn remove_source(
         return resp;
     }
     let user = &auth_user.user;
+    // Only an admin may remove a source the global Exchange config
+    // provisioned; otherwise a user could drop the central link.
+    if user.role != "admin" && ews_admin::is_managed_source(&state.pool, &user.id, &source_id).await
+    {
+        return ews_admin::forbidden(auth_user.lang, "sources-managed-no-remove");
+    }
 
     // Verify source belongs to this user before deleting
-    let _ = sqlx::query(
+    let removed = sqlx::query(
         "DELETE FROM caldav_sources WHERE id = ? AND account_id IN (SELECT id FROM accounts WHERE user_id = ?)",
     )
     .bind(&source_id)
@@ -868,9 +987,23 @@ pub(super) async fn remove_source(
     .execute(&state.pool)
     .await;
 
-    tracing::info!(source_id = %source_id, user = %auth_user.user.email, "CalDAV source removed");
+    if let Err(e) = require_source_write(removed) {
+        return internal_error_response("remove calendar source", &e);
+    }
+
+    tracing::info!(source_id = %source_id, user = %auth_user.user.email, "calendar source removed");
 
     Redirect::to("/dashboard/sources").into_response()
+}
+
+fn source_not_found(state: &AppState, lang: &str) -> Response {
+    render_error_page_keys_in(
+        state,
+        lang,
+        axum::http::StatusCode::NOT_FOUND,
+        "error-title-not-found",
+        "error-source-not-found",
+    )
 }
 
 pub(super) async fn test_source(
@@ -917,43 +1050,109 @@ pub(super) async fn test_source(
         provider_type,
     ) = match source {
         Some(s) => s,
-        None => {
-            return render_error_page(
-                &state,
-                &headers,
-                axum::http::StatusCode::NOT_FOUND,
-                "Calendar source not found",
-                "Source not found.",
-            )
-            .into_response()
-        }
+        None => return source_not_found(&state, auth_user.lang),
     };
 
     let label = crate::providers::factory::label(&provider_type);
 
-    let result = match crate::providers::build_provider_for_source(
+    // EWS sources go through the provider trait; CalDAV (basic or OAuth2) keeps
+    // the existing CaldavClient path so OAuth2 refresh + ctag stay intact.
+    let result = if provider_type == crate::providers::factory::kinds::MICROSOFT {
+        match crate::microsoft_oauth::build_provider_for_source(
+            &state.pool,
+            &state.secret_key,
+            &source_id,
+        )
+        .await
+        {
+            Ok(client) => match client.check_connection().await {
+                Ok(true) => {
+                    crate::i18n::translate(auth_user.lang, "source-test-microsoft-ok", None)
+                }
+                _ => crate::i18n::translate(auth_user.lang, "source-test-microsoft-failed", None),
+            },
+            Err(_) => {
+                crate::i18n::translate(auth_user.lang, "source-test-microsoft-credentials", None)
+            }
+        }
+    } else if let Some(provider) = crate::providers::factory::snapshot_provider(
         &state.pool,
         &state.secret_key,
         &source_id,
         &provider_type,
-        &url,
-        &username,
         password_enc.as_deref(),
-        &auth_type,
-        access_token_enc.as_deref(),
-        token_expires_at.as_deref(),
     )
     .await
     {
-        Ok(client) => match client.check_connection().await {
-            Ok(true) => format!("'{}' — connection OK ({}).", name, label),
+        match provider {
+            Ok(client) => match client.check_connection().await {
+                Ok(_) => format!("'{}' — connection OK ({}).", name, label),
+                Err(e) => format!("'{}' — connection failed: {}", name, e),
+            },
+            Err(e) => format!("'{}' — could not build provider: {}", name, e),
+        }
+    } else if provider_type == crate::providers::factory::kinds::EWS {
+        let provider = crate::ews::global::provider_for_source(
+            &state.pool,
+            &state.secret_key,
+            &source_id,
+            &url,
+            &username,
+            password_enc.as_deref(),
+        )
+        .await;
+        match provider {
+            Ok(None) => crate::i18n::translate(
+                auth_user.lang,
+                crate::ews::global::idle_reason(&state.pool, &state.secret_key, &source_id)
+                    .await
+                    .unwrap_or("sources-managed-global-disabled"),
+                None,
+            ),
+            Ok(Some(client)) => match client.check_connection().await {
+                Ok(true) => format!("'{}' — connection OK ({}).", name, label),
+                Ok(false) => format!(
+                    "'{}' — connected but {} features not explicitly advertised. Sync may still work.",
+                    name, label,
+                ),
+                Err(e) => format!("'{}' — connection failed: {}", name, e),
+            },
+            Err(e) => format!("'{}' — could not build provider: {}", name, e),
+        }
+    } else {
+        let client = match crate::oauth2_caldav::build_client_for_source(
+            &state.pool,
+            &state.secret_key,
+            &source_id,
+            &url,
+            &auth_type,
+            &username,
+            password_enc.as_deref(),
+            access_token_enc.as_deref(),
+            token_expires_at.as_deref(),
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(%source_id, error = %format!("{e:#}"), "could not load calendar source credentials");
+                return render_error_page_in(
+                    &state,
+                    auth_user.lang,
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    &name,
+                    &crate::i18n::translate(auth_user.lang, "error-decrypt-failed", None),
+                );
+            }
+        };
+        match client.check_connection().await {
+            Ok(true) => format!("'{}' — connection OK, CalDAV supported.", name),
             Ok(false) => format!(
-                "'{}' — connected but {} features not explicitly advertised. Sync may still work.",
-                name, label,
+                "'{}' — connected but CalDAV not explicitly detected. Sync may still work.",
+                name
             ),
             Err(e) => format!("'{}' — connection failed: {}", name, e),
-        },
-        Err(e) => format!("'{}' — could not build provider: {}", name, e),
+        }
     };
 
     // Return a simple page with back link
@@ -981,53 +1180,73 @@ pub(super) async fn test_source(
     .into_response()
 }
 
-/// Runs sync for a persisted source, including OAuth token refresh.
+/// How long the dashboard's Sync button waits for a sync of the same source
+/// already running before it says so instead.
+const SYNC_BUTTON_WAIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(300)
+} else {
+    std::time::Duration::from_secs(20)
+};
+
+/// Read credentials and clear markers only after the previous sync has
+/// finished. Otherwise it can restore a ctag just before a forced fetch.
 async fn run_sync_for_source(
     pool: &SqlitePool,
     key: &[u8; 32],
     source_id: &str,
-    url: &str,
-    username: &str,
-    password_enc: Option<&str>,
-    auth_type: &str,
-    access_token_enc: Option<&str>,
-    token_expires_at: Option<&str>,
-    provider_type: &str,
-) -> (Vec<String>, usize) {
-    // Same dispatch as the background and CLI syncs, so a failure here
-    // (including credentials that no longer work) is recorded on the source
-    // too. A calendar that failed to fetch fails the sync, so "Sync
-    // complete." is only shown when every calendar synced (#162).
+    force: bool,
+) -> Result<(Vec<String>, usize), sqlx::Error> {
+    let lock = crate::commands::sync::source_lock(source_id).await;
+    let Ok(_guard) = tokio::time::timeout(SYNC_BUTTON_WAIT, lock.lock_owned()).await else {
+        return Ok((
+            vec![
+                "Sync not started: this source is still being synced. Try again in a minute."
+                    .to_string(),
+            ],
+            0,
+        ));
+    };
+    let (url, username, password, auth, access, expires, provider):
+        (String, String, Option<String>, String, Option<String>, Option<String>, String) =
+        sqlx::query_as("SELECT url, username, password_enc, auth_type, access_token_enc, token_expires_at, provider_type
+                        FROM caldav_sources WHERE id = ?")
+            .bind(source_id).fetch_one(pool).await?;
+    if force {
+        sqlx::query("UPDATE calendars SET sync_token = NULL, ctag = NULL WHERE source_id = ?")
+            .bind(source_id)
+            .execute(pool)
+            .await?;
+    }
     match crate::commands::sync::sync_one_source(
         pool,
         key,
         source_id,
-        url,
-        username,
-        password_enc,
-        auth_type,
-        access_token_enc,
-        token_expires_at,
-        provider_type,
+        &url,
+        &username,
+        password.as_deref(),
+        &auth,
+        access.as_deref(),
+        expires.as_deref(),
+        &provider,
     )
     .await
     {
         Ok(()) => {
-            let cal_count: i64 =
+            let count: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM calendars WHERE source_id = ?")
                     .bind(source_id)
                     .fetch_one(pool)
-                    .await
-                    .unwrap_or(0);
-            (vec!["Sync complete.".to_string()], cal_count as usize)
+                    .await?;
+            Ok((vec!["Sync complete.".to_string()], count as usize))
         }
-        Err(e) => (vec![format!("Sync failed: {}", e)], 0),
+        Err(e) => Ok((vec![format!("Sync failed: {}", e)], 0)),
     }
 }
 
 /// Run discovery + sync for a freshly-created source with plaintext password.
-/// Dispatches on `provider_type`: non-CalDAV backends go through the generic
-/// provider path; CalDAV retains its protocol-specific sync flow.
+/// Dispatches on `provider_type`: EWS and published feeds go through the
+/// trait-based path, CalDAV reuses the existing `CaldavClient` +
+/// `sync_source` flow.
 async fn run_sync(
     pool: &SqlitePool,
     key: &[u8; 32],
@@ -1037,15 +1256,22 @@ async fn run_sync(
     username: &str,
     password: &str,
 ) -> (Vec<String>, usize) {
+    // A new source: nothing else syncs it yet, but the lock keeps that true.
+    let lock = crate::commands::sync::source_lock(source_id).await;
+    let _guard = lock.lock().await;
     if provider_type != crate::providers::factory::kinds::CALDAV {
         let provider =
             match crate::providers::build_provider(provider_type, url, username, password) {
                 Ok(p) => p,
                 Err(e) => return (vec![format!("Could not build provider: {}", e)], 0),
             };
-        match crate::commands::sync::sync_provider_source(pool, key, provider.as_ref(), source_id)
-            .await
-        {
+        let synced = if provider_type == crate::providers::factory::kinds::EWS {
+            crate::commands::sync::sync_ews_source(pool, key, provider.as_ref(), source_id).await
+        } else {
+            crate::commands::sync::sync_provider_source(pool, key, provider.as_ref(), source_id)
+                .await
+        };
+        match synced {
             Ok(()) => {
                 let cal_count: i64 =
                     sqlx::query_scalar("SELECT COUNT(*) FROM calendars WHERE source_id = ?")
@@ -1084,80 +1310,7 @@ pub(super) async fn force_sync_source(
     if let Err(resp) = verify_csrf_token(&headers, &csrf._csrf) {
         return resp;
     }
-    let user = &auth_user.user;
-
-    // Verify ownership
-    let source: Option<(
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
-        "SELECT cs.id, cs.url, cs.username, cs.password_enc, cs.auth_type, cs.access_token_enc, cs.token_expires_at, cs.provider_type
-         FROM caldav_sources cs JOIN accounts a ON a.id = cs.account_id
-         WHERE cs.id = ? AND a.user_id = ?",
-    )
-    .bind(&source_id)
-    .bind(&user.id)
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
-
-    let (
-        sid,
-        url,
-        username,
-        password_enc,
-        auth_type,
-        access_token_enc,
-        token_expires_at,
-        provider_type,
-    ) = match source {
-        Some(s) => s,
-        None => {
-            return render_error_page_keys_in(
-                &state,
-                auth_user.lang,
-                axum::http::StatusCode::NOT_FOUND,
-                "error-title-not-found",
-                "error-source-not-found",
-            )
-        }
-    };
-
-    // Clear sync tokens to force a full fetch (same as `calrs sync --full`)
-    let _ = sqlx::query("UPDATE calendars SET sync_token = NULL, ctag = NULL WHERE source_id = ?")
-        .bind(&sid)
-        .execute(&state.pool)
-        .await;
-
-    tracing::info!(source_id = %sid, "force full resync triggered from dashboard");
-
-    let name: String = sqlx::query_scalar("SELECT name FROM caldav_sources WHERE id = ?")
-        .bind(&sid)
-        .fetch_one(&state.pool)
-        .await
-        .unwrap_or_else(|_| "Source".to_string());
-
-    let (messages, _) = run_sync_for_source(
-        &state.pool,
-        &state.secret_key,
-        &sid,
-        &url,
-        &username,
-        password_enc.as_deref(),
-        &auth_type,
-        access_token_enc.as_deref(),
-        token_expires_at.as_deref(),
-        &provider_type,
-    )
-    .await;
-
-    render_sync_result(&state, &auth_user, &name, &messages).into_response()
+    sync_from_dashboard(&state, &auth_user, &source_id, true).await
 }
 
 pub(super) async fn sync_source(
@@ -1170,78 +1323,38 @@ pub(super) async fn sync_source(
     if let Err(resp) = verify_csrf_token(&headers, &csrf._csrf) {
         return resp;
     }
-    let user = &auth_user.user;
+    sync_from_dashboard(&state, &auth_user, &source_id, false).await
+}
 
-    let source: Option<(
-        String,
-        String,
-        String,
-        Option<String>,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        String,
-    )> = sqlx::query_as(
-        "SELECT cs.id, cs.url, cs.username, cs.password_enc, cs.name, cs.auth_type, cs.access_token_enc, cs.token_expires_at, cs.provider_type
-         FROM caldav_sources cs
-         JOIN accounts a ON a.id = cs.account_id
-         WHERE cs.id = ? AND a.user_id = ?",
-    )
-    .bind(&source_id)
-    .bind(&user.id)
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
-
-    let (
-        sid,
-        url,
-        username,
-        password_enc,
-        name,
-        auth_type,
-        access_token_enc,
-        token_expires_at,
-        provider_type,
-    ) = match source {
-        Some(s) => s,
-        None => {
-            return render_error_page_keys_in(
-                &state,
-                auth_user.lang,
-                axum::http::StatusCode::NOT_FOUND,
-                "error-title-not-found",
-                "error-source-not-found",
-            )
-        }
+async fn sync_from_dashboard(
+    state: &AppState,
+    auth_user: &crate::auth::AuthUser,
+    sid: &str,
+    force: bool,
+) -> Response {
+    let Some((name, _)) = owned_source(&state.pool, sid, &auth_user.user.id).await else {
+        return source_not_found(state, auth_user.lang);
     };
-
-    tracing::info!(source_id = %sid, "calendar sync triggered from dashboard");
-
-    let (messages, calendar_count) = run_sync_for_source(
-        &state.pool,
-        &state.secret_key,
-        &sid,
-        &url,
-        &username,
-        password_enc.as_deref(),
-        &auth_type,
-        access_token_enc.as_deref(),
-        token_expires_at.as_deref(),
-        &provider_type,
-    )
-    .await;
+    tracing::info!(source_id = %sid, force, "calendar sync triggered from dashboard");
+    let (messages, calendar_count) =
+        match run_sync_for_source(&state.pool, &state.secret_key, sid, force).await {
+            Ok(result) => result,
+            Err(e) => return internal_error_response("sync calendar source", &e),
+        };
+    if force {
+        return render_sync_result(state, auth_user, &name, &messages).into_response();
+    }
 
     // If write_calendar_href is not yet configured and we found calendars,
     // redirect to the write-calendar setup page (onboarding flow).
-    let write_href: Option<String> =
-        sqlx::query_scalar("SELECT write_calendar_href FROM caldav_sources WHERE id = ?")
-            .bind(&sid)
-            .fetch_optional(&state.pool)
-            .await
-            .unwrap_or(None)
-            .flatten();
+    let (provider_type, write_href): (String, Option<String>) = sqlx::query_as(
+        "SELECT provider_type, write_calendar_href FROM caldav_sources WHERE id = ?",
+    )
+    .bind(sid)
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap_or(None)
+    .unwrap_or_default();
 
     if crate::providers::factory::supports_write_back(&provider_type)
         && write_href.is_none()
@@ -1256,7 +1369,7 @@ pub(super) async fn sync_source(
         .into_response();
     }
 
-    render_sync_result(&state, &auth_user, &name, &messages).into_response()
+    render_sync_result(state, auth_user, &name, &messages).into_response()
 }
 
 fn render_sync_result(
@@ -1302,8 +1415,8 @@ pub(super) async fn setup_write_calendar(
     let user = &auth_user.user;
 
     // Fetch source name and verify ownership
-    let source: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT cs.id, cs.name, cs.provider_type FROM caldav_sources cs
+    let source: Option<(String, String)> = sqlx::query_as(
+        "SELECT cs.provider_type, cs.name FROM caldav_sources cs
          JOIN accounts a ON a.id = cs.account_id
          WHERE cs.id = ? AND a.user_id = ?",
     )
@@ -1313,20 +1426,16 @@ pub(super) async fn setup_write_calendar(
     .await
     .unwrap_or(None);
 
-    let (_sid, source_name, provider_type) = match source {
-        Some(s) => s,
-        None => return Redirect::to("/dashboard/sources").into_response(),
+    let source_name = match source {
+        Some((kind, name)) if crate::providers::factory::supports_write_back(&kind) => name,
+        _ => return Redirect::to("/dashboard/sources").into_response(),
     };
-
-    if !crate::providers::factory::supports_write_back(&provider_type) {
-        return Redirect::to("/dashboard/sources").into_response();
-    }
 
     // Get calendars for this source, sorted by event count (most events first)
     let calendars: Vec<(String, Option<String>, Option<String>, i64)> = sqlx::query_as(
         "SELECT c.href, c.display_name, c.color,
                 (SELECT COUNT(*) FROM events e WHERE e.calendar_id = c.id) as event_count
-         FROM calendars c WHERE c.source_id = ?
+         FROM calendars c WHERE c.source_id = ? AND c.read_only = 0
          ORDER BY event_count DESC, c.display_name",
     )
     .bind(&source_id)
@@ -1387,8 +1496,8 @@ pub(super) async fn set_write_calendar(
     let user = &auth_user.user;
 
     // Verify source belongs to this user
-    let owned: Option<(String, String)> = sqlx::query_as(
-        "SELECT cs.id, cs.provider_type FROM caldav_sources cs
+    let owned: Option<(String,)> = sqlx::query_as(
+        "SELECT cs.provider_type FROM caldav_sources cs
          JOIN accounts a ON a.id = cs.account_id
          WHERE cs.id = ? AND a.user_id = ?",
     )
@@ -1398,36 +1507,96 @@ pub(super) async fn set_write_calendar(
     .await
     .unwrap_or(None);
 
-    let Some((_id, provider_type)) = owned else {
+    let Some((provider_type,)) = owned else {
         return Redirect::to("/dashboard/sources").into_response();
     };
-
-    if !crate::providers::factory::supports_write_back(&provider_type) {
-        let _ = sqlx::query("UPDATE caldav_sources SET write_calendar_href = NULL WHERE id = ?")
-            .bind(&source_id)
-            .execute(&state.pool)
-            .await;
-        return Redirect::to("/dashboard/sources").into_response();
-    }
 
     let href = if form.calendar_href.is_empty() {
         None
     } else {
         Some(form.calendar_href)
     };
-
-    let _ = sqlx::query("UPDATE caldav_sources SET write_calendar_href = ? WHERE id = ?")
-        .bind(&href)
+    // A destination must be one of this source's calendars that the account
+    // can write to; an empty one turns write-back off. A refusal says so.
+    if href.is_some() {
+        let writable: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM calendars WHERE source_id = ? AND href = ? AND read_only = 0)",
+        )
         .bind(&source_id)
-        .execute(&state.pool)
-        .await;
+        .bind(&href)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(false);
+        if !writable || !crate::providers::factory::supports_write_back(&provider_type) {
+            tracing::info!(source_id = %source_id, "write calendar refused: not a writable calendar of the source");
+            return Redirect::to("/dashboard/sources?error=write-calendar").into_response();
+        }
+    }
+
+    // A mailbox edit or a refresh may remove the calendar between the
+    // form check and the write. Never reinstall a stale destination.
+    let saved = sqlx::query(
+        "UPDATE caldav_sources SET write_calendar_href = ?1 WHERE id = ?2 AND
+         (?1 IS NULL OR EXISTS (SELECT 1 FROM calendars WHERE source_id = ?2 AND href = ?1 AND read_only = 0))",
+    )
+    .bind(&href).bind(&source_id).execute(&state.pool).await;
+
+    if let Err(e) = require_source_write(saved) {
+        return internal_error_response("save write calendar", &e);
+    }
 
     tracing::info!(source_id = %source_id, "write calendar configured");
 
     Redirect::to("/dashboard/sources").into_response()
 }
 
+/// Save the "Bookings by meeting" choices of the sources page (#47): one
+/// `et_<event type id>` field per event type, holding a calendar id or empty
+/// for the source setting. Every choice is checked before any is saved: the
+/// user must host the event type and own the calendar.
+pub(super) async fn save_write_destinations(
+    State(state): State<Arc<AppState>>,
+    auth_user: crate::auth::AuthUser,
+    headers: HeaderMap,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> impl IntoResponse {
+    let csrf = fields
+        .iter()
+        .find(|(name, _)| name == "_csrf")
+        .map(|(_, value)| value.clone());
+    if let Err(resp) = verify_csrf_token(&headers, &csrf) {
+        return resp;
+    }
+    let user_id = &auth_user.user.id;
+    let choices: Vec<(&str, &str)> = fields
+        .iter()
+        .filter_map(|(name, value)| Some((name.strip_prefix("et_")?, value.trim())))
+        .collect();
+    match set_destinations(&state.pool, user_id, &choices).await {
+        Ok(true) => {
+            Redirect::to("/dashboard/sources?destinations=saved#destinations").into_response()
+        }
+        Ok(false) => {
+            tracing::warn!(%user_id, "write destination refused");
+            Redirect::to("/dashboard/sources?destinations=refused#destinations").into_response()
+        }
+        Err(e) => internal_error_response("saving write destinations", &e),
+    }
+}
+
 // --- Google Calendar OAuth2 connect flow ---
+
+/// The error card for a failed connection step. `message` is already
+/// translated, and the template escapes what it quotes.
+fn google_failure(
+    state: &AppState,
+    lang: &str,
+    status: axum::http::StatusCode,
+    message: &str,
+) -> Response {
+    let title = crate::i18n::translate(lang, "google-error-heading", None);
+    render_error_page_in(state, lang, status, &title, message)
+}
 
 pub(super) async fn google_connect(
     State(state): State<Arc<AppState>>,
@@ -1444,18 +1613,23 @@ pub(super) async fn google_connect(
     let client_id = match creds.and_then(|(id, _)| id).filter(|s| !s.is_empty()) {
         Some(id) => id,
         None => {
-            return render_error_page_no_headers(&state, axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Google Calendar unavailable", "Google Calendar integration is not configured. Ask your administrator to set up Google OAuth2 credentials in the admin panel.").into_response();
+            return google_failure(
+                &state,
+                auth_user.lang,
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                &crate::i18n::translate(auth_user.lang, "google-error-not-configured", None),
+            );
         }
     };
 
     let base_url = crate::settings::base_url().unwrap_or_default();
     if base_url.is_empty() {
-        return Html(
-            "The public base URL is not configured. Set it in the deployment environment or in \
-             the admin panel under System settings before using OAuth2 flows."
-                .to_string(),
-        )
-        .into_response();
+        return google_failure(
+            &state,
+            auth_user.lang,
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            &crate::i18n::translate(auth_user.lang, "google-error-no-base-url", None),
+        );
     }
 
     let redirect_uri = format!(
@@ -1501,17 +1675,15 @@ pub(super) async fn google_callback(
     Query(query): Query<GoogleCallbackQuery>,
 ) -> impl IntoResponse {
     // Check for errors from Google
-    // Cascade: every failure here renders the styled error card with a real
-    // status. Its template auto-escapes, so echoed text (the query-string
-    // `error`, provider error messages) cannot carry markup (upstream #299).
     if let Some(error) = &query.error {
-        return render_error_page_no_headers(
+        // `error` comes from the query string: anyone can put markup in it.
+        // The error card's template escapes it.
+        return google_failure(
             &state,
+            auth_user.lang,
             axum::http::StatusCode::BAD_REQUEST,
-            "Authorization failed",
-            &format!("Google authorization failed: {error}"),
-        )
-        .into_response();
+            &tr1(auth_user.lang, "google-error-authorization", "error", error),
+        );
     }
 
     // Verify CSRF state
@@ -1521,13 +1693,12 @@ pub(super) async fn google_callback(
         .unwrap_or_default();
     let query_state = query.state.unwrap_or_default();
     if stored_state.is_empty() || stored_state != query_state {
-        return render_error_page_no_headers(
+        return google_failure(
             &state,
+            auth_user.lang,
             axum::http::StatusCode::BAD_REQUEST,
-            "Authorization failed",
-            "Invalid state parameter. Please try again.",
-        )
-        .into_response();
+            &crate::i18n::translate(auth_user.lang, "error-oauth-invalid-state", None),
+        );
     }
 
     // Cross-tab defense-in-depth: the user cookie set at /connect must match
@@ -1543,25 +1714,23 @@ pub(super) async fn google_callback(
             cookie_user = %stored_user,
             "Google OAuth2 callback: user cookie missing or does not match session"
         );
-        return render_error_page_no_headers(
+        return google_failure(
             &state,
+            auth_user.lang,
             axum::http::StatusCode::BAD_REQUEST,
-            "Authorization failed",
             "Session changed during Google authorization. Please start the connect flow again.",
-        )
-        .into_response();
+        );
     }
 
     let code = match query.code {
         Some(c) => c,
         None => {
-            return render_error_page_no_headers(
+            return google_failure(
                 &state,
+                auth_user.lang,
                 axum::http::StatusCode::BAD_REQUEST,
-                "Authorization failed",
-                "No authorization code received.",
+                &crate::i18n::translate(auth_user.lang, "error-oauth-no-code", None),
             )
-            .into_response()
         }
     };
 
@@ -1576,13 +1745,12 @@ pub(super) async fn google_callback(
     let (client_id, client_secret_enc) = match creds {
         Some(c) => c,
         None => {
-            return render_error_page_no_headers(
+            return google_failure(
                 &state,
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "Google Calendar unavailable",
-                "Google OAuth2 not configured.",
+                auth_user.lang,
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                &crate::i18n::translate(auth_user.lang, "error-oauth-not-configured", None),
             )
-            .into_response()
         }
     };
 
@@ -1612,13 +1780,17 @@ pub(super) async fn google_callback(
         {
             Ok(t) => t,
             Err(e) => {
-                return render_error_page_no_headers(
+                return google_failure(
                     &state,
+                    auth_user.lang,
                     axum::http::StatusCode::BAD_GATEWAY,
-                    "Authorization failed",
-                    &format!("Token exchange failed: {e}"),
+                    &tr1(
+                        auth_user.lang,
+                        "google-error-token-exchange",
+                        "error",
+                        &e.to_string(),
+                    ),
                 )
-                .into_response();
             }
         };
 
@@ -1627,13 +1799,17 @@ pub(super) async fn google_callback(
     let google_email = match crate::oauth2_caldav::fetch_google_email(&access_token).await {
         Ok(e) => e,
         Err(e) => {
-            return render_error_page_no_headers(
+            return google_failure(
                 &state,
+                auth_user.lang,
                 axum::http::StatusCode::BAD_GATEWAY,
-                "Authorization failed",
-                &format!("Failed to fetch Google account email: {e}"),
-            )
-            .into_response();
+                &tr1(
+                    auth_user.lang,
+                    "google-error-account-email",
+                    "error",
+                    &e.to_string(),
+                ),
+            );
         }
     };
     let caldav_url = crate::oauth2_caldav::google_caldav_url_for_email(&google_email);
@@ -1655,107 +1831,54 @@ pub(super) async fn google_callback(
     let account_id = match account {
         Some((id,)) => id,
         None => {
-            return render_error_page_no_headers(
+            return google_failure(
                 &state,
+                auth_user.lang,
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong",
-                "No scheduling account found.",
+                &crate::i18n::translate(auth_user.lang, "error-no-scheduling-account", None),
             )
-            .into_response()
         }
     };
 
     // Encrypt tokens
     let access_token_enc = match crate::crypto::encrypt_password(&state.secret_key, &access_token) {
         Ok(enc) => enc,
-        Err(_) => {
-            return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong",
-                "Encryption error.",
-            )
-            .into_response()
-        }
+        Err(e) => return internal_error_response("encrypt Google credentials", &e),
     };
     let refresh_token_enc = match crate::crypto::encrypt_password(&state.secret_key, &refresh_token)
     {
         Ok(enc) => enc,
-        Err(_) => {
-            return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong",
-                "Encryption error.",
-            )
-            .into_response()
-        }
+        Err(e) => return internal_error_response("encrypt Google credentials", &e),
     };
-    let expires_at = chrono::Utc::now() + chrono::Duration::seconds(expires_in);
-
-    // Reconnecting to a Google account that is already linked must refresh the
-    // existing source's tokens, not create a duplicate. A Google CalDAV source
-    // is uniquely identified by (account, google account email) — encoded in the
-    // per-user caldav_url — so match on that before deciding insert vs. update.
-    let existing_source: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM caldav_sources WHERE account_id = ? AND auth_type = 'oauth2' AND oauth2_provider = 'google' AND url = ? LIMIT 1",
-    )
-    .bind(&account_id)
-    .bind(&caldav_url)
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
-
-    let source_id = match existing_source {
-        Some((id,)) => {
-            // Reconnect: refresh the stored tokens on the existing source.
-            let _ = sqlx::query(
-                "UPDATE caldav_sources SET access_token_enc = ?, refresh_token_enc = ?, token_expires_at = ? WHERE id = ?",
-            )
-            .bind(&access_token_enc)
-            .bind(&refresh_token_enc)
-            .bind(expires_at.to_rfc3339())
-            .bind(&id)
-            .execute(&state.pool)
-            .await;
-            tracing::info!(user = %auth_user.user.email, google_email = %google_email, "Google Calendar source reconnected via OAuth2");
-            id
-        }
-        None => {
-            // First-time connect: create the CalDAV source.
-            let source_id = uuid::Uuid::new_v4().to_string();
-            let _ = sqlx::query(
-                "INSERT INTO caldav_sources (id, account_id, name, url, username, auth_type, oauth2_provider, access_token_enc, refresh_token_enc, token_expires_at)
-                 VALUES (?, ?, 'Google Calendar', ?, ?, 'oauth2', 'google', ?, ?, ?)",
-            )
-            .bind(&source_id)
-            .bind(&account_id)
-            .bind(&caldav_url)
-            .bind(&google_email)
-            .bind(&access_token_enc)
-            .bind(&refresh_token_enc)
-            .bind(expires_at.to_rfc3339())
-            .execute(&state.pool)
-            .await;
-            tracing::info!(user = %auth_user.user.email, google_email = %google_email, "Google Calendar source added via OAuth2");
-            source_id
-        }
-    };
-
-    // Auto-sync
-    let (_, calendar_count) = run_sync_for_source(
+    let expires_at = (chrono::Utc::now() + chrono::Duration::seconds(expires_in)).to_rfc3339();
+    // Only start the first sync once the credentials have been saved (#481).
+    let source_id = match save_google_source(
         &state.pool,
-        &state.secret_key,
-        &source_id,
-        &caldav_url,
+        &account_id,
         &google_email,
-        None,
-        "oauth2",
-        Some(&access_token_enc),
-        Some(&expires_at.to_rfc3339()),
-        crate::providers::factory::kinds::CALDAV,
+        &caldav_url,
+        GoogleTokens {
+            access_enc: &access_token_enc,
+            refresh_enc: &refresh_token_enc,
+            expires_at: &expires_at,
+        },
+        ews_admin::source_lockdown(&state, &auth_user).await,
+        auth_user.lang,
     )
-    .await;
+    .await
+    {
+        Ok(id) => id,
+        Err(response) => return *response,
+    };
+
+    let calendar_count =
+        match run_sync_for_source(&state.pool, &state.secret_key, &source_id, false).await {
+            Ok((_, count)) => count,
+            Err(e) => {
+                tracing::warn!(%source_id, error = %e, "could not start Google calendar sync");
+                0
+            }
+        };
 
     // Clear transient cookies. The browser only honors removal of
     // __Host-prefixed cookies when the Set-Cookie also has Secure and Path=/,
@@ -1783,287 +1906,237 @@ pub(super) async fn google_callback(
     (headers, redirect).into_response()
 }
 
-// --- Microsoft 365 Calendar OAuth2 connect flow ---
-
-pub(super) async fn microsoft_connect(
-    State(state): State<Arc<AppState>>,
-    auth_user: crate::auth::AuthUser,
-) -> impl IntoResponse {
-    let config: Option<(Option<String>, Option<String>, String)> = sqlx::query_as(
-        "SELECT microsoft_oauth2_client_id, microsoft_oauth2_client_secret, microsoft_oauth2_tenant FROM auth_config LIMIT 1",
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
-    let (client_id, tenant) = match config {
-        Some((Some(client_id), Some(secret), tenant))
-            if !client_id.is_empty() && !secret.is_empty() =>
-        {
-            (client_id, tenant)
-        }
-        _ => {
-            return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "Microsoft 365 unavailable",
-                "Microsoft 365 calendar integration is not configured. Ask your administrator to add the Entra application credentials.",
-            )
-            .into_response()
-        }
-    };
-    let base_url = crate::settings::base_url().unwrap_or_default();
-    if base_url.is_empty() {
-        return render_error_page_no_headers(
-            &state,
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "Microsoft 365 unavailable",
-            "The public base URL must be configured before using OAuth2.",
-        )
-        .into_response();
-    }
-    let redirect_uri = format!(
-        "{}/dashboard/sources/microsoft/callback",
-        base_url.trim_end_matches('/')
-    );
-    let csrf_state = uuid::Uuid::new_v4().to_string();
-    let auth_url = match crate::microsoft_graph::build_auth_url(
-        &client_id,
-        &tenant,
-        &redirect_uri,
-        &csrf_state,
-    ) {
-        Ok(url) => url,
-        Err(e) => return internal_error_response("build Microsoft authorization URL", &e),
-    };
-
-    let cookie_opts = "; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600";
-    let mut headers = HeaderMap::new();
-    headers.append(
-        axum::http::header::SET_COOKIE,
-        format!("__Host-calrs_microsoft_state={}{}", csrf_state, cookie_opts)
-            .parse()
-            .unwrap(),
-    );
-    headers.append(
-        axum::http::header::SET_COOKIE,
-        format!(
-            "__Host-calrs_microsoft_user={}{}",
-            auth_user.user.id, cookie_opts
-        )
-        .parse()
-        .unwrap(),
-    );
-    (headers, Redirect::to(&auth_url)).into_response()
+pub(super) struct GoogleTokens<'a> {
+    pub(super) access_enc: &'a str,
+    pub(super) refresh_enc: &'a str,
+    pub(super) expires_at: &'a str,
 }
 
-pub(super) async fn microsoft_callback(
+pub(super) async fn save_google_source(
+    pool: &SqlitePool,
+    account_id: &str,
+    google_email: &str,
+    caldav_url: &str,
+    tokens: GoogleTokens<'_>,
+    creation_blocked: Option<Response>,
+    lang: &str,
+) -> Result<String, Box<Response>> {
+    let save_error = |error: sqlx::Error| {
+        tracing::error!(%account_id, %error, "could not save Google Calendar credentials");
+        Box::new(
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                Html(static_error_html(
+                    &crate::i18n::translate(lang, "google-error-heading", None),
+                    &tr1(
+                        lang,
+                        "admin-resource-credentials-failed",
+                        "error",
+                        &crate::i18n::translate(lang, "auth-error-internal", None),
+                    ),
+                )),
+            )
+                .into_response(),
+        )
+    };
+
+    // The per-user CalDAV URL identifies the linked Google account. Only a
+    // successful lookup with no match permits creating a new source.
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM caldav_sources WHERE account_id = ? AND auth_type = 'oauth2' AND oauth2_provider = 'google' AND url = ? LIMIT 1",
+    )
+    .bind(account_id)
+    .bind(caldav_url)
+    .fetch_optional(pool)
+    .await
+    .map_err(save_error)?;
+
+    let (source_id, result) = if let Some(id) = existing {
+        let result = sqlx::query(
+            "UPDATE caldav_sources SET access_token_enc = ?, refresh_token_enc = ?, token_expires_at = ?
+             WHERE id = ? AND account_id = ? AND auth_type = 'oauth2' AND oauth2_provider = 'google' AND url = ?",
+        )
+        .bind(tokens.access_enc)
+        .bind(tokens.refresh_enc)
+        .bind(tokens.expires_at)
+        .bind(&id)
+        .bind(account_id)
+        .bind(caldav_url)
+        .execute(pool)
+        .await;
+        (id, result)
+    } else {
+        // The admin's lock only applies to first-time connections.
+        if let Some(response) = creation_blocked {
+            return Err(Box::new(response));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let result = sqlx::query(
+            "INSERT INTO caldav_sources (id, account_id, name, url, username, auth_type, oauth2_provider, access_token_enc, refresh_token_enc, token_expires_at)
+             VALUES (?, ?, 'Google Calendar', ?, ?, 'oauth2', 'google', ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(account_id)
+        .bind(caldav_url)
+        .bind(google_email)
+        .bind(tokens.access_enc)
+        .bind(tokens.refresh_enc)
+        .bind(tokens.expires_at)
+        .execute(pool)
+        .await;
+        (id, result)
+    };
+
+    if result.map_err(save_error)?.rows_affected() != 1 {
+        return Err(save_error(sqlx::Error::RowNotFound));
+    }
+    tracing::info!(%account_id, %source_id, "Google Calendar source saved via OAuth2");
+    Ok(source_id)
+}
+
+// --- Calendars synced by a source (#324) ---
+
+/// The name and write calendar of source `source_id`, if `user_id` owns it.
+async fn owned_source(
+    pool: &SqlitePool,
+    source_id: &str,
+    user_id: &str,
+) -> Option<(String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT cs.name, cs.write_calendar_href FROM caldav_sources cs
+         JOIN accounts a ON a.id = cs.account_id
+         WHERE cs.id = ? AND a.user_id = ?",
+    )
+    .bind(source_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .unwrap_or(None)
+}
+
+#[derive(Deserialize)]
+pub(super) struct SourceCalendarsQuery {
+    saved: Option<String>,
+}
+
+pub(super) async fn source_calendars_form(
     State(state): State<Arc<AppState>>,
     auth_user: crate::auth::AuthUser,
-    jar: axum_extra::extract::CookieJar,
-    Query(query): Query<GoogleCallbackQuery>,
+    Path(source_id): Path<String>,
+    Query(query): Query<SourceCalendarsQuery>,
 ) -> impl IntoResponse {
-    if let Some(error) = query.error {
-        return render_error_page_no_headers(
-            &state,
-            axum::http::StatusCode::BAD_REQUEST,
-            "Microsoft authorization failed",
-            &error,
-        )
-        .into_response();
-    }
-    let stored_state = jar
-        .get("__Host-calrs_microsoft_state")
-        .map(|c| c.value())
-        .unwrap_or_default();
-    if stored_state.is_empty() || query.state.as_deref() != Some(stored_state) {
-        return render_error_page_no_headers(
-            &state,
-            axum::http::StatusCode::BAD_REQUEST,
-            "Authorization failed",
-            "Invalid state parameter. Please try again.",
-        )
-        .into_response();
-    }
-    let stored_user = jar
-        .get("__Host-calrs_microsoft_user")
-        .map(|c| c.value())
-        .unwrap_or_default();
-    if stored_user != auth_user.user.id {
-        return render_error_page_no_headers(
-            &state,
-            axum::http::StatusCode::BAD_REQUEST,
-            "Authorization failed",
-            "Your session changed during Microsoft authorization. Please try again.",
-        )
-        .into_response();
-    }
-    let code = match query.code {
-        Some(code) => code,
-        None => {
-            return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::BAD_REQUEST,
-                "Authorization failed",
-                "Microsoft did not return an authorization code.",
-            )
-            .into_response()
-        }
+    let Some((source_name, write_href)) =
+        owned_source(&state.pool, &source_id, &auth_user.user.id).await
+    else {
+        return Redirect::to("/dashboard/sources").into_response();
     };
 
-    let config: Option<(String, String, String)> = sqlx::query_as(
-        "SELECT microsoft_oauth2_client_id, microsoft_oauth2_client_secret, microsoft_oauth2_tenant FROM auth_config LIMIT 1",
-    )
-    .fetch_optional(&state.pool)
-    .await
-    .unwrap_or(None);
-    let (client_id, secret_enc, tenant) = match config {
-        Some(values) => values,
-        None => {
-            return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                "Microsoft 365 unavailable",
-                "Microsoft 365 integration is not configured.",
-            )
-            .into_response()
-        }
+    #[allow(clippy::type_complexity)]
+    let calendars: Vec<(String, String, Option<String>, Option<String>, bool, i64)> =
+        sqlx::query_as(
+            "SELECT c.id, c.href, c.display_name, c.color, c.sync_enabled,
+                    (SELECT COUNT(*) FROM events e WHERE e.calendar_id = c.id)
+             FROM calendars c WHERE c.source_id = ?
+             ORDER BY c.display_name, c.href",
+        )
+        .bind(&source_id)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
+
+    let cal_values: Vec<minijinja::Value> = calendars
+        .iter()
+        .map(|(id, href, name, color, sync_enabled, event_count)| {
+            context! {
+                id => id,
+                name => name.as_deref().unwrap_or(href),
+                // The color lands in a style attribute: only a hex color.
+                color => color.as_deref().filter(|c| is_css_hex_color(c)),
+                sync_enabled => sync_enabled,
+                event_count => event_count,
+                is_write => write_href.as_deref() == Some(href.as_str()),
+            }
+        })
+        .collect();
+
+    let tmpl = match state.templates.get_template("source_calendars.html") {
+        Ok(t) => t,
+        Err(e) => return internal_error_response("template render", &e),
     };
-    let client_secret = match crate::crypto::decrypt_value(&state.secret_key, &secret_enc) {
-        Ok(value) => value,
-        Err(e) => return internal_error_response("decrypt Microsoft client secret", &e),
-    };
-    let base_url = crate::settings::base_url().unwrap_or_default();
-    let redirect_uri = format!(
-        "{}/dashboard/sources/microsoft/callback",
-        base_url.trim_end_matches('/')
-    );
-    let token = match crate::microsoft_graph::exchange_code(
-        &client_id,
-        &client_secret,
-        &tenant,
-        &code,
-        &redirect_uri,
+    let (impersonating, impersonating_name, _) = impersonation_ctx(&auth_user);
+    Html(
+        tmpl.render(context! {
+            sidebar => sidebar_context(&auth_user, "sources"),
+            lang => auth_user.lang,
+            source_id => source_id,
+            source_name => source_name,
+            calendars => cal_values,
+            saved => query.saved.is_some(),
+            impersonating => impersonating,
+            impersonating_name => impersonating_name,
+        })
+        .unwrap_or_else(|e| internal_error_body("template render", &e)),
     )
-    .await
+    .into_response()
+}
+
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`, the forms CalDAV servers send.
+fn is_css_hex_color(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|hex| {
+        matches!(hex.len(), 3 | 4 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
+    })
+}
+
+#[derive(Deserialize)]
+pub(super) struct SourceCalendarsForm {
+    _csrf: Option<String>,
+    /// Ids of the calendars to sync, one repeated field per checked box.
+    /// Every other calendar of the source is turned off.
+    #[serde(default)]
+    sync: Vec<String>,
+}
+
+pub(super) async fn update_source_calendars(
+    State(state): State<Arc<AppState>>,
+    auth_user: crate::auth::AuthUser,
+    headers: HeaderMap,
+    Path(source_id): Path<String>,
+    axum_extra::extract::Form(form): axum_extra::extract::Form<SourceCalendarsForm>,
+) -> impl IntoResponse {
+    if let Err(resp) = verify_csrf_token(&headers, &form._csrf) {
+        return resp;
+    }
+    if owned_source(&state.pool, &source_id, &auth_user.user.id)
+        .await
+        .is_none()
     {
-        Ok(token) => token,
-        Err(e) => {
-            return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::BAD_GATEWAY,
-                "Microsoft authorization failed",
-                &e.to_string(),
-            )
-            .into_response()
-        }
-    };
-    let refresh_token =
-        match token.refresh_token.as_deref() {
-            Some(value) => value,
-            None => return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::BAD_GATEWAY,
-                "Microsoft authorization failed",
-                "Microsoft did not issue a refresh token. Remove the app's consent and try again.",
-            )
-            .into_response(),
-        };
-    let identity = match crate::microsoft_graph::fetch_identity(&token.access_token).await {
-        Ok(identity) => identity,
-        Err(e) => {
-            return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::BAD_GATEWAY,
-                "Microsoft authorization failed",
-                &e.to_string(),
-            )
-            .into_response()
-        }
-    };
-    let microsoft_email =
-        match identity.mail.or(identity.user_principal_name) {
-            Some(value) if !value.is_empty() => value,
-            _ => return render_error_page_no_headers(
-                &state,
-                axum::http::StatusCode::BAD_GATEWAY,
-                "Microsoft authorization failed",
-                "The Microsoft profile did not include an email address or user principal name.",
-            )
-            .into_response(),
-        };
-    let account_id: Option<String> =
-        sqlx::query_scalar("SELECT id FROM accounts WHERE user_id = ? LIMIT 1")
-            .bind(&auth_user.user.id)
-            .fetch_optional(&state.pool)
+        return Redirect::to("/dashboard/sources").into_response();
+    }
+
+    let calendar_ids: Vec<String> =
+        match sqlx::query_scalar("SELECT id FROM calendars WHERE source_id = ?")
+            .bind(&source_id)
+            .fetch_all(&state.pool)
             .await
-            .unwrap_or(None);
-    let Some(account_id) = account_id else {
-        return render_error_page_no_headers(
-            &state,
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "Something went wrong",
-            "No scheduling account found.",
-        )
-        .into_response();
-    };
-    let access_token_enc =
-        match crate::crypto::encrypt_password(&state.secret_key, &token.access_token) {
-            Ok(value) => value,
-            Err(e) => return internal_error_response("encrypt Microsoft access token", &e),
+        {
+            Ok(ids) => ids,
+            Err(e) => return internal_error_response("read calendar selection", &e),
         };
-    let refresh_token_enc = match crate::crypto::encrypt_password(&state.secret_key, refresh_token)
-    {
-        Ok(value) => value,
-        Err(e) => return internal_error_response("encrypt Microsoft refresh token", &e),
-    };
-    let expires_at = Utc::now() + chrono::Duration::seconds(token.expires_in.unwrap_or(3600));
-    let source_id = uuid::Uuid::new_v4().to_string();
-    if let Err(e) = sqlx::query(
-        "INSERT INTO caldav_sources (id, account_id, name, url, username, auth_type, oauth2_provider, access_token_enc, refresh_token_enc, token_expires_at, provider_type)
-         VALUES (?, ?, 'Microsoft 365 Calendar', ?, ?, 'oauth2', 'microsoft', ?, ?, ?, ?)",
-    )
-    .bind(&source_id)
-    .bind(&account_id)
-    .bind(crate::microsoft_graph::API_BASE)
-    .bind(&microsoft_email)
-    .bind(&access_token_enc)
-    .bind(&refresh_token_enc)
-    .bind(expires_at.to_rfc3339())
-    .bind(crate::providers::factory::kinds::MICROSOFT_GRAPH)
-    .execute(&state.pool)
-    .await
-    {
-        return internal_error_response("save Microsoft calendar source", &e);
+    let choices: Vec<_> = calendar_ids
+        .into_iter()
+        .map(|id| {
+            let enabled = form.sync.contains(&id);
+            (id, enabled)
+        })
+        .collect();
+    match crate::commands::sync::save_calendar_selection(&state.pool, &source_id, &choices).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return internal_error_response("save calendar selection", &sqlx::Error::RowNotFound)
+        }
+        Err(e) => return internal_error_response("save calendar selection", &e),
     }
+    tracing::info!(source_id = %source_id, synced = form.sync.len(), "calendar selection saved");
 
-    let _ = run_sync_for_source(
-        &state.pool,
-        &state.secret_key,
-        &source_id,
-        crate::microsoft_graph::API_BASE,
-        &microsoft_email,
-        None,
-        "oauth2",
-        Some(&access_token_enc),
-        Some(&expires_at.to_rfc3339()),
-        crate::providers::factory::kinds::MICROSOFT_GRAPH,
-    )
-    .await;
-    tracing::info!(user = %auth_user.user.email, microsoft_user = %microsoft_email, "Microsoft 365 calendar source added");
-
-    let clear_opts = "; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0";
-    let mut headers = HeaderMap::new();
-    headers.append(
-        axum::http::header::SET_COOKIE,
-        format!("__Host-calrs_microsoft_state={clear_opts}")
-            .parse()
-            .unwrap(),
-    );
-    headers.append(
-        axum::http::header::SET_COOKIE,
-        format!("__Host-calrs_microsoft_user={clear_opts}")
-            .parse()
-            .unwrap(),
-    );
-    (headers, Redirect::to("/dashboard/sources")).into_response()
+    Redirect::to(&format!("/dashboard/sources/{source_id}/calendars?saved=1")).into_response()
 }

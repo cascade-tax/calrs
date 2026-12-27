@@ -7,18 +7,24 @@
 #![allow(clippy::too_many_arguments)]
 
 mod auth;
+mod availability_rules;
 mod booking_time;
+mod booking_window;
 mod caldav;
 mod commands;
 mod crypto;
 mod db;
 mod email;
 mod ews;
+mod exposure;
+mod google_calendar;
 mod google_meet;
 mod i18n;
-mod microsoft_graph;
+mod mfa;
+mod microsoft_oauth;
 mod models;
 mod net_guard;
+mod oauth;
 mod oauth2_caldav;
 mod providers;
 mod resources;
@@ -27,11 +33,13 @@ mod settings;
 mod sms;
 #[cfg(test)]
 mod test_support;
+mod time_off;
 mod trusted_proxies;
 mod tzid;
 mod utils;
 mod web;
 mod windows_zones;
+mod xml;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -158,10 +166,16 @@ async fn main() -> Result<()> {
         Commands::Booking { command } => {
             commands::booking::run(&pool, &secret_key, command).await?
         }
-        Commands::User { command } => commands::user::run(&pool, &data_dir, command).await?,
+        Commands::User { command } => {
+            commands::user::run(&pool, &data_dir, &secret_key, command).await?
+        }
         Commands::Resource { command } => commands::resource::run(command).await?,
         Commands::Config { command } => commands::config::run(&pool, &secret_key, command).await?,
         Commands::Serve { port, host } => {
+            // Load DB-backed runtime settings (base URL, private-host allowlist)
+            // into the process-global cache before anything reads them.
+            settings::load_from_db(&pool).await;
+
             let private_hosts = caldav::private_host_allowlist();
             if !private_hosts.is_empty() {
                 tracing::warn!(
@@ -171,15 +185,24 @@ async fn main() -> Result<()> {
                      bypass the SSRF private-IP guard for CalDAV/EWS URLs"
                 );
             }
-            tracing::info!(
-                trusted_proxies = %trusted_proxies::current().describe(),
-                from_env = trusted_proxies::set_by_env(),
-                "X-Forwarded-For is believed only from these peers"
-            );
+            // A Twilio trial flag left on a full account, in the log at once.
+            tokio::spawn({
+                let pool = pool.clone();
+                let key = secret_key.clone();
+                async move { sms::check_twilio_trial_at_startup(&pool, &key).await }
+            });
             // Spawn background reminder task
             let reminder_pool = pool.clone();
-            let reminder_key = secret_key;
+            let reminder_key = secret_key.clone();
             tokio::spawn(web::run_reminder_loop(reminder_pool, reminder_key));
+            // Background calendar sync, in a task of its own so a slow
+            // calendar server never delays reminders (#388).
+            tokio::spawn(commands::sync_scheduler::run_background_sync_loop(
+                pool.clone(),
+                secret_key.clone(),
+            ));
+            // Outgoing booking webhooks (#168): delivered off the request path.
+            tokio::spawn(web::run_webhook_loop(pool.clone(), secret_key.clone()));
 
             let router = web::create_router(pool, data_dir, secret_key).await;
             let addr = std::net::SocketAddr::from((host, port));
@@ -201,8 +224,8 @@ async fn main() -> Result<()> {
                 tracing::info!("Shutdown signal received, stopping gracefully...");
             };
 
-            // The TCP peer decides whether X-Forwarded-For is believed
-            // (`client_ip_for_rate_limit`, `CALRS_TRUSTED_PROXIES`).
+            // The peer address is the rate limiters' fallback when no
+            // reverse proxy sets X-Forwarded-For (`client_ip_for_rate_limit`).
             axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<std::net::SocketAddr>(),

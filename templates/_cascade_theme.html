@@ -1,0 +1,241 @@
+{#- Cascade's palette and typefaces for every page: included by base.html after
+    its layout rules and before /accent.css, so an admin preset still wins.
+    The layout itself stays upstream's; src/web/tests/theme.rs pins every
+    value below in both themes. -#}
+<style>
+  @font-face {
+    font-family: 'Bricolage Grotesque';
+    font-style: normal;
+    font-weight: 400 800;
+    font-stretch: 100%;
+    font-display: swap;
+    src: url(/fonts/bricolage-latin.woff2) format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
+  @font-face {
+    font-family: 'Bricolage Grotesque';
+    font-style: normal;
+    font-weight: 400 800;
+    font-stretch: 100%;
+    font-display: swap;
+    src: url(/fonts/bricolage-latin-ext.woff2) format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  }
+  @font-face {
+    font-family: 'Plus Jakarta Sans';
+    font-style: normal;
+    font-weight: 300 800;
+    font-display: swap;
+    src: url(/fonts/jakarta-latin.woff2) format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
+  @font-face {
+    font-family: 'Plus Jakarta Sans';
+    font-style: normal;
+    font-weight: 300 800;
+    font-display: swap;
+    src: url(/fonts/jakarta-latin-ext.woff2) format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  }
+  @font-face {
+    font-family: 'DM Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url(/fonts/dmmono-400-latin.woff2) format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
+  @font-face {
+    font-family: 'DM Mono';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url(/fonts/dmmono-400-latin-ext.woff2) format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  }
+  @font-face {
+    font-family: 'DM Mono';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url(/fonts/dmmono-500-latin.woff2) format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+  }
+  @font-face {
+    font-family: 'DM Mono';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url(/fonts/dmmono-500-latin-ext.woff2) format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+  }
+
+  /* Light: warm bone, Deep Ocean, coral */
+  :root {
+    /* Brand */
+    --ocean: #1A3A4A;
+    --ocean-mid: #2A5A6A;
+    --ocean-deep: #0E2530;
+    --ocean-light: #E8F0F3;
+    --ocean-line: #C4D8E0;
+    --coral: #E07A5F;
+    --coral-hover: #D06A50;
+    --coral-deep: #C4563F;
+    --coral-text: #A84526;
+    --coral-soft: rgba(224, 122, 95, 0.09);
+    --coral-line: rgba(224, 122, 95, 0.30);
+
+    /* Surfaces */
+    --bg: #F5F3F0;
+    --bg-warm: #FAF9F7;
+    --surface: #FFFFFF;
+    --surface-hover: #FAFAF9;
+    --surface-sunken: #F1EFEC;
+    --border: #E8E6E3;
+    --border-hover: #D5D3D0;
+    --border-strong: #C6C3BE;
+    /* Form fields are identified by their boundary alone, so it has to clear
+       3:1 against the surface (WCAG 1.4.11). The hairline `--border` above is
+       decorative separation and is deliberately quieter. */
+    --field-border: #918D87;
+    --field-bg: #FAF9F7;
+
+    /* Text */
+    --text: #22201D;
+    --heading: var(--ocean);
+    --text-secondary: #5F5D5A;
+    --text-muted: #757370;
+    --text-inverse: #FFFFFF;
+
+    /* Interactive (legacy names, Cascade values) */
+    --accent: #1A3A4A;
+    --accent-hover: #2A5A6A;
+    --accent-subtle: #E8F0F3;
+    --accent-border: #BFD5DE;
+    --accent-muted: #8CA0A8;
+    --btn-primary-bg: var(--accent);
+    --btn-primary-bg-hover: var(--accent-hover);
+    --btn-primary-fg: #FFFFFF;
+    --focus-ring: var(--coral);
+
+    /* Status */
+    --success: #2D6A4F;
+    --success-bg: #E7F2EB;
+    --success-border: #BEDCCA;
+    --warning: #7A5C18;
+    --warning-bg: #FBF3DF;
+    --warning-border: #E7D6A6;
+    --error-text: #B03A2B;
+    --error-bg: #FBEBE8;
+    --error-border: #EEC5BD;
+    --info: #2A5A6A;
+    --info-bg: #E8F0F3;
+    --info-border: #BFD5DE;
+
+    /* Type */
+    --font-body: 'Plus Jakarta Sans', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    --font-display: 'Bricolage Grotesque', 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'DM Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    /* Shape & motion */
+    --radius-sm: 6px;
+    --radius: 9px;
+    --radius-lg: 14px;
+    --shadow: 0 1px 2px rgba(34, 32, 29, 0.05), 0 1px 3px rgba(34, 32, 29, 0.04);
+    --shadow-lg: 0 8px 24px rgba(34, 32, 29, 0.10), 0 2px 6px rgba(34, 32, 29, 0.05);
+    --shadow-primary: 0 8px 20px rgba(26, 58, 74, 0.20);
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  /* Dark: deep ocean night. `color-scheme` keeps native controls on a dark
+     base when the page is dark and the OS is light. */
+  html.dark {
+    color-scheme: dark;
+    --ocean-light: rgba(111, 187, 209, 0.14);
+    --ocean-line: rgba(111, 187, 209, 0.28);
+    --coral: #E88C73;
+    --coral-hover: #F0A48F;
+    --coral-deep: #D06A50;
+    --coral-text: #F0A48F;
+    --coral-soft: rgba(232, 140, 115, 0.12);
+    --coral-line: rgba(232, 140, 115, 0.32);
+
+    --bg: #0F1A20;
+    --bg-warm: #16232B;
+    --surface: #1C2A34;
+    --surface-hover: #24333E;
+    --surface-sunken: #14212A;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-hover: rgba(255, 255, 255, 0.20);
+    --border-strong: rgba(255, 255, 255, 0.30);
+    --field-border: rgba(255, 255, 255, 0.34);
+    --field-bg: #16242D;
+
+    --text: #E8ECF0;
+    --heading: #F2F6F8;
+    --text-secondary: #9FB2BE;
+    --text-muted: #8698A5;
+    --text-inverse: #0F1A20;
+
+    --accent: #6FBBD1;
+    --accent-hover: #8CCDE0;
+    --accent-subtle: rgba(111, 187, 209, 0.13);
+    --accent-border: rgba(111, 187, 209, 0.32);
+    --accent-muted: rgba(111, 187, 209, 0.45);
+    --btn-primary-bg: #2E6577;
+    --btn-primary-bg-hover: #38788D;
+    --btn-primary-fg: #FFFFFF;
+
+    --success: #63D6A2;
+    --success-bg: rgba(52, 211, 153, 0.13);
+    --success-border: rgba(52, 211, 153, 0.28);
+    --warning: #E7B65F;
+    --warning-bg: rgba(245, 158, 11, 0.13);
+    --warning-border: rgba(245, 158, 11, 0.28);
+    --error-text: #F2907E;
+    --error-bg: rgba(224, 90, 70, 0.14);
+    --error-border: rgba(224, 90, 70, 0.30);
+    --info: #6FBBD1;
+    --info-bg: rgba(111, 187, 209, 0.12);
+    --info-border: rgba(111, 187, 209, 0.28);
+
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.25);
+    --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.30);
+    --shadow-primary: 0 8px 20px rgba(0, 0, 0, 0.40);
+  }
+  html:not(.dark) { color-scheme: light; }
+
+  body { font-family: var(--font-body); }
+  h1, h2, h3, .sidebar-brand-name { font-family: var(--font-display); }
+  h1, .sidebar-brand-name { color: var(--heading); }
+  code, pre, samp { font-family: var(--font-mono); }
+  /* Zero specificity: what the browser would style itself, any rule wins. */
+  :where(button, input, select, textarea) { font-family: inherit; }
+  :where(a) { color: var(--accent); }
+  /* A callback address in a hint wraps inside its card on a phone. */
+  :where(code) { overflow-wrap: anywhere; }
+  .form-group input[type="checkbox"], .form-group input[type="radio"] { width: auto; }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+  :focus-visible { outline-color: var(--focus-ring); }
+
+  /* A field is recognised by its boundary alone, so it clears 3:1. */
+  .form-group input, .form-group textarea, .form-group select { background-color: var(--field-bg); border-color: var(--field-border); }
+
+  /* Deep Ocean carries every filled action; coral stays an accent. */
+  .slot-btn:hover, .slots-outer :is(.slot-pill, .week-slot-pill, .column-slot-pill):hover { border-color: var(--coral); color: var(--coral-text); background: var(--coral-soft); }
+  /* On the slot picker coral marks the two dates that matter: today and the chosen day. */
+  .slots-outer .cal-cell.selected { background: var(--coral-soft) !important; color: var(--coral-text) !important; box-shadow: inset 0 0 0 2px var(--coral); }
+  .slots-outer .cal-cell.today:not(.selected) { box-shadow: inset 0 0 0 1px var(--coral-line); }
+  .slots-outer :is(.week-day-header.today .week-day-num, .column-day.today .column-day-date) { color: var(--coral-text); }
+  .slots-outer .week-day-header.today .week-day-num::after { background: var(--coral); }
+  .selected-summary { background: var(--coral-soft); border-color: var(--coral-line); }
+  /* A public page's meeting dials and faces are Deep Ocean, not a hue per length and name. */
+  :root:root .lp-row { --dial-tint: var(--accent-border); --dial-line: var(--accent); --dial-hand: var(--accent); }
+  :root:root .lp-face[style] { background: var(--accent-border); }
+  :root .container .logo img { max-height: 44px; max-width: 220px; }
+  /* The wordmark is dark ink, so a dark page shows it light, unless it has a logo of its own. */
+  html.dark .logo img:not(.logo-dark) { filter: invert(1) hue-rotate(180deg); }
+
+  .check { background: var(--success-bg); border: 1px solid var(--success-border); color: var(--success); }
+  .error { border: 1px solid var(--error-border); }
+</style>

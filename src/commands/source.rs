@@ -5,12 +5,12 @@ use sqlx::SqlitePool;
 use tabled::{Table, Tabled};
 use uuid::Uuid;
 
-use crate::providers::{build_provider, factory, CalendarProvider};
+use crate::providers::{build_provider, factory};
 
 use std::io::{self, Write};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::utils::prompt;
+use crate::utils::{id_prefix_condition, pick_id_by_prefix, prompt, read_secret};
 
 #[derive(Debug, Subcommand)]
 pub enum SourceCommands {
@@ -35,6 +35,11 @@ pub enum SourceCommands {
         /// Skip the connection test
         #[arg(long)]
         no_test: bool,
+        /// Read the password from stdin instead of the terminal (for scripts).
+        /// Needs --username, --name and --url (or --email with --provider ews),
+        /// since stdin then holds the password.
+        #[arg(long)]
+        password_stdin: bool,
     },
     /// List connected sources
     List,
@@ -76,7 +81,72 @@ pub enum SourceCommands {
         /// Prompt for a new password (use this for scripted password rotation)
         #[arg(long)]
         password: bool,
+        /// Read the new password from stdin instead of the terminal (for scripts)
+        #[arg(long, conflicts_with = "password")]
+        password_stdin: bool,
     },
+    /// List a source's calendars and choose which ones are synced
+    Calendars {
+        /// Source ID (or unique prefix)
+        id: String,
+        /// Sync this calendar (ID prefix, href or display name; repeatable)
+        #[arg(long)]
+        enable: Vec<String>,
+        /// Stop syncing this calendar and drop its cached events (ID prefix,
+        /// href or display name; repeatable)
+        #[arg(long)]
+        disable: Vec<String>,
+    },
+}
+
+#[derive(Tabled)]
+struct CalendarRow {
+    #[tabled(rename = "ID")]
+    id: String,
+    #[tabled(rename = "Name")]
+    name: String,
+    #[tabled(rename = "Synced")]
+    synced: String,
+    #[tabled(rename = "Events")]
+    events: i64,
+    #[tabled(rename = "Href")]
+    href: String,
+}
+
+/// (id, href, display name, sync_enabled, cached event count)
+type CalendarListing = (String, String, Option<String>, bool, i64);
+
+/// The calendar of `calendars` that `wanted` names: an id prefix, the exact
+/// href, or the display name (any case).
+fn find_calendar<'a>(calendars: &'a [CalendarListing], wanted: &str) -> Result<&'a str> {
+    let matches: Vec<&str> = calendars
+        .iter()
+        .filter(|(id, href, name, _, _)| {
+            id.starts_with(wanted)
+                || href == wanted
+                || name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+        })
+        .map(|(id, _, _, _, _)| id.as_str())
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(one),
+        [] => bail!("no calendar of this source matches '{}'", wanted),
+        _ => bail!("'{}' matches several calendars, use its ID", wanted),
+    }
+}
+
+async fn list_source_calendars(pool: &SqlitePool, source_id: &str) -> Result<Vec<CalendarListing>> {
+    Ok(sqlx::query_as(
+        "SELECT c.id, c.href, c.display_name, c.sync_enabled,
+                (SELECT COUNT(*) FROM events e WHERE e.calendar_id = c.id)
+         FROM calendars c WHERE c.source_id = ?
+         ORDER BY c.display_name, c.href",
+    )
+    .bind(source_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 #[derive(Tabled)]
@@ -95,6 +165,75 @@ struct SourceRow {
     last_synced: String,
 }
 
+/// Resolves a source ID prefix to one full ID, for `remove`, `update`,
+/// `test` and `calendars` (see [`pick_id_by_prefix`]).
+async fn resolve_source_id(pool: &SqlitePool, prefix: &str) -> Result<String> {
+    let sql = format!(
+        "SELECT id FROM caldav_sources WHERE {}",
+        id_prefix_condition("id")
+    );
+    let ids: Vec<String> = sqlx::query_scalar(&sql)
+        .bind(prefix)
+        .bind(prefix)
+        .fetch_all(pool)
+        .await?;
+    pick_id_by_prefix(prefix, ids, "source")
+}
+
+/// Keep the source and its Exchange mailbox consistent even if clearing
+/// the old calendar selection fails. Both the CLI and the dashboard use this.
+pub(crate) async fn save_source_edit(
+    pool: &SqlitePool,
+    source_id: &str,
+    name: &str,
+    url: &str,
+    username: &str,
+    password_enc: Option<&str>,
+) -> Result<()> {
+    // Match the sync lock order. A fetch using the old credentials must
+    // finish before we discard the calendars belonging to that mailbox.
+    let _sync = super::sync::source_lock(source_id).await.lock_owned().await;
+    let _mailbox = crate::ews::global::mailbox_lock(source_id)
+        .lock_owned()
+        .await;
+    let mut tx = pool.begin().await?;
+    let (provider, old_url, old_user): (String, String, String) =
+        sqlx::query_as("SELECT provider_type, url, username FROM caldav_sources WHERE id = ?")
+            .bind(source_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let changed_mailbox = provider == factory::kinds::EWS
+        && (!old_user.trim().eq_ignore_ascii_case(username.trim())
+            || crate::resources::url_origin(&old_url) != crate::resources::url_origin(url));
+    let saved = sqlx::query(
+        "UPDATE caldav_sources SET name = ?, url = ?, username = ?, password_enc = COALESCE(?, password_enc) WHERE id = ?",
+    )
+    .bind(name)
+    .bind(url)
+    .bind(username)
+    .bind(password_enc)
+    .bind(source_id)
+    .execute(&mut *tx)
+    .await?;
+    anyhow::ensure!(saved.rows_affected() == 1, "source edit was not saved");
+    if provider == factory::kinds::PUBLISHED_ICS && password_enc.is_some() {
+        // A replaced feed link: the next sync reads it in full.
+        sqlx::query("UPDATE caldav_sources SET last_synced = NULL WHERE id = ?")
+            .bind(source_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE calendars SET sync_token = NULL, ctag = NULL WHERE source_id = ?")
+            .bind(source_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if changed_mailbox {
+        crate::ews::global::clear_mailbox(&mut tx, source_id).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Result<()> {
     // Honour the DB-stored private-host allowlist during URL validation (the
     // env var, if set, still takes precedence — see `crate::settings`).
@@ -108,10 +247,18 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             provider,
             email,
             no_test,
+            password_stdin,
         } => {
             let provider = provider.trim().to_ascii_lowercase();
             if provider != factory::kinds::CALDAV && provider != factory::kinds::EWS {
                 bail!("unknown provider '{}'. Use 'caldav' or 'ews'.", provider);
+            }
+            let url_known = url.is_some() || (provider == factory::kinds::EWS && email.is_some());
+            if password_stdin && (username.is_none() || name.is_none() || !url_known) {
+                bail!(
+                    "--password-stdin needs --username, --name and --url (or --email with \
+                     --provider ews): stdin holds the password"
+                );
             }
 
             let account: (String,) = sqlx::query_as("SELECT id FROM accounts LIMIT 1")
@@ -121,7 +268,12 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
 
             let username = username.unwrap_or_else(|| prompt("Username"));
             let name = name.unwrap_or_else(|| prompt("Display name"));
-            let password = rpassword::prompt_password("Password: ").unwrap_or_default();
+            let password = read_secret("Password", password_stdin)?;
+            if password.is_empty() {
+                // An unset variable in `printf '%s' "$PW" | ... --password-stdin`
+                // would otherwise store an empty secret.
+                bail!("Password is required");
+            }
 
             // Resolve URL: explicit flag wins; otherwise EWS gets a chance to
             // autodiscover from the email; CalDAV always asks the user.
@@ -149,6 +301,9 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
                             }
                             Err(e) => {
                                 println!("{}", "failed".red());
+                                if password_stdin {
+                                    bail!("Autodiscover failed: {e}. Pass --url.");
+                                }
                                 println!(
                                     "  {} Autodiscover failed: {}. Falling back to manual entry.",
                                     "!".yellow(),
@@ -242,25 +397,13 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             println!("{}", Table::new(rows));
         }
         SourceCommands::Remove { id } => {
-            let full_id: Option<(String,)> =
-                sqlx::query_as("SELECT id FROM caldav_sources WHERE id LIKE ? || '%'")
-                    .bind(&id)
-                    .fetch_optional(pool)
-                    .await?;
-
-            match full_id {
-                Some((full_id,)) => {
-                    // CASCADE handles events and calendars
-                    sqlx::query("DELETE FROM caldav_sources WHERE id = ?")
-                        .bind(&full_id)
-                        .execute(pool)
-                        .await?;
-                    println!("{} Source removed.", "✓".green());
-                }
-                None => {
-                    println!("{} No source found matching '{}'", "✗".red(), id);
-                }
-            }
+            let full_id = resolve_source_id(pool, &id).await?;
+            // CASCADE handles events and calendars
+            sqlx::query("DELETE FROM caldav_sources WHERE id = ?")
+                .bind(&full_id)
+                .execute(pool)
+                .await?;
+            println!("{} Source removed.", "✓".green());
         }
         SourceCommands::Update {
             id,
@@ -268,24 +411,31 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             url,
             username,
             password,
+            password_stdin,
         } => {
-            let existing: Option<(String, String, String, String, String)> = sqlx::query_as(
-                "SELECT id, name, url, username, auth_type FROM caldav_sources WHERE id LIKE ? || '%'",
+            let (full_id, current_name, current_url, current_username, auth_type, provider_type): (
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+            ) = sqlx::query_as(
+                "SELECT id, name, url, username, auth_type, provider_type FROM caldav_sources WHERE id = ?",
             )
-            .bind(&id)
-            .fetch_optional(pool)
+            .bind(resolve_source_id(pool, &id).await?)
+            .fetch_one(pool)
             .await?;
+            if auth_type == "oauth2"
+                && (url.is_some() || username.is_some() || password || password_stdin)
+            {
+                bail!("Reconnect OAuth sources from your dashboard to change their account or credentials");
+            }
 
-            let (full_id, current_name, current_url, current_username, auth_type) = match existing {
-                Some(t) => t,
-                None => {
-                    println!("{} No source found matching '{}'", "✗".red(), id);
-                    return Ok(());
-                }
-            };
-
-            if auth_type == "oauth2" {
-                bail!("OAuth2 sources are managed by reconnecting them through their provider");
+            if provider_type == factory::kinds::PUBLISHED_ICS
+                && (url.is_some() || username.is_some() || password || password_stdin)
+            {
+                bail!("Change a published calendar's link from your dashboard: it is stored encrypted");
             }
 
             if let Some(url) = url.as_deref() {
@@ -297,34 +447,24 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             let new_url = url.unwrap_or(current_url);
             let new_username = username.unwrap_or(current_username);
 
-            if password {
-                let new_pw = rpassword::prompt_password("New password: ").unwrap_or_default();
+            let new_enc = if password || password_stdin {
+                let new_pw = read_secret("New password", password_stdin)?;
                 if new_pw.is_empty() {
-                    bail!("Password is required when --password is set");
+                    bail!("Password is required when --password or --password-stdin is set");
                 }
-                let new_enc = crate::crypto::encrypt_password(key, &new_pw)?;
-                sqlx::query(
-                    "UPDATE caldav_sources SET name = ?, url = ?, username = ?, password_enc = ? WHERE id = ?",
-                )
-                .bind(&new_name)
-                .bind(&new_url)
-                .bind(&new_username)
-                .bind(&new_enc)
-                .bind(&full_id)
-                .execute(pool)
-                .await?;
+                Some(crate::crypto::encrypt_password(key, &new_pw)?)
             } else {
-                sqlx::query(
-                    "UPDATE caldav_sources SET name = ?, url = ?, username = ? WHERE id = ?",
-                )
-                .bind(&new_name)
-                .bind(&new_url)
-                .bind(&new_username)
-                .bind(&full_id)
-                .execute(pool)
-                .await?;
-            }
-
+                None
+            };
+            save_source_edit(
+                pool,
+                &full_id,
+                &new_name,
+                &new_url,
+                &new_username,
+                new_enc.as_deref(),
+            )
+            .await?;
             println!("{} Source updated: {}", "✓".green(), new_name);
 
             if url_or_username_changed {
@@ -332,6 +472,61 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
                     "{}",
                     "  URL or username changed — run `calrs sync` to refresh the calendar list."
                         .dimmed()
+                );
+            }
+        }
+        SourceCommands::Calendars {
+            id,
+            enable,
+            disable,
+        } => {
+            let source_id = resolve_source_id(pool, &id).await?;
+            let (source_name,): (String,) =
+                sqlx::query_as("SELECT name FROM caldav_sources WHERE id = ?")
+                    .bind(&source_id)
+                    .fetch_one(pool)
+                    .await?;
+
+            let calendars = list_source_calendars(pool, &source_id).await?;
+            if calendars.is_empty() {
+                println!(
+                    "No calendars discovered for '{}' yet. Run `calrs sync` first.",
+                    source_name
+                );
+                return Ok(());
+            }
+
+            // Resolve every name first, so a typo changes nothing.
+            let mut changes: Vec<(String, bool)> = Vec::new();
+            for wanted in &enable {
+                changes.push((find_calendar(&calendars, wanted)?.to_string(), true));
+            }
+            for wanted in &disable {
+                changes.push((find_calendar(&calendars, wanted)?.to_string(), false));
+            }
+            let calendars = if changes.is_empty() {
+                calendars
+            } else {
+                if !super::sync::save_calendar_selection(pool, &source_id, &changes).await? {
+                    bail!("Calendar selection changed while saving. Please try again.");
+                }
+                list_source_calendars(pool, &source_id).await?
+            };
+            let rows: Vec<CalendarRow> = calendars
+                .into_iter()
+                .map(|(id, href, name, sync_enabled, events)| CalendarRow {
+                    id: id[..8.min(id.len())].to_string(),
+                    name: name.unwrap_or_default(),
+                    synced: if sync_enabled { "yes" } else { "no" }.to_string(),
+                    events,
+                    href,
+                })
+                .collect();
+            println!("{}", Table::new(rows));
+            if changes.iter().any(|(_, enabled)| *enabled) {
+                println!(
+                    "{}",
+                    "  Run `calrs sync` to fetch the calendars just enabled.".dimmed()
                 );
             }
         }
@@ -349,9 +544,9 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             )> = sqlx::query_as(
                 "SELECT id, url, username, name, password_enc, auth_type, \
                  access_token_enc, token_expires_at, provider_type \
-                 FROM caldav_sources WHERE id LIKE ? || '%'",
+                 FROM caldav_sources WHERE id = ?",
             )
-            .bind(&id)
+            .bind(resolve_source_id(pool, &id).await?)
             .fetch_optional(pool)
             .await?;
 
@@ -373,19 +568,42 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
                         factory::label(&provider_type)
                     );
 
-                    let client = crate::providers::build_provider_for_source(
-                        pool,
-                        key,
-                        &source_id,
-                        &provider_type,
-                        &url,
-                        &username,
-                        password_enc.as_deref(),
-                        &auth_type,
-                        access_token_enc.as_deref(),
-                        token_expires_at.as_deref(),
-                    )
-                    .await?;
+                    // OAuth providers use their own token lifecycle; basic-auth
+                    // sources are constructed by the protocol factory.
+                    let client: Box<dyn crate::providers::CalendarProvider> =
+                        if let Some(provider) = factory::snapshot_provider(
+                            pool,
+                            key,
+                            &source_id,
+                            &provider_type,
+                            password_enc.as_deref(),
+                        )
+                        .await
+                        {
+                            provider?
+                        } else if auth_type == "oauth2" {
+                            let caldav = crate::oauth2_caldav::build_client_for_source(
+                                pool,
+                                key,
+                                &source_id,
+                                &url,
+                                &auth_type,
+                                &username,
+                                password_enc.as_deref(),
+                                access_token_enc.as_deref(),
+                                token_expires_at.as_deref(),
+                            )
+                            .await?;
+                            Box::new(crate::providers::caldav::CaldavProvider::from_client(
+                                caldav,
+                            ))
+                        } else {
+                            let enc = password_enc.as_deref().ok_or_else(|| {
+                                anyhow::anyhow!("Basic auth source missing password")
+                            })?;
+                            let password = crate::crypto::decrypt_password(key, enc)?;
+                            build_provider(&provider_type, &url, &username, &password)?
+                        };
                     match client.check_connection().await {
                         Ok(true) => println!("{} Connection OK", "✓".green()),
                         Ok(false) => println!("{} Connected, partial detection", "⚠".yellow()),
@@ -393,7 +611,7 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
                     }
                 }
                 None => {
-                    println!("{} No source found matching '{}'", "✗".red(), id);
+                    bail!("No source found matching '{}'", id);
                 }
             }
         }
@@ -425,16 +643,9 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             let name = name.unwrap_or_else(|| prompt("Display name"));
 
             // Bind a temporary TCP listener on a random port for the OAuth2 callback
-            // A confidential Entra web application requires an exact
-            // registered redirect URI, so the Microsoft CLI callback uses a
-            // stable port instead of the random-port flow used by Google.
-            const MICROSOFT_CLI_REDIRECT_URI: &str = "http://localhost:8400/callback";
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:8400")
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("Could not open the Microsoft OAuth callback on port 8400: {e}")
-                })?;
-            let redirect_uri = MICROSOFT_CLI_REDIRECT_URI.to_string();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            let redirect_uri = format!("http://localhost:{port}/callback");
 
             let state = Uuid::new_v4().to_string();
             let auth_url =
@@ -566,38 +777,33 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             println!("Run `calrs sync` to fetch your calendars.");
         }
         SourceCommands::AddMicrosoft { name } => {
-            let account: (String,) = sqlx::query_as("SELECT id FROM accounts LIMIT 1")
-                .fetch_optional(pool)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("No account found. Run `calrs init` first."))?;
-            let config: (Option<String>, Option<String>, String) = sqlx::query_as(
-                "SELECT microsoft_oauth2_client_id, microsoft_oauth2_client_secret, microsoft_oauth2_tenant FROM auth_config LIMIT 1",
+            // Entra matches a web application's redirect URI exactly, so this
+            // one is fixed: register it next to the dashboard's.
+            const REDIRECT_URI: &str = "http://localhost:8400/callback";
+            let (user_id,): (String,) = sqlx::query_as(
+                "SELECT user_id FROM accounts WHERE user_id IS NOT NULL ORDER BY created_at, id LIMIT 1",
             )
-            .fetch_one(pool)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("No account found. Run `calrs init` first."))?;
+            let auth_url = crate::microsoft_oauth::start_authorization_at(
+                pool,
+                key,
+                &user_id,
+                None,
+                REDIRECT_URI.to_string(),
+            )
             .await?;
-            let client_id = config
-                .0
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("Microsoft OAuth2 is not configured. Add the Entra application credentials in the admin panel."))?;
-            let secret_enc = config.1.filter(|value| !value.is_empty()).ok_or_else(|| {
-                anyhow::anyhow!("Microsoft OAuth2 client secret is not configured.")
-            })?;
-            let client_secret = crate::crypto::decrypt_value(key, &secret_enc)?;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:8400")
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!("Could not open the Microsoft callback on port 8400: {e}")
+                })?;
 
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-            let port = listener.local_addr()?.port();
-            let redirect_uri = format!("http://localhost:{port}/callback");
-            let state = Uuid::new_v4().to_string();
-            let auth_url = crate::microsoft_graph::build_auth_url(
-                &client_id,
-                &config.2,
-                &redirect_uri,
-                &state,
-            )?;
-            println!("\nOpen this URL to connect your Microsoft 365 calendar:\n");
+            println!("\nOpen this URL in your browser to authorize Cascade Calendar:\n");
             println!("  {auth_url}\n");
             if open::that(&auth_url).is_err() {
-                println!("(Could not open a browser automatically. Copy the URL above.)");
+                println!("(Could not open browser automatically. Please copy the URL above.)");
             }
             println!("{} Waiting for authorization…", "…".dimmed());
 
@@ -605,84 +811,130 @@ pub async fn run(pool: &SqlitePool, key: &[u8; 32], cmd: SourceCommands) -> Resu
             let mut buf = [0u8; 8192];
             let n = stream.read(&mut buf).await?;
             let request = String::from_utf8_lossy(&buf[..n]);
-            let path = request
-                .lines()
-                .next()
-                .and_then(|line| line.split_whitespace().nth(1))
-                .unwrap_or("");
-            let response_body = "<html><body><h2>Microsoft 365 connected</h2><p>You can close this tab and return to the terminal.</p></body></html>";
+            let path = request.split_whitespace().nth(1).unwrap_or("");
+            let callback = reqwest::Url::parse(REDIRECT_URI)?.join(path)?;
+            let params: std::collections::HashMap<String, String> =
+                callback.query_pairs().into_owned().collect();
+            let response_body = "<html><body><h2>Authorization received</h2><p>You can close this tab and return to the terminal.</p></body></html>";
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 response_body.len(),
                 response_body
             );
             let _ = stream.write_all(response.as_bytes()).await;
+            drop(stream);
 
-            let callback = reqwest::Url::parse(&format!("http://localhost:8400{path}"))?;
-            let params: std::collections::HashMap<String, String> =
-                callback.query_pairs().into_owned().collect();
+            let state = params.get("state").map(String::as_str).unwrap_or_default();
+            let pending = crate::microsoft_oauth::consume_state(pool, &user_id, state).await?;
             if let Some(error) = params.get("error") {
-                bail!("Microsoft authorization failed: {error}");
-            }
-            if params.get("state") != Some(&state) {
-                bail!("CSRF state mismatch. Please start the connection again.");
+                bail!("Authorization failed: {}", error);
             }
             let code = params
                 .get("code")
                 .ok_or_else(|| anyhow::anyhow!("No authorization code received"))?;
-            let token = crate::microsoft_graph::exchange_code(
-                &client_id,
-                &client_secret,
-                &config.2,
-                code,
-                &redirect_uri,
-            )
-            .await?;
-            let refresh_token = token
-                .refresh_token
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("Microsoft did not issue a refresh token"))?;
-            let identity = crate::microsoft_graph::fetch_identity(&token.access_token).await?;
-            let username = identity
-                .mail
-                .or(identity.user_principal_name)
-                .ok_or_else(|| anyhow::anyhow!("Microsoft profile has no email address"))?;
-            let provider = crate::microsoft_graph::GraphProvider::new(&token.access_token);
-            provider.check_connection().await?;
-
-            let access_token_enc = crate::crypto::encrypt_password(key, &token.access_token)?;
-            let refresh_token_enc = crate::crypto::encrypt_password(key, refresh_token)?;
-            let expires_at = (chrono::Utc::now()
-                + chrono::Duration::seconds(token.expires_in.unwrap_or(3600)))
-            .to_rfc3339();
-            let id = Uuid::new_v4().to_string();
-            let display_name = name.unwrap_or_else(|| "Microsoft 365 Calendar".to_string());
-            sqlx::query(
-                "INSERT INTO caldav_sources (id, account_id, name, url, username, auth_type, oauth2_provider, access_token_enc, refresh_token_enc, token_expires_at, provider_type)
-                 VALUES (?, ?, ?, ?, ?, 'oauth2', 'microsoft', ?, ?, ?, ?)",
-            )
-            .bind(&id)
-            .bind(&account.0)
-            .bind(&display_name)
-            .bind(crate::microsoft_graph::API_BASE)
-            .bind(&username)
-            .bind(&access_token_enc)
-            .bind(&refresh_token_enc)
-            .bind(&expires_at)
-            .bind(factory::kinds::MICROSOFT_GRAPH)
-            .execute(pool)
-            .await?;
-
+            let id = crate::microsoft_oauth::finish_authorization(pool, key, pending, code).await?;
+            if let Some(name) = name {
+                sqlx::query("UPDATE caldav_sources SET name = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(&id)
+                    .execute(pool)
+                    .await?;
+            }
             println!(
-                "{} Microsoft 365 source '{}' added (id: {}, user: {})",
+                "{} Microsoft 365 calendar connected, read-only (id: {})",
                 "✓".green(),
-                display_name,
-                &id[..8],
-                username
+                &id[..8]
             );
             println!("Run `calrs sync` to fetch your calendars.");
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr;
+
+    /// A source ID prefix matching two sources is refused instead of
+    /// acting on whichever one the database returns first.
+    #[tokio::test]
+    async fn calendars_refuses_an_ambiguous_source_prefix() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::from_str("sqlite::memory:").unwrap())
+            .await
+            .unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        sqlx::query("INSERT INTO accounts (id, name, email, timezone) VALUES ('acc', 'A', 'a@example.com', 'UTC')")
+            .execute(&pool).await.unwrap();
+        for id in ["ab12-one", "ab34-two"] {
+            sqlx::query("INSERT INTO caldav_sources (id, account_id, name, url, username) VALUES (?, 'acc', ?, 'https://dav.example.com/', 'u')")
+                .bind(id).bind(id).execute(&pool).await.unwrap();
+        }
+
+        let err = run(
+            &pool,
+            &[0u8; 32],
+            SourceCommands::Calendars {
+                id: "ab".to_string(),
+                enable: vec![],
+                disable: vec![],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("matches 2 sources"), "{err}");
+
+        // Remove, update and test refuse the same prefix, and remove deletes
+        // nothing.
+        for cmd in [
+            SourceCommands::Remove { id: "ab".into() },
+            SourceCommands::Update {
+                id: "ab".into(),
+                name: Some("renamed".into()),
+                url: None,
+                username: None,
+                password: false,
+                password_stdin: false,
+            },
+            SourceCommands::Test { id: "ab".into() },
+        ] {
+            let err = run(&pool, &[0u8; 32], cmd).await.unwrap_err();
+            assert!(err.to_string().contains("matches 2 sources"), "{err}");
+        }
+        let names: Vec<String> = sqlx::query_scalar("SELECT name FROM caldav_sources ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(names, ["ab12-one", "ab34-two"]);
+
+        // Wildcards and an empty ID are not patterns, and unknown IDs fail.
+        for id in ["%", "_b12", "", "zz"] {
+            let err = run(&pool, &[0u8; 32], SourceCommands::Remove { id: id.into() })
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("No source found")
+                    || err.to_string().contains("give a source ID"),
+                "{id:?}: {err}"
+            );
+        }
+
+        // A unique prefix still works.
+        run(
+            &pool,
+            &[0u8; 32],
+            SourceCommands::Remove { id: "ab12".into() },
+        )
+        .await
+        .unwrap();
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM caldav_sources")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, ["ab34-two"]);
+    }
 }

@@ -343,57 +343,47 @@ fn guest_confirmation_email_body_construction() {
 }
 
 #[test]
-fn guest_pending_email_body_excludes_location() {
-    // Mirrors send_guest_pending_notice_ex — location should NOT be included
-    let details = sample_booking_details();
-
-    let time_display = format!(
-        "{} \u{2013} {} ({})",
-        details.start_time, details.end_time, details.guest_timezone
-    );
-
-    let mut rows = vec![
-        EmailRow {
-            label: "Event".to_string(),
-            value: details.event_title.clone(),
-        },
-        EmailRow {
-            label: "Date".to_string(),
-            value: details.date.clone(),
-        },
-        EmailRow {
-            label: "Time".to_string(),
-            value: time_display,
-        },
-        EmailRow {
-            label: "Host".to_string(),
-            value: details.host_name.clone(),
-        },
-    ];
-    // Note: no location row for pending emails
-    if let Some(notes) = &details.notes {
-        rows.push(EmailRow {
-            label: "Notes".to_string(),
-            value: notes.clone(),
-        });
+fn automatic_expiry_keeps_the_submitted_name_out_of_both_bodies() {
+    let details = cancellation_from(&sample_booking_details());
+    let mail = compose_guest_pending_expired(&details, None);
+    for part in [&mail.subject, &mail.plain, &mail.html] {
+        assert!(!part.contains(&details.guest_name));
+        assert!(part.contains(&details.event_title));
     }
+}
 
-    let html = render_html_email_with_actions(
-        &format!("Hi {},", h(&details.guest_name)),
-        &format!(
-            "Your booking request is awaiting confirmation from {}.",
-            h(&details.host_name)
-        ),
-        Accent::Warning,
-        &rows,
-        Some("You\u{2019}ll receive another email once it\u{2019}s confirmed."),
-        &[],
-    );
+#[test]
+fn guest_pending_notice_omits_submitted_text_but_keeps_actions_and_footer() {
+    let details = BookingDetails {
+        answers: vec![BookingAnswer {
+            kind: "short_text".into(),
+            label: "Company".into(),
+            value: "Example Ltd".into(),
+            ..Default::default()
+        }],
+        guest_footer: Some("Contact reception".into()),
+        ..sample_booking_details()
+    };
+    let cancel = "https://cal.rs/booking/cancel/tok1";
+    let reschedule = "https://cal.rs/booking/reschedule/tok2";
+    let guest = compose_guest_pending_notice(&details, Some(cancel), Some(reschedule));
+    let host = compose_host_approval_email(&details, None, None, None, None);
 
-    assert!(html.contains("awaiting confirmation from Alice Smith"));
-    assert!(html.contains(WARNING)); // amber accent for pending
-    assert!(!html.contains("Location")); // No location in pending emails
-    assert!(html.contains("Notes"));
+    for text in ["Jane Doe", "Discuss project roadmap", "Example Ltd"] {
+        assert!(host.plain.contains(text));
+        assert!(host.html.contains(text));
+        assert!(!guest.subject.contains(text));
+        assert!(!guest.plain.contains(text));
+        assert!(!guest.html.contains(text));
+    }
+    for body in [&guest.plain, &guest.html] {
+        assert!(body.contains("30min Intro"));
+        assert!(body.contains("Alice Smith"));
+        assert!(body.contains("Contact reception"));
+        assert!(body.contains(cancel));
+        assert!(!body.contains("meet.example.com"));
+    }
+    assert!(guest.html.contains(reschedule));
 }
 
 #[test]
@@ -1171,13 +1161,9 @@ fn pending_notice_is_written_in_the_guest_language() {
 
     assert_eq!(
         mail.subject,
-        "[En attente de confirmation] 30min Intro \u{2014} 2026-04-10"
+        "[En attente de confirmation] 30min Intro \u{2014} vendredi 10 avril 2026"
     );
-    assert!(
-        mail.plain.starts_with("Bonjour Jane Doe,"),
-        "{}",
-        mail.plain
-    );
+    assert!(mail.plain.starts_with("Bonjour,"), "{}", mail.plain);
     assert!(mail
         .plain
         .contains("Votre demande de réservation a été envoyée à Alice Smith"));
@@ -1210,9 +1196,9 @@ fn pending_notice_without_a_stored_language_is_english() {
     let mail = compose_guest_pending_notice(&sample_booking_details(), None, None);
     assert_eq!(
         mail.subject,
-        "[Pending confirmation] 30min Intro \u{2014} 2026-04-10"
+        "[Pending confirmation] 30min Intro \u{2014} Friday, April 10, 2026"
     );
-    assert!(mail.plain.starts_with("Hi Jane Doe,"));
+    assert!(mail.plain.starts_with("Hi,"));
     assert!(mail
         .plain
         .contains("Your booking request has been sent to Alice Smith."));
@@ -1240,7 +1226,7 @@ fn decline_notice_is_written_in_the_guest_language() {
 
     assert_eq!(
         mail.subject,
-        "[Réservation refusée] 30min Intro \u{2014} 2026-04-10"
+        "[Réservation refusée] 30min Intro \u{2014} vendredi 10 avril 2026"
     );
     assert!(mail.plain.starts_with("Bonjour Jane Doe,"));
     assert!(mail
@@ -1266,7 +1252,7 @@ fn decline_notice_without_a_stored_language_is_english() {
     let mail = compose_guest_decline_notice(&cancellation_from(&sample_booking_details()));
     assert_eq!(
         mail.subject,
-        "[Booking declined] 30min Intro \u{2014} 2026-04-10"
+        "[Booking declined] 30min Intro \u{2014} Friday, April 10, 2026"
     );
     assert!(mail
         .plain
@@ -1385,7 +1371,7 @@ fn host_notification_is_written_in_the_host_language() {
     let mail = compose_host_notification(&host_in(Some("de")));
     assert_eq!(
         mail.subject,
-        "Neue Buchung: 30min Intro, Jane Doe (2026-04-10)"
+        "Neue Buchung: 30min Intro, Jane Doe (Freitag, 10. April 2026)"
     );
     assert!(mail.plain.starts_with("Neue Buchung!"), "{}", mail.plain);
     assert!(mail.plain.contains("Gast: Jane Doe <jane@example.com>"));
@@ -1411,7 +1397,7 @@ fn host_notification_without_a_language_is_english() {
         let mail = compose_host_notification(&host_in(lang));
         assert_eq!(
             mail.subject,
-            "New booking: 30min Intro, Jane Doe (2026-04-10)"
+            "New booking: 30min Intro, Jane Doe (Friday, April 10, 2026)"
         );
         assert!(mail.plain.starts_with("New booking!"));
         assert!(mail.plain.contains("Jane Doe booked a slot with you."));
@@ -1437,19 +1423,19 @@ fn host_email_ignores_the_guest_language() {
 
 #[test]
 fn host_booking_confirmed_is_written_in_the_host_language() {
-    let mail = compose_host_booking_confirmed(&host_in(Some("fr")));
+    let mail = compose_host_booking_confirmed(&host_in(Some("fr")), None);
     assert_eq!(
         mail.subject,
-        "Confirmation : 30min Intro, Jane Doe (2026-04-10)"
+        "Confirmation : 30min Intro, Jane Doe (vendredi 10 avril 2026)"
     );
     assert!(mail.plain.starts_with("Réservation confirmée"));
     assert!(mail.html.contains("<html lang=\"fr\">"));
     assert_no_english(&mail, &["Booking confirmed", "You approved", "calendar."]);
 
-    let mail = compose_host_booking_confirmed(&host_in(None));
+    let mail = compose_host_booking_confirmed(&host_in(None), None);
     assert_eq!(
         mail.subject,
-        "Confirmed: 30min Intro, Jane Doe (2026-04-10)"
+        "Confirmed: 30min Intro, Jane Doe (Friday, April 10, 2026)"
     );
     assert!(mail.html.contains("<html lang=\"en\">"));
 }
@@ -1465,7 +1451,7 @@ fn host_calendar_sync_failure_is_written_in_the_host_language() {
     assert!(mail
         .plain
         .starts_with("Dein Kalender wurde nicht aktualisiert"));
-    assert!(mail.plain.contains("Neues Datum: 2026-04-10"));
+    assert!(mail.plain.contains("Neues Datum: Freitag, 10. April 2026"));
     // The technical reason is shown as the API returned it.
     assert!(mail.plain.contains("HTTP 409"));
     assert!(mail.html.contains("<html lang=\"de\">"));
@@ -1474,20 +1460,26 @@ fn host_calendar_sync_failure_is_written_in_the_host_language() {
     let mail = compose_host_calendar_sync_failure(&host_in(None), "HTTP 409");
     assert_eq!(
         mail.subject,
-        "Action needed: calendar not updated for 30min Intro (2026-04-10)"
+        "Action needed: calendar not updated for 30min Intro (Friday, April 10, 2026)"
     );
 }
 
 #[test]
 fn host_reminder_is_written_in_the_host_language() {
-    let mail = compose_host_reminder(&host_in(Some("fr")));
-    assert_eq!(mail.subject, "Rappel : 30min Intro, Jane Doe (2026-04-10)");
+    let mail = compose_host_reminder(&host_in(Some("fr")), None);
+    assert_eq!(
+        mail.subject,
+        "Rappel : 30min Intro, Jane Doe (vendredi 10 avril 2026)"
+    );
     assert!(mail.plain.starts_with("Réservation à venir"));
     assert!(mail.html.contains("<html lang=\"fr\">"));
     assert_no_english(&mail, &["Reminder", "Upcoming", "coming up"]);
 
-    let mail = compose_host_reminder(&host_in(None));
-    assert_eq!(mail.subject, "Reminder: 30min Intro, Jane Doe (2026-04-10)");
+    let mail = compose_host_reminder(&host_in(None), None);
+    assert_eq!(
+        mail.subject,
+        "Reminder: 30min Intro, Jane Doe (Friday, April 10, 2026)"
+    );
     assert!(mail.plain.starts_with("Upcoming booking"));
 }
 
@@ -1498,10 +1490,10 @@ fn host_cancellation_is_written_in_the_host_language() {
         cancelled_by_host: false,
         ..cancellation_from(&sample_booking_details())
     };
-    let mail = compose_host_cancellation(&details);
+    let mail = compose_host_cancellation(&details, None);
     assert_eq!(
         mail.subject,
-        "Annulation : 30min Intro, Jane Doe (2026-04-10)"
+        "Annulation : 30min Intro, Jane Doe (vendredi 10 avril 2026)"
     );
     assert!(mail.plain.starts_with("Réservation annulée"));
     assert!(mail.plain.contains("Jane Doe a annulé sa réservation."));
@@ -1509,14 +1501,17 @@ fn host_cancellation_is_written_in_the_host_language() {
     assert!(mail.html.contains("<html lang=\"fr\">"));
     assert_no_english(&mail, &["Cancelled", "cancelled their", "Reason:"]);
 
-    let mail = compose_host_cancellation(&CancellationDetails {
-        host_language: None,
-        cancelled_by_host: true,
-        ..details
-    });
+    let mail = compose_host_cancellation(
+        &CancellationDetails {
+            host_language: None,
+            cancelled_by_host: true,
+            ..details
+        },
+        None,
+    );
     assert_eq!(
         mail.subject,
-        "Cancelled: 30min Intro, Jane Doe (2026-04-10)"
+        "Cancelled: 30min Intro, Jane Doe (Friday, April 10, 2026)"
     );
     assert!(mail.plain.contains("You cancelled this booking."));
 }
@@ -1532,10 +1527,11 @@ fn host_approval_request_is_written_in_the_host_language() {
         Some("tok"),
         Some("https://cal.example.com/"),
         None,
+        None,
     );
     assert_eq!(
         mail.subject,
-        "Action requise : 30min Intro, Jane Doe (2026-04-10)"
+        "Action requise : 30min Intro, Jane Doe (vendredi 10 avril 2026)"
     );
     assert!(mail
         .plain
@@ -1559,7 +1555,7 @@ fn host_approval_request_is_written_in_the_host_language() {
     );
 
     // Without a base URL the plain text points to the dashboard instead.
-    let mail = compose_host_approval_email(&details, Some("tok"), None, None);
+    let mail = compose_host_approval_email(&details, Some("tok"), None, None, None);
     assert!(mail
         .plain
         .contains("Connectez-vous à votre tableau de bord"));
@@ -1568,32 +1564,50 @@ fn host_approval_request_is_written_in_the_host_language() {
 
 #[test]
 fn host_approval_reminder_is_written_in_the_host_language() {
+    // 16:00 UTC is 6:00 PM in Paris (summer time).
+    let deadline = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 4, 9, 16, 0, 0).unwrap();
+    let in_paris = |lang: Option<&str>| BookingDetails {
+        host_timezone: "Europe/Paris".to_string(),
+        ..host_in(lang)
+    };
     let mail = compose_host_approval_email(
-        &host_in(Some("de")),
+        &in_paris(Some("de")),
         Some("tok"),
         Some("https://cal.example.com"),
-        Some("2026-04-09 18:00 (Europe/Paris)"),
+        Some(deadline),
+        None,
     );
     assert_eq!(
         mail.subject,
-        "Erinnerung: Jane Doe wartet auf deine Antwort (30min Intro, 2026-04-10)"
+        "Erinnerung: Jane Doe wartet auf deine Antwort (30min Intro, Freitag, 10. April 2026)"
+    );
+    assert!(
+        mail.plain.contains(
+            "am Donnerstag, 9. April 2026 um 6:00 PM (Europe/Paris) automatisch abgelehnt"
+        ),
+        "{}",
+        mail.plain
     );
     assert!(mail
         .plain
-        .contains("am 2026-04-09 18:00 (Europe/Paris) automatisch abgelehnt"));
-    assert!(mail.plain.contains("Läuft ab: 2026-04-09 18:00"));
+        .contains("Läuft ab: Donnerstag, 9. April 2026 um 6:00 PM (Europe/Paris)"));
+    assert!(!mail.plain.contains("2026-04-09"), "no ISO deadline left");
     assert!(mail.html.contains(">Genehmigen</a>"));
     assert_no_english(&mail, &["Reminder", "waiting", "Expires"]);
 
     let mail = compose_host_approval_email(
-        &host_in(None),
+        &in_paris(None),
         Some("tok"),
         Some("https://cal.example.com"),
-        Some("2026-04-09 18:00 (Europe/Paris)"),
+        Some(deadline),
+        None,
     );
+    assert!(mail
+        .plain
+        .contains("on Thursday, April 9, 2026 at 6:00 PM (Europe/Paris)."));
     assert_eq!(
         mail.subject,
-        "Reminder: Jane Doe is waiting for your answer (30min Intro, 2026-04-10)"
+        "Reminder: Jane Doe is waiting for your answer (30min Intro, Friday, April 10, 2026)"
     );
     assert!(mail
         .plain
@@ -1607,7 +1621,10 @@ fn host_pending_expired_is_written_in_the_host_language() {
         ..cancellation_from(&sample_booking_details())
     };
     let mail = compose_host_pending_expired(&details);
-    assert_eq!(mail.subject, "Wygasła: 30min Intro, Jane Doe (2026-04-10)");
+    assert_eq!(
+        mail.subject,
+        "Wygasła: 30min Intro, Jane Doe (piątek, 10 kwietnia 2026)"
+    );
     assert!(mail.plain.starts_with("Prośba o rezerwację wygasła"));
     assert!(mail.html.contains("<html lang=\"pl\">"));
     assert_no_english(&mail, &["Expired", "Nobody answered", "Guest:"]);
@@ -1618,7 +1635,7 @@ fn host_pending_expired_is_written_in_the_host_language() {
     });
     assert_eq!(
         mail.subject,
-        "Expired: 30min Intro with Jane Doe (2026-04-10)"
+        "Expired: 30min Intro with Jane Doe (Friday, April 10, 2026)"
     );
 }
 
@@ -1629,15 +1646,23 @@ fn host_reschedule_request_is_written_in_the_host_language() {
         guest_language: Some("fr".to_string()),
         ..sample_reschedule_details()
     };
-    let mail =
-        compose_host_reschedule_request(&details, Some("tok"), Some("https://cal.example.com"));
+    let mail = compose_host_reschedule_request(
+        &details,
+        Some("tok"),
+        Some("https://cal.example.com"),
+        None,
+    );
     assert_eq!(
         mail.subject,
         "Verschiebungsanfrage: 30min call, Jane (jane@example.com)"
     );
     assert!(mail.plain.starts_with("Hallo Alice,"));
-    assert!(mail.plain.contains("Bisher: 2026-03-16 um 10:00 AM"));
-    assert!(mail.plain.contains("Angefragt: 2026-03-17 um 2:00 PM"));
+    assert!(mail
+        .plain
+        .contains("Bisher: Montag, 16. März 2026 um 10:00 AM"));
+    assert!(mail
+        .plain
+        .contains("Angefragt: Dienstag, 17. März 2026 um 2:00 PM"));
     assert!(mail.html.contains(">Ablehnen</a>"));
     assert!(mail.html.contains("<html lang=\"de\">"));
     assert_no_english(
@@ -1650,6 +1675,7 @@ fn host_reschedule_request_is_written_in_the_host_language() {
             host_language: None,
             ..details
         },
+        None,
         None,
         None,
     );
@@ -1669,11 +1695,11 @@ fn host_reschedule_request_shows_the_guest_phone_and_notes() {
         guest_phone: Some("+33612345678".to_string()),
         ..sample_reschedule_details()
     };
-    let mail = compose_host_reschedule_request(&details, None, None);
+    let mail = compose_host_reschedule_request(&details, None, None, None);
     assert!(mail.plain.contains("Phone: +33612345678"), "{}", mail.plain);
     assert!(mail.plain.contains("Bring the quote"), "{}", mail.plain);
 
-    let mail = compose_host_reschedule_request(&sample_reschedule_details(), None, None);
+    let mail = compose_host_reschedule_request(&sample_reschedule_details(), None, None, None);
     assert!(!mail.plain.contains("Phone:"), "{}", mail.plain);
 }
 
@@ -1683,12 +1709,13 @@ fn watcher_claim_offer_is_written_in_the_watcher_language() {
         &sample_booking_details(),
         "Wanda",
         Some("fr"),
+        None,
         "Alice Smith",
         "https://cal.example.com/booking/claim/b?token=t",
     );
     assert_eq!(
         mail.subject,
-        "À prendre en charge : 30min Intro, Jane Doe (2026-04-10)"
+        "À prendre en charge : 30min Intro, Jane Doe (vendredi 10 avril 2026)"
     );
     assert!(mail.plain.starts_with("Bonjour Wanda,"));
     assert!(mail.plain.contains("Attribuée à : Alice Smith"));
@@ -1702,30 +1729,31 @@ fn watcher_claim_offer_is_written_in_the_watcher_language() {
         &sample_booking_details(),
         "Wanda",
         None,
+        None,
         "Alice Smith",
         "https://cal.example.com/c",
     );
     assert_eq!(
         mail.subject,
-        "Claim available: 30min Intro, Jane Doe (2026-04-10)"
+        "Claim available: 30min Intro, Jane Doe (Friday, April 10, 2026)"
     );
 }
 
 #[test]
 fn claim_confirmation_is_written_in_the_claimant_language() {
-    let mail = compose_claim_confirmation(&sample_booking_details(), "Wanda", Some("de"));
+    let mail = compose_claim_confirmation(&sample_booking_details(), "Wanda", Some("de"), None);
     assert_eq!(
         mail.subject,
-        "Buchung übernommen: 30min Intro, Jane Doe (2026-04-10)"
+        "Buchung übernommen: 30min Intro, Jane Doe (Freitag, 10. April 2026)"
     );
     assert!(mail.plain.starts_with("Hallo Wanda,"));
     assert!(mail.html.contains("<html lang=\"de\">"));
     assert_no_english(&mail, &["claimed", "attendee", "Hi "]);
 
-    let mail = compose_claim_confirmation(&sample_booking_details(), "Wanda", None);
+    let mail = compose_claim_confirmation(&sample_booking_details(), "Wanda", None, None);
     assert_eq!(
         mail.subject,
-        "Booking claimed: 30min Intro, Jane Doe (2026-04-10)"
+        "Booking claimed: 30min Intro, Jane Doe (Friday, April 10, 2026)"
     );
 }
 
@@ -1749,9 +1777,9 @@ fn guest_pick_new_time_is_written_in_the_booking_language() {
     assert!(mail
         .plain
         .contains("Alice Smith doit reprogrammer votre réservation."));
-    assert!(mail
-        .plain
-        .contains("Initialement : 2026-04-10 à 2:00 PM \u{2013} 2:30 PM (Europe/Paris)"));
+    assert!(mail.plain.contains(
+        "Initialement : vendredi 10 avril 2026 à 2:00 PM \u{2013} 2:30 PM (Europe/Paris)"
+    ));
     assert!(mail.html.contains(">Annuler la réservation</a>"));
     assert!(mail.html.contains("<html lang=\"fr\">"));
     assert_no_english(
@@ -1784,7 +1812,7 @@ fn guest_reschedule_notification_is_written_in_the_booking_language() {
         ta(
             "fr",
             "email-confirm-subject",
-            [("event", "30min call"), ("date", "2026-03-17")]
+            [("event", "30min call"), ("date", "mardi 17 mars 2026")]
         )
     );
     assert!(mail.plain.starts_with("Bonjour Jane,"));
@@ -1793,8 +1821,8 @@ fn guest_reschedule_notification_is_written_in_the_booking_language() {
         .contains("Votre réservation a été reprogrammée par Alice."));
     assert!(mail
         .plain
-        .contains("Précédemment : 2026-03-16 à 10:00 AM \u{2013} 10:30 AM (Europe/Paris)"));
-    assert!(mail.plain.contains("Nouvelle date : 2026-03-17"));
+        .contains("Précédemment : lundi 16 mars 2026 à 10:00 AM \u{2013} 10:30 AM (Europe/Paris)"));
+    assert!(mail.plain.contains("Nouvelle date : mardi 17 mars 2026"));
     assert!(mail
         .plain
         .contains("Besoin de reprogrammer ? https://cal.example.com/booking/reschedule/r"));
@@ -1848,7 +1876,12 @@ fn attendee_reschedule_is_written_in_the_booking_language() {
     assert!(mail
         .plain
         .contains("Una reserva en la que participas ha cambiado de horario."));
-    assert!(mail.plain.contains("2026-03-09"), "{}", mail.plain);
+    assert!(
+        mail.plain
+            .contains("lunes, 9 de marzo de 2026 a las 9:00 AM \u{2013} 9:30 AM"),
+        "{}",
+        mail.plain
+    );
     assert!(mail.plain.contains("Organizador: Alice Smith"));
     assert!(mail.html.contains("<html lang=\"es\">"));
     assert_no_english(&mail, &["has moved", "Organizer", "Booked by", "Previous"]);
@@ -1875,6 +1908,7 @@ fn invite_email_is_written_in_the_inviter_language() {
         Some("Bis bald"),
         "https://cal.example.com/u/alice/demo?invite=t",
         Some("2026-04-17"),
+        None,
     );
     assert_eq!(
         mail.subject,
@@ -1894,7 +1928,7 @@ fn invite_email_is_written_in_the_inviter_language() {
         &["invited you", "Invited by", "Choose a time", "Hi "],
     );
 
-    let mail = compose_invite_email("en", "Gina", "Demo", "Alice", None, "https://x", None);
+    let mail = compose_invite_email("en", "Gina", "Demo", "Alice", None, "https://x", None, None);
     assert_eq!(mail.subject, "Alice invited you to book: Demo");
 }
 
@@ -1937,12 +1971,472 @@ fn host_booking_emails_carry_the_guest_phone_and_notes() {
         ..host_in(None)
     };
     for mail in [
-        compose_host_booking_confirmed(&details),
-        compose_host_reminder(&details),
+        compose_host_booking_confirmed(&details, None),
+        compose_host_reminder(&details, None),
         compose_host_notification(&details),
     ] {
         assert!(mail.plain.contains("Phone: +33612345678"), "{}", mail.plain);
         assert!(mail.plain.contains("Bring the quote"), "{}", mail.plain);
         assert!(mail.html.contains("+33612345678"));
+    }
+}
+
+// --- The date is written out in the reader's language, as on the booking pages ---
+
+/// 2026-04-10, the date of `sample_booking_details`, as each reader sees it.
+/// `de-formal` reads the German date through its fallback to `de`.
+const APRIL_10: [(&str, &str); 4] = [
+    ("de", "Freitag, 10. April 2026"),
+    ("de-formal", "Freitag, 10. April 2026"),
+    ("en", "Friday, April 10, 2026"),
+    ("fr", "vendredi 10 avril 2026"),
+];
+
+/// The long date is in both bodies (and the subject when it names the
+/// date), and the stored `YYYY-MM-DD` is nowhere a reader sees it.
+fn assert_long_date(mail: &ComposedEmail, long: &str, in_subject: bool) {
+    assert!(mail.plain.contains(long), "{long} not in: {}", mail.plain);
+    assert!(mail.html.contains(long), "{long} not in the HTML");
+    if in_subject {
+        assert!(
+            mail.subject.contains(long),
+            "{long} not in: {}",
+            mail.subject
+        );
+    }
+    for part in [&mail.subject, &mail.plain, &mail.html] {
+        assert!(!part.contains("2026-04-10"), "ISO date left in: {part}");
+    }
+}
+
+#[test]
+fn long_date_writes_a_stored_date_out_in_the_reader_language() {
+    for (lang, long) in APRIL_10 {
+        assert_eq!(long_date(lang, "2026-04-10"), long);
+    }
+    // An unknown locale reads English, like every other string.
+    assert_eq!(long_date("xx", "2026-04-10"), "Friday, April 10, 2026");
+    // Anything that is not a stored date is shown as it came.
+    assert_eq!(long_date("de", "10/04/2026"), "10/04/2026");
+    assert_eq!(long_date("de", ""), "");
+}
+
+#[test]
+fn guest_emails_write_the_date_out_in_the_booking_language() {
+    for (lang, long) in APRIL_10 {
+        let details = BookingDetails {
+            guest_language: Some(lang.to_string()),
+            ..sample_booking_details()
+        };
+        let cancelled = cancellation_from(&details);
+        let mails = [
+            (compose_guest_pending_notice(&details, None, None), true),
+            (
+                compose_guest_reschedule_approved(&details, None, None, None, None),
+                true,
+            ),
+            (
+                compose_guest_pick_new_time(&details, "https://cal.example.com/r", None),
+                false,
+            ),
+            (compose_attendee_confirmation(&details, lang), true),
+            (compose_guest_decline_notice(&cancelled), true),
+            (compose_guest_pending_expired(&cancelled, None), true),
+            (compose_attendee_cancellation(&cancelled, lang), true),
+        ];
+        for (mail, in_subject) in &mails {
+            assert_long_date(mail, long, *in_subject);
+        }
+    }
+}
+
+#[test]
+fn host_emails_write_the_date_out_in_the_host_language() {
+    for (lang, long) in APRIL_10 {
+        let details = host_in(Some(lang));
+        let cancelled = CancellationDetails {
+            host_language: Some(lang.to_string()),
+            cancelled_by_host: false,
+            ..cancellation_from(&details)
+        };
+        let mails = [
+            compose_host_notification(&details),
+            compose_host_booking_confirmed(&details, None),
+            compose_host_reminder(&details, None),
+            compose_host_approval_email(&details, None, None, None, None),
+            compose_host_calendar_sync_failure(&details, "HTTP 409"),
+            compose_host_cancellation(&cancelled, None),
+            compose_host_pending_expired(&cancelled),
+            compose_watcher_claim_notification(
+                &details,
+                "Wes",
+                Some(lang),
+                None,
+                "Bob",
+                "https://c",
+            ),
+            compose_claim_confirmation(&details, "Wes", Some(lang), None),
+        ];
+        for mail in &mails {
+            assert_long_date(mail, long, true);
+        }
+    }
+}
+
+/// A host in another timezone reads the date their own clock shows, and
+/// in their own language: 23:30 in Paris is already the next day in Tokyo.
+#[test]
+fn host_long_date_follows_the_host_timezone() {
+    let details = BookingDetails {
+        start_time: "23:30".to_string(),
+        end_time: "23:59".to_string(),
+        host_timezone: "Asia/Tokyo".to_string(),
+        ..host_in(Some("de"))
+    };
+    let mail = compose_host_notification(&details);
+    assert!(
+        mail.plain.contains("Datum: Samstag, 11. April 2026"),
+        "{}",
+        mail.plain
+    );
+}
+
+/// The invite's expiry, stored as a UTC datetime, is written out in the
+/// inviter's language with the zone named, not shown raw.
+#[test]
+fn invite_expiry_is_written_out_with_its_zone() {
+    let mail = compose_invite_email(
+        "fr",
+        "Jane",
+        "30min Intro",
+        "Alice",
+        None,
+        "https://cal.example.com/i/tok",
+        Some("2026-04-09 16:00:00"),
+        None,
+    );
+    assert!(
+        mail.plain.contains("jeudi 9 avril 2026 à 4:00 PM (UTC)"),
+        "{}",
+        mail.plain
+    );
+    assert!(!mail.plain.contains("2026-04-09"));
+    // Anything else is shown as it came rather than dropped.
+    let mail = compose_invite_email("en", "Jane", "T", "Alice", None, "u", Some("soon"), None);
+    assert!(mail.plain.contains("soon"));
+}
+
+/// A watcher or claimant who is not the host reads the date and the time in
+/// their own timezone, with the zone named: 6:00 AM on Saturday in Tokyo is
+/// 11:00 PM on Friday in Paris (summer time).
+#[test]
+fn watcher_and_claim_emails_use_the_recipient_timezone() {
+    let details = BookingDetails {
+        date: "2026-04-11".to_string(),
+        start_time: "06:00".to_string(),
+        end_time: "06:30".to_string(),
+        guest_timezone: "Asia/Tokyo".to_string(),
+        host_timezone: "Asia/Tokyo".to_string(),
+        utc_times: Some((
+            "20260410T210000Z".to_string(),
+            "20260410T213000Z".to_string(),
+        )),
+        ..sample_booking_details()
+    };
+    let offer = compose_watcher_claim_notification(
+        &details,
+        "Wes",
+        Some("en"),
+        Some("Europe/Paris"),
+        "Bob",
+        "https://c",
+    );
+    assert!(
+        offer.plain.contains("Friday, April 10, 2026"),
+        "{}",
+        offer.plain
+    );
+    assert!(
+        offer.plain.contains("11:00 PM – 11:30 PM (Europe/Paris)"),
+        "{}",
+        offer.plain
+    );
+    assert!(!offer.plain.contains("Saturday"));
+
+    let claimed = compose_claim_confirmation(&details, "Wes", Some("en"), Some("Europe/Paris"));
+    assert!(
+        claimed.subject.contains("Friday, April 10, 2026"),
+        "{}",
+        claimed.subject
+    );
+    assert!(claimed.plain.contains("11:00 PM – 11:30 PM (Europe/Paris)"));
+
+    // No usable timezone of their own: the host's, still named.
+    let offer =
+        compose_watcher_claim_notification(&details, "Wes", Some("en"), Some(""), "Bob", "u");
+    assert!(
+        offer.plain.contains("Saturday, April 11, 2026"),
+        "{}",
+        offer.plain
+    );
+    assert!(
+        offer.plain.contains("6:00 AM – 6:30 AM (Asia/Tokyo)"),
+        "{}",
+        offer.plain
+    );
+}
+
+/// #173: host notes keep their line breaks in the HTML part (escaped
+/// first), and the plain part stays as written.
+#[test]
+fn host_notes_keep_their_line_breaks_in_html_emails() {
+    let notes = "Call <the CFO>\nthen send the quote";
+    for mail in [
+        compose_host_reminder(&host_in(None), Some(notes)),
+        compose_host_booking_confirmed(&host_in(None), Some(notes)),
+    ] {
+        assert!(
+            mail.html
+                .contains("Call &lt;the CFO&gt;<br>then send the quote"),
+            "{}",
+            mail.html
+        );
+        assert!(mail.plain.contains(notes), "{}", mail.plain);
+        assert!(!mail.plain.contains("<br>"));
+        assert!(mail.plain.contains("Host notes:"));
+    }
+    assert!(!compose_host_reminder(&host_in(None), None)
+        .plain
+        .contains("Host notes:"));
+}
+
+/// The notice lines of the "your new time is confirmed" email name the
+/// window in words, in the booking language, like the confirmation's.
+#[test]
+fn reschedule_approved_notice_lines_write_the_window_out() {
+    for (lang, cancel, reschedule) in [
+        ("en", "at least 1 day notice", "at least 2 hours notice"),
+        ("fr", "au moins 1 jour", "au moins 2 heures"),
+    ] {
+        let details = BookingDetails {
+            guest_language: Some(lang.to_string()),
+            ..sample_booking_details()
+        };
+        let mail = compose_guest_reschedule_approved(&details, None, None, Some(1440), Some(120));
+        for body in [&mail.plain, &mail.html] {
+            assert!(body.contains(cancel), "{lang}: {body}");
+            assert!(body.contains(reschedule), "{lang}: {body}");
+            assert!(!body.contains("{$"), "{lang}: {body}");
+        }
+    }
+}
+
+/// Cascade: a reader sees 12-hour times and the Cascade name in every
+/// composed email, in every locale, upstream's deadline and expiry lines
+/// included. (The guest confirmation, reminder and cancellation are built in
+/// their senders: `web::tests::emails` reads those off the wire.)
+#[test]
+fn every_composed_email_reads_twelve_hour_times_and_names_cascade() {
+    let deadline = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 4, 9, 14, 0, 0).unwrap();
+    for (lang, _) in crate::i18n::supported_with_labels() {
+        let booking = BookingDetails {
+            guest_language: Some(lang.to_string()),
+            host_timezone: "Europe/Paris".to_string(),
+            ..host_in(Some(lang))
+        };
+        let cancelled = CancellationDetails {
+            event_title: booking.event_title.clone(),
+            date: booking.date.clone(),
+            start_time: booking.start_time.clone(),
+            end_time: booking.end_time.clone(),
+            guest_name: booking.guest_name.clone(),
+            guest_email: booking.guest_email.clone(),
+            guest_timezone: booking.guest_timezone.clone(),
+            host_name: booking.host_name.clone(),
+            host_email: booking.host_email.clone(),
+            uid: booking.uid.clone(),
+            guest_language: Some(lang.to_string()),
+            host_language: Some(lang.to_string()),
+            invite_sent: true,
+            ..Default::default()
+        };
+        let moved = RescheduleDetails {
+            old_start_time: "14:00".to_string(),
+            old_end_time: "14:30".to_string(),
+            guest_language: Some(lang.to_string()),
+            host_language: Some(lang.to_string()),
+            ..sample_reschedule_details()
+        };
+        let url = "https://cal.example.com/x";
+        let mails = [
+            compose_attendee_confirmation(&booking, lang),
+            compose_attendee_reschedule(
+                &booking,
+                Some(("2026-03-09", "14:00 \u{2013} 14:30")),
+                lang,
+            ),
+            compose_attendee_cancellation(&cancelled, lang),
+            compose_guest_pending_notice(&booking, Some(url), Some(url)),
+            compose_guest_decline_notice(&cancelled),
+            compose_guest_pending_expired(&cancelled, Some(url)),
+            compose_guest_pick_new_time(&booking, url, Some(url)),
+            compose_guest_reschedule_notification(&moved, Some(url), Some(url)),
+            compose_guest_reschedule_approved(&booking, None, None, Some(60), Some(60)),
+            compose_invite_email(
+                lang,
+                "Jane",
+                "30min Intro",
+                "Alice",
+                None,
+                url,
+                Some("2026-04-09 14:00:00"),
+                None,
+            ),
+            compose_host_notification(&booking),
+            compose_host_booking_confirmed(&booking, None),
+            compose_host_reminder(&booking, None),
+            compose_host_cancellation(&cancelled, None),
+            compose_host_approval_email(&booking, None, None, None, None),
+            compose_host_approval_email(
+                &BookingDetails {
+                    host_timezone: "UTC".to_string(),
+                    ..booking.clone()
+                },
+                None,
+                None,
+                Some(deadline),
+                None,
+            ),
+            compose_host_pending_expired(&cancelled),
+            compose_host_reschedule_request(&moved, None, None, None),
+            compose_host_calendar_sync_failure(&booking, "refused"),
+            compose_host_writeback_failure(&booking, "refused"),
+            compose_source_sync_failure(&SourceSyncFailure {
+                owner_name: "Alice".to_string(),
+                owner_email: "alice@example.com".to_string(),
+                language: Some(lang.to_string()),
+                source_name: "Work".to_string(),
+                error: "refused".to_string(),
+                failing_since: "2026-04-09 14:00:00 UTC".to_string(),
+            }),
+            compose_watcher_claim_notification(&booking, "Wes", Some(lang), None, "Bob", url),
+            compose_claim_confirmation(&booking, "Wes", Some(lang), None),
+        ];
+        for (i, mail) in mails.iter().enumerate() {
+            for part in [&mail.subject, &mail.plain, &mail.html] {
+                assert!(!part.contains("14:00"), "{lang} {i}: {part}");
+                assert!(!part.contains("14:30"), "{lang} {i}: {part}");
+                assert!(!part.contains("calrs"), "{lang} {i}: {part}");
+                assert!(!part.contains("cal.rs"), "{lang} {i}: {part}");
+            }
+            assert!(
+                mail.plain.ends_with("Cascade"),
+                "{lang} {i}: {}",
+                mail.plain
+            );
+            assert!(mail.html.contains("https://cascade.tax"), "{lang} {i}");
+            for part in [&mail.plain, &mail.html] {
+                assert!(part.contains(":00 PM"), "{lang} {i} shows no time: {part}");
+            }
+        }
+    }
+}
+
+/// Cascade: every host email about a booking names the firm and lists the
+/// attendees the guest added, as text, never as markup. The request for a new
+/// time names the firm.
+#[test]
+fn host_booking_emails_show_the_firm_and_the_added_attendees() {
+    let details = BookingDetails {
+        firm: Some("Acme <b>& Co.".to_string()),
+        additional_attendees: vec![
+            "cc@example.com".to_string(),
+            "second@example.com".to_string(),
+        ],
+        host_attendees: vec!["cohost@example.com".to_string()],
+        ..host_in(None)
+    };
+    let deadline = chrono::Utc::now();
+    for (name, mail) in [
+        ("new", compose_host_notification(&details)),
+        ("confirmed", compose_host_booking_confirmed(&details, None)),
+        ("reminder", compose_host_reminder(&details, None)),
+        (
+            "approval",
+            compose_host_approval_email(&details, None, None, None, None),
+        ),
+        (
+            "approval reminder",
+            compose_host_approval_email(&details, None, None, Some(deadline), None),
+        ),
+    ] {
+        let guests = "Additional guests: cc@example.com, second@example.com\n";
+        assert!(mail.plain.contains(guests), "{name}: {}", mail.plain);
+        assert!(
+            mail.plain.contains("Firm: Acme <b>& Co.\n"),
+            "{name}: {}",
+            mail.plain
+        );
+        assert!(
+            mail.html.contains("Acme &lt;b&gt;&amp; Co."),
+            "{name}: {}",
+            mail.html
+        );
+        assert!(mail.html.contains("cc@example.com, second@example.com"));
+    }
+    let request = compose_host_reschedule_request(
+        &RescheduleDetails {
+            firm: details.firm.clone(),
+            ..sample_reschedule_details()
+        },
+        None,
+        None,
+        None,
+    );
+    assert!(request.plain.contains("Firm: Acme <b>& Co.\n"));
+
+    // Nothing entered, no empty rows.
+    let mail = compose_host_notification(&BookingDetails {
+        additional_attendees: vec![],
+        ..host_in(None)
+    });
+    assert!(!mail.plain.contains("Firm:"), "{}", mail.plain);
+    assert!(!mail.plain.contains("Additional guests"), "{}", mail.plain);
+}
+
+/// #473 on Cascade's additions: the address of a pending request is
+/// unverified, so neither the receipt nor the expiry notice relays the firm
+/// or the attendees somebody typed with it.
+#[test]
+fn unconfirmed_guest_emails_omit_the_firm_and_the_added_attendees() {
+    let typed = ["Jane Doe", "Discuss project", "Acme", "cc@example.com"];
+    let pending = compose_guest_pending_notice(
+        &BookingDetails {
+            firm: Some("Acme".to_string()),
+            ..sample_booking_details()
+        },
+        Some("https://cal.example.com/c"),
+        Some("https://cal.example.com/r"),
+    );
+    let details = CancellationDetails {
+        event_title: "30min Intro".to_string(),
+        firm: Some("Acme".to_string()),
+        date: "2026-04-10".to_string(),
+        start_time: "14:00".to_string(),
+        end_time: "14:30".to_string(),
+        guest_name: "Jane Doe".to_string(),
+        guest_email: "jane@example.com".to_string(),
+        host_name: "Alice Smith".to_string(),
+        host_email: "alice@example.com".to_string(),
+        additional_attendees: vec!["cc@example.com".to_string()],
+        ..Default::default()
+    };
+    let expired = compose_guest_pending_expired(&details, Some("https://cal.example.com/again"));
+    for mail in [pending, expired] {
+        for text in typed {
+            assert!(!mail.subject.contains(text), "{}", mail.subject);
+            assert!(!mail.plain.contains(text), "{}", mail.plain);
+            assert!(!mail.html.contains(text), "{}", mail.html);
+        }
     }
 }

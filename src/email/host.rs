@@ -2,11 +2,21 @@
 
 use super::*;
 
+/// The booking's host notes (#173) as a detail row of a host email, when
+/// there are any. Only host emails take them: they are a separate argument
+/// rather than a field of `BookingDetails`, which also feeds the guest's
+/// emails, the ICS files and the SMS, so no guest-facing path can reach them.
+fn push_host_notes(rows: &mut Vec<EmailRow>, lang: &str, host_notes: Option<&str>) {
+    if let Some(notes) = host_notes.map(str::trim).filter(|n| !n.is_empty()) {
+        rows.push(row(t(lang, "email-detail-host-notes"), notes));
+    }
+}
+
 /// Send booking notification to the host
 pub async fn send_host_notification(config: &SmtpConfig, details: &BookingDetails) -> Result<()> {
     let to = named_mailbox(&details.host_name, &details.host_email)?;
     // The host organizes the event: an informational copy, never an
-    // invitation to answer (upstream #462).
+    // invitation to answer (#462).
     let ics = generate_host_ics(details);
     send_composed(
         config,
@@ -29,6 +39,7 @@ pub(super) fn compose_host_notification(details: &BookingDetails) -> ComposedEma
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
     let mut rows = host_rows(
         lang,
         &details.event_title,
@@ -61,9 +72,10 @@ pub(super) fn compose_host_notification(details: &BookingDetails) -> ComposedEma
         "confirmed-detail-notes",
         details.notes.as_ref(),
     );
-    push_row(&mut rows, lang, "email-detail-firm", details.firm.as_ref());
-    push_additional_guests(&mut rows, lang, &details.additional_attendees);
+    push_firm_and_guests(&mut rows, lang, details);
+    push_answer_rows(&mut rows, lang, &details.answers, AnswerReader::Host);
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -92,22 +104,27 @@ pub(super) fn compose_host_notification(details: &BookingDetails) -> ComposedEma
 
 /// Send host a confirmation that a pending booking was approved. No ICS: the
 /// event is already pushed via CalDAV write-back.
+/// `host_notes` is the booking's host notes (#173), read by the caller.
 pub async fn send_host_booking_confirmed(
     config: &SmtpConfig,
     details: &BookingDetails,
+    host_notes: Option<&str>,
 ) -> Result<()> {
     let to = named_mailbox(&details.host_name, &details.host_email)?;
     send_composed(
         config,
         Sender::Instance,
         to,
-        compose_host_booking_confirmed(details),
+        compose_host_booking_confirmed(details, host_notes),
         None,
     )
     .await
 }
 
-pub(super) fn compose_host_booking_confirmed(details: &BookingDetails) -> ComposedEmail {
+pub(super) fn compose_host_booking_confirmed(
+    details: &BookingDetails,
+    host_notes: Option<&str>,
+) -> ComposedEmail {
     let lang = host_lang(details);
     let (date_display, time_display) = host_time_display_exact(
         &details.date,
@@ -117,6 +134,7 @@ pub(super) fn compose_host_booking_confirmed(details: &BookingDetails) -> Compos
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
     let mut rows = host_rows(
         lang,
         &details.event_title,
@@ -149,10 +167,12 @@ pub(super) fn compose_host_booking_confirmed(details: &BookingDetails) -> Compos
         "confirmed-detail-notes",
         details.notes.as_ref(),
     );
-    push_row(&mut rows, lang, "email-detail-firm", details.firm.as_ref());
-    push_additional_guests(&mut rows, lang, &details.additional_attendees);
+    push_firm_and_guests(&mut rows, lang, details);
+    push_answer_rows(&mut rows, lang, &details.answers, AnswerReader::Host);
+    push_host_notes(&mut rows, lang, host_notes);
     let footer = t(lang, "email-host-confirmed-footer");
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -216,11 +236,13 @@ pub(super) fn compose_host_calendar_sync_failure(
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
     // Recreating the event would mint a different conference, so the Meet
     // link already sitting in the guest's invite would stop admitting anyone:
     // the closing line says to move the event instead.
     let action = t(lang, "email-host-sync-failure-action");
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -267,7 +289,10 @@ pub async fn send_host_writeback_failure(
     .await
 }
 
-fn compose_host_writeback_failure(details: &BookingDetails, error: &str) -> ComposedEmail {
+pub(super) fn compose_host_writeback_failure(
+    details: &BookingDetails,
+    error: &str,
+) -> ComposedEmail {
     let lang = host_lang(details);
     let (date_display, time_display) = host_time_display_exact(
         &details.date,
@@ -277,8 +302,10 @@ fn compose_host_writeback_failure(details: &BookingDetails, error: &str) -> Comp
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
     let action = t(lang, "email-writeback-failure-action");
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -334,10 +361,16 @@ pub async fn send_source_sync_failure(
     .await
 }
 
-fn compose_source_sync_failure(alert: &SourceSyncFailure) -> ComposedEmail {
+pub(super) fn compose_source_sync_failure(alert: &SourceSyncFailure) -> ComposedEmail {
     let lang = lang_or_en(alert.language.as_deref());
     let action = t(lang, "email-source-failure-action");
+    // Stored as a UTC "YYYY-MM-DD HH:MM:SS UTC".
+    let failing_since =
+        chrono::NaiveDateTime::parse_from_str(&alert.failing_since, "%Y-%m-%d %H:%M:%S UTC")
+            .map(|at| deadline_display(lang, at.and_utc(), "UTC"))
+            .unwrap_or_else(|_| alert.failing_since.clone());
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -349,7 +382,7 @@ fn compose_source_sync_failure(alert: &SourceSyncFailure) -> ComposedEmail {
         accent: Accent::Warning,
         rows: vec![
             row(t(lang, "email-detail-source"), &alert.source_name),
-            row(t(lang, "email-detail-failing-since"), &alert.failing_since),
+            row(t(lang, "email-detail-failing-since"), failing_since),
             row(t(lang, "email-detail-error"), &alert.error),
         ],
         plain_lines: vec![],
@@ -360,20 +393,27 @@ fn compose_source_sync_failure(alert: &SourceSyncFailure) -> ComposedEmail {
     .compose()
 }
 
-/// Send booking reminder to the host
-pub async fn send_host_reminder(config: &SmtpConfig, details: &BookingDetails) -> Result<()> {
+/// Send booking reminder to the host, with the booking's host notes (#173).
+pub async fn send_host_reminder(
+    config: &SmtpConfig,
+    details: &BookingDetails,
+    host_notes: Option<&str>,
+) -> Result<()> {
     let to = named_mailbox(&details.host_name, &details.host_email)?;
     send_composed(
         config,
         Sender::Instance,
         to,
-        compose_host_reminder(details),
+        compose_host_reminder(details, host_notes),
         None,
     )
     .await
 }
 
-pub(super) fn compose_host_reminder(details: &BookingDetails) -> ComposedEmail {
+pub(super) fn compose_host_reminder(
+    details: &BookingDetails,
+    host_notes: Option<&str>,
+) -> ComposedEmail {
     let lang = host_lang(details);
     let (date_display, time_display) = host_time_display_exact(
         &details.date,
@@ -383,6 +423,7 @@ pub(super) fn compose_host_reminder(details: &BookingDetails) -> ComposedEmail {
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
     let mut rows = host_rows(
         lang,
         &details.event_title,
@@ -415,9 +456,11 @@ pub(super) fn compose_host_reminder(details: &BookingDetails) -> ComposedEmail {
         "confirmed-detail-notes",
         details.notes.as_ref(),
     );
-    push_row(&mut rows, lang, "email-detail-firm", details.firm.as_ref());
-    push_additional_guests(&mut rows, lang, &details.additional_attendees);
+    push_firm_and_guests(&mut rows, lang, details);
+    push_answer_rows(&mut rows, lang, &details.answers, AnswerReader::Host);
+    push_host_notes(&mut rows, lang, host_notes);
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -444,26 +487,31 @@ pub(super) fn compose_host_reminder(details: &BookingDetails) -> ComposedEmail {
     .compose()
 }
 
-/// Send cancellation notification to the host
+/// Send cancellation notification to the host, with the booking's host
+/// notes (#173). The CANCEL attached never carries them.
 pub async fn send_host_cancellation(
     config: &SmtpConfig,
     details: &CancellationDetails,
+    host_notes: Option<&str>,
 ) -> Result<()> {
     let to = named_mailbox(&details.host_name, &details.host_email)?;
     // To the organizer, not an attendee: PUBLISH, as for the new booking
-    // (upstream #462).
+    // (#462).
     let ics = generate_host_cancel_ics(details);
     send_composed(
         config,
         Sender::Instance,
         to,
-        compose_host_cancellation(details),
+        compose_host_cancellation(details, host_notes),
         Some(("cancel.ics", ics, "PUBLISH")),
     )
     .await
 }
 
-pub(super) fn compose_host_cancellation(details: &CancellationDetails) -> ComposedEmail {
+pub(super) fn compose_host_cancellation(
+    details: &CancellationDetails,
+    host_notes: Option<&str>,
+) -> ComposedEmail {
     let lang = lang_or_en(details.host_language.as_deref());
     let (date_display, time_display) = host_time_display_exact(
         &details.date,
@@ -473,6 +521,7 @@ pub(super) fn compose_host_cancellation(details: &CancellationDetails) -> Compos
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
     let mut rows = host_rows(
         lang,
         &details.event_title,
@@ -487,6 +536,7 @@ pub(super) fn compose_host_cancellation(details: &CancellationDetails) -> Compos
         "common-detail-reason",
         details.reason.as_ref(),
     );
+    push_host_notes(&mut rows, lang, host_notes);
     let message = if details.cancelled_by_host {
         t(lang, "email-host-cancel-message-by-host")
     } else {
@@ -497,6 +547,7 @@ pub(super) fn compose_host_cancellation(details: &CancellationDetails) -> Compos
         )
     };
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -527,26 +578,31 @@ pub async fn send_host_approval_request(
     confirm_token: Option<&str>,
     base_url: Option<&str>,
 ) -> Result<()> {
-    send_host_approval_email(config, details, confirm_token, base_url, None).await
+    // A request is new: nobody has written host notes on it yet.
+    send_host_approval_email(config, details, confirm_token, base_url, None, None).await
 }
 
 /// The one reminder a host gets for a request still unanswered halfway to its
 /// expiry (#234): the approval request again, with the same Approve/Decline
 /// buttons, saying when the request will be declined on its own.
-/// `expires_display` is the deadline already formatted in the host's timezone.
+/// `expires` is the deadline; it is written out in the host's timezone and
+/// language, like the booking date. `host_notes` are the booking's host
+/// notes (#173), which a host may have written while deciding.
 pub async fn send_host_approval_reminder(
     config: &SmtpConfig,
     details: &BookingDetails,
     confirm_token: Option<&str>,
     base_url: Option<&str>,
-    expires_display: &str,
+    expires: chrono::DateTime<chrono::Utc>,
+    host_notes: Option<&str>,
 ) -> Result<()> {
     send_host_approval_email(
         config,
         details,
         confirm_token,
         base_url,
-        Some(expires_display),
+        Some(expires),
+        host_notes,
     )
     .await
 }
@@ -557,10 +613,11 @@ async fn send_host_approval_email(
     details: &BookingDetails,
     confirm_token: Option<&str>,
     base_url: Option<&str>,
-    expires: Option<&str>,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    host_notes: Option<&str>,
 ) -> Result<()> {
     let to = named_mailbox(&details.host_name, &details.host_email)?;
-    let mail = compose_host_approval_email(details, confirm_token, base_url, expires);
+    let mail = compose_host_approval_email(details, confirm_token, base_url, expires, host_notes);
     send_composed(config, Sender::Instance, to, mail, None).await
 }
 
@@ -568,9 +625,12 @@ pub(super) fn compose_host_approval_email(
     details: &BookingDetails,
     confirm_token: Option<&str>,
     base_url: Option<&str>,
-    expires: Option<&str>,
+    expires: Option<chrono::DateTime<chrono::Utc>>,
+    host_notes: Option<&str>,
 ) -> ComposedEmail {
     let lang = host_lang(details);
+    let expires = expires.map(|at| deadline_display(lang, at, &details.host_timezone));
+    let expires = expires.as_deref();
     let (date_display, time_display) = host_time_display_exact(
         &details.date,
         &details.start_time,
@@ -579,6 +639,7 @@ pub(super) fn compose_host_approval_email(
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
 
     let mut rows = host_rows(
         lang,
@@ -612,8 +673,9 @@ pub(super) fn compose_host_approval_email(
         "confirmed-detail-notes",
         details.notes.as_ref(),
     );
-    push_row(&mut rows, lang, "email-detail-firm", details.firm.as_ref());
-    push_additional_guests(&mut rows, lang, &details.additional_attendees);
+    push_firm_and_guests(&mut rows, lang, details);
+    push_answer_rows(&mut rows, lang, &details.answers, AnswerReader::Host);
+    push_host_notes(&mut rows, lang, host_notes);
     if let Some(deadline) = expires {
         rows.push(row(t(lang, "email-detail-expires"), deadline));
     }
@@ -656,6 +718,7 @@ pub(super) fn compose_host_approval_email(
 
     let footer = t(lang, "email-host-approval-footer");
     EmailParts {
+        guest_footer: None,
         lang,
         subject,
         heading,
@@ -697,8 +760,10 @@ pub(super) fn compose_host_pending_expired(details: &CancellationDetails) -> Com
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let date_display = long_date(lang, &date_display);
     let footer = t(lang, "email-host-expired-footer");
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -734,14 +799,16 @@ pub(super) fn compose_host_pending_expired(details: &CancellationDetails) -> Com
 
 /// Notify the host that a guest wants to reschedule, with approve/decline
 /// buttons, in the host's language.
+/// `host_notes` are the booking's host notes (#173).
 pub async fn send_host_reschedule_request(
     config: &SmtpConfig,
     details: &RescheduleDetails,
     confirm_token: Option<&str>,
     base_url: Option<&str>,
+    host_notes: Option<&str>,
 ) -> Result<()> {
     let to = named_mailbox(&details.host_name, &details.host_email)?;
-    let mail = compose_host_reschedule_request(details, confirm_token, base_url);
+    let mail = compose_host_reschedule_request(details, confirm_token, base_url, host_notes);
     send_composed(config, Sender::Instance, to, mail, None).await
 }
 
@@ -749,6 +816,7 @@ pub(super) fn compose_host_reschedule_request(
     details: &RescheduleDetails,
     confirm_token: Option<&str>,
     base_url: Option<&str>,
+    host_notes: Option<&str>,
 ) -> ComposedEmail {
     let lang = lang_or_en(details.host_language.as_deref());
     let (old_date_display, old_time_display) = host_time_display_exact(
@@ -759,6 +827,7 @@ pub(super) fn compose_host_reschedule_request(
         &details.host_timezone,
         details.old_utc_times.as_ref(),
     );
+    let old_date_display = long_date(lang, &old_date_display);
     let (new_date_display, new_time_display) = host_time_display_exact(
         &details.new_date,
         &details.new_start_time,
@@ -767,6 +836,7 @@ pub(super) fn compose_host_reschedule_request(
         &details.host_timezone,
         details.utc_times.as_ref(),
     );
+    let new_date_display = long_date(lang, &new_date_display);
 
     let mut rows = vec![
         row(t(lang, "confirmed-detail-event"), &details.event_title),
@@ -802,10 +872,13 @@ pub(super) fn compose_host_reschedule_request(
         details.notes.as_ref(),
     );
     push_row(&mut rows, lang, "email-detail-firm", details.firm.as_ref());
+    push_answer_rows(&mut rows, lang, &details.answers, AnswerReader::Host);
+    push_host_notes(&mut rows, lang, host_notes);
 
     let (plain_lines, actions) = approval_actions(lang, approval_urls(confirm_token, base_url));
 
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -838,6 +911,29 @@ pub(super) fn compose_host_reschedule_request(
 
 // --- Watcher claim emails ---
 
+/// The booking's date, written out, and its time for a team member who is
+/// not its host (a watcher offered it, the member who claimed it), in their
+/// own `timezone`: else the host's, else the guest's. Date, weekday and the
+/// zone label always come from the same zone.
+fn recipient_date_time(
+    lang: &str,
+    details: &BookingDetails,
+    timezone: Option<&str>,
+) -> (String, String) {
+    let zone = timezone
+        .filter(|tz| tz.parse::<chrono_tz::Tz>().is_ok())
+        .unwrap_or(&details.host_timezone);
+    let (date, time) = host_time_display_exact(
+        &details.date,
+        &details.start_time,
+        &details.end_time,
+        &details.guest_timezone,
+        zone,
+        details.utc_times.as_ref(),
+    );
+    (long_date(lang, &date), time)
+}
+
 /// Offer a booking to a watcher, in the watcher's own language (`lang`, from
 /// their `users.language`; `None` is English).
 pub async fn send_watcher_claim_notification(
@@ -846,6 +942,7 @@ pub async fn send_watcher_claim_notification(
     watcher_name: &str,
     watcher_email: &str,
     lang: Option<&str>,
+    timezone: Option<&str>,
     assigned_to_name: &str,
     claim_url: &str,
 ) -> Result<()> {
@@ -854,6 +951,7 @@ pub async fn send_watcher_claim_notification(
         details,
         watcher_name,
         lang,
+        timezone,
         assigned_to_name,
         claim_url,
     );
@@ -864,19 +962,16 @@ pub(super) fn compose_watcher_claim_notification(
     details: &BookingDetails,
     watcher_name: &str,
     lang: Option<&str>,
+    timezone: Option<&str>,
     assigned_to_name: &str,
     claim_url: &str,
 ) -> ComposedEmail {
     let lang = lang_or_en(lang);
-    let time_display = display_time_range(
-        &details.start_time,
-        &details.end_time,
-        &details.guest_timezone,
-    );
+    let (date, time_display) = recipient_date_time(lang, details, timezone);
     let mut rows = host_rows(
         lang,
         &details.event_title,
-        &details.date,
+        &date,
         &time_display,
         &details.guest_name,
         &details.guest_email,
@@ -891,6 +986,7 @@ pub(super) fn compose_watcher_claim_notification(
 
     let footer = t(lang, "email-watcher-claim-footer");
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -898,7 +994,7 @@ pub(super) fn compose_watcher_claim_notification(
             [
                 ("event", &details.event_title),
                 ("guest", &details.guest_name),
-                ("date", &details.date),
+                ("date", &date),
             ],
         ),
         heading: ta(lang, "email-confirm-greeting", [("name", watcher_name)]),
@@ -925,9 +1021,10 @@ pub async fn send_claim_confirmation(
     claimant_name: &str,
     claimant_email: &str,
     lang: Option<&str>,
+    timezone: Option<&str>,
 ) -> Result<()> {
     let to = named_mailbox(claimant_name, claimant_email)?;
-    let mail = compose_claim_confirmation(details, claimant_name, lang);
+    let mail = compose_claim_confirmation(details, claimant_name, lang, timezone);
     send_composed(config, Sender::Instance, to, mail, None).await
 }
 
@@ -935,17 +1032,14 @@ pub(super) fn compose_claim_confirmation(
     details: &BookingDetails,
     claimant_name: &str,
     lang: Option<&str>,
+    timezone: Option<&str>,
 ) -> ComposedEmail {
     let lang = lang_or_en(lang);
-    let time_display = display_time_range(
-        &details.start_time,
-        &details.end_time,
-        &details.guest_timezone,
-    );
+    let (date, time_display) = recipient_date_time(lang, details, timezone);
     let mut rows = host_rows(
         lang,
         &details.event_title,
-        &details.date,
+        &date,
         &time_display,
         &details.guest_name,
         &details.guest_email,
@@ -959,6 +1053,7 @@ pub(super) fn compose_claim_confirmation(
 
     let footer = t(lang, "email-claim-confirmed-footer");
     EmailParts {
+        guest_footer: None,
         lang,
         subject: ta(
             lang,
@@ -966,7 +1061,7 @@ pub(super) fn compose_claim_confirmation(
             [
                 ("event", &details.event_title),
                 ("guest", &details.guest_name),
-                ("date", &details.date),
+                ("date", &date),
             ],
         ),
         heading: ta(lang, "email-confirm-greeting", [("name", claimant_name)]),

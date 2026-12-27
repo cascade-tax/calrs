@@ -116,12 +116,22 @@ fn set_cache(base_url: Option<String>, allow_private_hosts: Option<Vec<String>>)
     }
 }
 
+/// Tests only: reset the cached runtime settings to their defaults, so one
+/// test's `load_from_db` cannot leak its values into the next test through the
+/// process-wide cache (the config and admin tests write `allow_private_hosts`,
+/// and a later test reading it would see the stale list). Hold `ENV_LOCK` for
+/// as long as you hold this, like [`crate::test_support::EnvGuard`] does.
+#[cfg(test)]
+pub(crate) fn reset_cache_for_tests() {
+    set_cache(None, None);
+}
+
 /// Load the DB-backed runtime settings from `auth_config` into the cache. Safe
 /// to call multiple times (startup, after admin save, before CLI validation).
 /// Silently leaves the cache untouched on error — the env fallback still works.
 pub async fn load_from_db(pool: &SqlitePool) {
-    let row: Option<(Option<String>, Option<String>)> = match sqlx::query_as(
-        "SELECT base_url, allow_private_hosts FROM auth_config WHERE id = 'singleton'",
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = match sqlx::query_as(
+        "SELECT base_url, allow_private_hosts, trusted_proxies FROM auth_config WHERE id = 'singleton'",
     )
     .fetch_optional(pool)
     .await
@@ -136,7 +146,8 @@ pub async fn load_from_db(pool: &SqlitePool) {
     };
 
     // Ok(None) genuinely means no singleton row → reset to defaults.
-    let (base_url, allow_raw) = row.unwrap_or((None, None));
+    let (base_url, allow_raw, trusted_proxies) = row.unwrap_or((None, None, None));
+    crate::trusted_proxies::set_from_db(trusted_proxies.as_deref());
 
     let base_url = base_url
         .map(|v| v.trim().to_string())
@@ -146,6 +157,61 @@ pub async fn load_from_db(pool: &SqlitePool) {
         .filter(|list| !list.is_empty());
 
     set_cache(base_url, allow_private_hosts);
+}
+
+/// Upper bound for `CALRS_SYNC_MIN_AGE`, in seconds. A failing source is only
+/// retried once its last attempt is this old, and its owner is emailed after
+/// three failures, so a longer value would delay that alert by days. (The
+/// daily full resync does not depend on it: a source due one is picked
+/// whatever its age.)
+pub const SYNC_MIN_AGE_MAX_SECS: u64 = 86_400;
+
+/// `CALRS_SYNC_MIN_AGE` (#310): how old, in seconds, a source's last sync
+/// attempt must be before the background loop syncs it again. Unset or empty
+/// means 0, the historic behaviour (the stalest source on every tick). Booking
+/// pages keep syncing a host's sources on demand once they are 5 minutes old,
+/// so availability stays fresh with a longer interval. `Err` names an unusable
+/// value; values above [`SYNC_MIN_AGE_MAX_SECS`] are returned as given, for
+/// the caller to clamp and say so.
+pub fn sync_min_age_secs() -> Result<u64, String> {
+    match std::env::var("CALRS_SYNC_MIN_AGE") {
+        Ok(raw) => parse_sync_min_age(&raw),
+        Err(_) => Ok(0),
+    }
+}
+
+fn parse_sync_min_age(raw: &str) -> Result<u64, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(0);
+    }
+    raw.parse()
+        .map_err(|_| format!("CALRS_SYNC_MIN_AGE={raw:?} is not a whole number of seconds"))
+}
+
+/// `CALRS_SYNC_CONCURRENCY` (#388): how many calendar sources the background
+/// sync may sync at once, never more than one per server. `Ok(None)` when
+/// unset or empty (the default applies); `Err` names an unusable value,
+/// including 0. Values above the cap are returned as given, for the caller to
+/// clamp and say so.
+pub fn sync_concurrency() -> Result<Option<usize>, String> {
+    match std::env::var("CALRS_SYNC_CONCURRENCY") {
+        Ok(raw) => parse_sync_concurrency(&raw),
+        Err(_) => Ok(None),
+    }
+}
+
+fn parse_sync_concurrency(raw: &str) -> Result<Option<usize>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match raw.parse::<usize>() {
+        Ok(0) | Err(_) => Err(format!(
+            "CALRS_SYNC_CONCURRENCY={raw:?} is not a whole number of at least 1"
+        )),
+        Ok(n) => Ok(Some(n)),
+    }
 }
 
 #[cfg(test)]
@@ -160,5 +226,29 @@ mod tests {
         );
         assert!(parse_host_list("").is_empty());
         assert!(parse_host_list("  ,  ").is_empty());
+    }
+
+    #[test]
+    fn sync_min_age_parses_seconds_and_defaults_to_zero() {
+        assert_eq!(parse_sync_min_age(""), Ok(0));
+        assert_eq!(parse_sync_min_age("  "), Ok(0));
+        assert_eq!(parse_sync_min_age("900"), Ok(900));
+        assert_eq!(parse_sync_min_age(" 900 "), Ok(900));
+        assert_eq!(parse_sync_min_age("0"), Ok(0));
+        assert_eq!(parse_sync_min_age("100000"), Ok(100_000));
+        assert!(parse_sync_min_age("15m").is_err());
+        assert!(parse_sync_min_age("-60").is_err());
+    }
+
+    #[test]
+    fn sync_concurrency_parses_a_positive_count() {
+        assert_eq!(parse_sync_concurrency(""), Ok(None));
+        assert_eq!(parse_sync_concurrency(" "), Ok(None));
+        assert_eq!(parse_sync_concurrency("1"), Ok(Some(1)));
+        assert_eq!(parse_sync_concurrency(" 8 "), Ok(Some(8)));
+        assert_eq!(parse_sync_concurrency("500"), Ok(Some(500)));
+        assert!(parse_sync_concurrency("0").is_err());
+        assert!(parse_sync_concurrency("-2").is_err());
+        assert!(parse_sync_concurrency("four").is_err());
     }
 }

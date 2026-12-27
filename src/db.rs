@@ -22,292 +22,48 @@ pub async fn connect(data_dir: &Path) -> Result<SqlitePool> {
     Ok(pool)
 }
 
-/// Every schema migration, in application order. Names are the stable
-/// records written to `_migrations`; Cascade renumbers upstream migrations
-/// after its own `064_microsoft_graph` (see CASCADE.md).
-const MIGRATIONS: &[(&str, &str)] = &[
-    ("001_initial", include_str!("../migrations/001_initial.sql")),
-    ("002_auth", include_str!("../migrations/002_auth.sql")),
-    (
-        "003_username",
-        include_str!("../migrations/003_username.sql"),
-    ),
-    ("004_oidc", include_str!("../migrations/004_oidc.sql")),
-    (
-        "005_requires_confirmation",
-        include_str!("../migrations/005_requires_confirmation.sql"),
-    ),
-    (
-        "006_group_event_types",
-        include_str!("../migrations/006_group_event_types.sql"),
-    ),
-    (
-        "007_caldav_write",
-        include_str!("../migrations/007_caldav_write.sql"),
-    ),
-    (
-        "008_recurrence_id",
-        include_str!("../migrations/008_recurrence_id.sql"),
-    ),
-    (
-        "009_uid_recurrence_unique",
-        include_str!("../migrations/009_uid_recurrence_unique.sql"),
-    ),
-    (
-        "010_confirm_token",
-        include_str!("../migrations/010_confirm_token.sql"),
-    ),
-    (
-        "011_event_type_calendars",
-        include_str!("../migrations/011_event_type_calendars.sql"),
-    ),
-    (
-        "012_reminders",
-        include_str!("../migrations/012_reminders.sql"),
-    ),
-    (
-        "013_booking_email",
-        include_str!("../migrations/013_booking_email.sql"),
-    ),
-    (
-        "014_team_links",
-        include_str!("../migrations/014_team_links.sql"),
-    ),
-    (
-        "015_user_profile",
-        include_str!("../migrations/015_user_profile.sql"),
-    ),
-    (
-        "016_booking_unique",
-        include_str!("../migrations/016_booking_unique.sql"),
-    ),
-    (
-        "017_events_per_calendar",
-        include_str!("../migrations/017_events_per_calendar.sql"),
-    ),
-    (
-        "018_private_invites",
-        include_str!("../migrations/018_private_invites.sql"),
-    ),
-    (
-        "019_team_link_reusable",
-        include_str!("../migrations/019_team_link_reusable.sql"),
-    ),
-    (
-        "020_booking_attendees",
-        include_str!("../migrations/020_booking_attendees.sql"),
-    ),
-    (
-        "021_accent_color",
-        include_str!("../migrations/021_accent_color.sql"),
-    ),
-    ("022_theme", include_str!("../migrations/022_theme.sql")),
-    (
-        "023_team_link_windows",
-        include_str!("../migrations/023_team_link_windows.sql"),
-    ),
-    (
-        "024_team_link_features",
-        include_str!("../migrations/024_team_link_features.sql"),
-    ),
-    (
-        "025_reschedule_by_host",
-        include_str!("../migrations/025_reschedule_by_host.sql"),
-    ),
-    (
-        "026_visibility",
-        include_str!("../migrations/026_visibility.sql"),
-    ),
-    (
-        "027_calendar_sync_token",
-        include_str!("../migrations/027_calendar_sync_token.sql"),
-    ),
-    (
-        "028_company_link",
-        include_str!("../migrations/028_company_link.sql"),
-    ),
-    (
-        "029_scheduling_mode",
-        include_str!("../migrations/029_scheduling_mode.sql"),
-    ),
-    (
-        "030_member_weight",
-        include_str!("../migrations/030_member_weight.sql"),
-    ),
-    (
-        "031_fix_legacy_timezones",
-        include_str!("../migrations/031_fix_legacy_timezones.sql"),
-    ),
-    (
-        "032_event_type_member_weights",
-        include_str!("../migrations/032_event_type_member_weights.sql"),
-    ),
-    (
-        "033_group_profile",
-        include_str!("../migrations/033_group_profile.sql"),
-    ),
-    ("034_teams", include_str!("../migrations/034_teams.sql")),
-    (
-        "035_drop_legacy_team_links",
-        include_str!("../migrations/035_drop_legacy_team_links.sql"),
-    ),
-    (
-        "036_default_calendar_view",
-        include_str!("../migrations/036_default_calendar_view.sql"),
-    ),
-    (
-        "037_booking_frequency_limits",
-        include_str!("../migrations/037_booking_frequency_limits.sql"),
-    ),
-    (
-        "038_first_slot_only",
-        include_str!("../migrations/038_first_slot_only.sql"),
-    ),
-    (
-        "039_allow_dynamic_group",
-        include_str!("../migrations/039_allow_dynamic_group.sql"),
-    ),
-    (
-        "040_user_availability",
-        include_str!("../migrations/040_user_availability.sql"),
-    ),
-    (
-        "041_last_full_sync",
-        include_str!("../migrations/041_last_full_sync.sql"),
-    ),
-    (
-        "042_event_transp",
-        include_str!("../migrations/042_event_transp.sql"),
-    ),
-    (
-        "043_event_type_watchers",
-        include_str!("../migrations/043_event_type_watchers.sql"),
-    ),
-    (
-        "044_booking_claim",
-        include_str!("../migrations/044_booking_claim.sql"),
-    ),
-    (
-        "045_slot_interval",
-        include_str!("../migrations/045_slot_interval.sql"),
-    ),
-    (
-        "046_event_type_timezone",
-        include_str!("../migrations/046_event_type_timezone.sql"),
-    ),
-    (
-        "047_user_language",
-        include_str!("../migrations/047_user_language.sql"),
-    ),
-    (
-        "048_booking_language",
-        include_str!("../migrations/048_booking_language.sql"),
-    ),
-    (
-        "049_smtp_decouple_account",
-        include_str!("../migrations/049_smtp_decouple_account.sql"),
-    ),
-    (
-        "050_min_notice_cancel_reschedule",
-        include_str!("../migrations/050_min_notice_cancel_reschedule.sql"),
-    ),
-    (
-        "051_per_member_frequency_limit",
-        include_str!("../migrations/051_per_member_frequency_limit.sql"),
-    ),
-    (
-        "052_smtp_tls_mode",
-        include_str!("../migrations/052_smtp_tls_mode.sql"),
-    ),
-    (
-        "053_oauth2_caldav",
-        include_str!("../migrations/053_oauth2_caldav.sql"),
-    ),
-    ("054_captcha", include_str!("../migrations/054_captcha.sql")),
-    (
-        "055_provider_type",
-        include_str!("../migrations/055_provider_type.sql"),
-    ),
-    (
-        "056_meeting_links",
-        include_str!("../migrations/056_meeting_links.sql"),
-    ),
-    (
-        "057_runtime_settings",
-        include_str!("../migrations/057_runtime_settings.sql"),
-    ),
-    (
-        "058_resources",
-        include_str!("../migrations/058_resources.sql"),
-    ),
-    (
-        "059_resource_sync_error",
-        include_str!("../migrations/059_resource_sync_error.sql"),
-    ),
-    (
-        "060_resource_teams",
-        include_str!("../migrations/060_resource_teams.sql"),
-    ),
-    (
-        "061_booking_unique_per_member",
-        include_str!("../migrations/061_booking_unique_per_member.sql"),
-    ),
-    (
-        "062_sms_notifications",
-        include_str!("../migrations/062_sms_notifications.sql"),
-    ),
-    (
-        "063_booking_horizon",
-        include_str!("../migrations/063_booking_horizon.sql"),
-    ),
-    (
-        "064_microsoft_graph",
-        include_str!("../migrations/064_microsoft_graph.sql"),
-    ),
-    (
-        "065_booking_time_version",
-        include_str!("../migrations/065_booking_time_version.sql"),
-    ),
-    (
-        "066_pending_slot_hold",
-        include_str!("../migrations/066_pending_slot_hold.sql"),
-    ),
-    (
-        "067_public_page_language",
-        include_str!("../migrations/067_public_page_language.sql"),
-    ),
-    (
-        "068_captcha_wasm_url",
-        include_str!("../migrations/068_captcha_wasm_url.sql"),
-    ),
-    (
-        "069_writeback_failures",
-        include_str!("../migrations/069_writeback_failures.sql"),
-    ),
-    (
-        "070_source_sync_errors",
-        include_str!("../migrations/070_source_sync_errors.sql"),
-    ),
-    (
-        "071_booking_organizer",
-        include_str!("../migrations/071_booking_organizer.sql"),
-    ),
-    (
-        "072_booking_first_confirmed",
-        include_str!("../migrations/072_booking_first_confirmed.sql"),
-    ),
-    (
-        "073_booking_ics_sequence",
-        include_str!("../migrations/073_booking_ics_sequence.sql"),
-    ),
-    (
-        "074_booking_firm",
-        include_str!("../migrations/074_booking_firm.sql"),
-    ),
-];
+// `MIGRATIONS`, generated by build.rs from `migrations/`: every `.sql` file,
+// sorted by name. Legacy files are `NNN_description` (001 to 081), new ones
+// `YYYYMMDDHHMMSS_description` (#333). Adding a file is enough to register it.
+include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
+
+/// build.rs itself, compiled into the tests so its name checks are tested.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../build.rs"]
+mod build_script;
+
+mod cascade;
 
 pub async fn migrate(pool: &SqlitePool) -> Result<()> {
-    // Create migration tracking table
+    cascade::adopt_fork_history(pool).await?;
+    let (before, rest) = MIGRATIONS
+        .split_at(MIGRATIONS.partition_point(|(name, _)| *name < cascade::TEAM_SLUG_INDEX));
+    apply_migrations(pool, before).await?;
+    cascade::disconnect_fork_microsoft(pool).await?;
+    cascade::free_team_slugs(pool).await?;
+    apply_migrations(pool, rest).await?;
+
+    // Migrate team links → event types + bookings (after migration 034)
+    migrate_team_links_to_teams(pool).await?;
+
+    // Migrate orphaned accounts (pre-auth) → create users and link them
+    migrate_orphaned_accounts(pool).await?;
+
+    // Generate usernames for users that don't have one
+    generate_missing_usernames(pool).await?;
+
+    Ok(())
+}
+
+/// Applies, in order, every migration whose name is not yet in `_migrations`.
+///
+/// The name is the file stem and is what `_migrations` records, so a shipped
+/// migration must never be renamed: deployed databases would run it again.
+/// Pending migrations run wherever they sit in the list, so one merged from
+/// a long-lived branch with an older timestamp still applies on databases
+/// that already have newer ones.
+async fn apply_migrations(pool: &SqlitePool, migrations: &[(&str, &str)]) -> Result<()> {
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS _migrations (
             name TEXT PRIMARY KEY,
@@ -318,38 +74,17 @@ pub async fn migrate(pool: &SqlitePool) -> Result<()> {
     .await?;
 
     let mut applied_count = 0u32;
-    for (name, sql) in MIGRATIONS {
-        let mut applied: Option<(String,)> =
+    for (name, sql) in migrations {
+        let applied: Option<(String,)> =
             sqlx::query_as("SELECT name FROM _migrations WHERE name = ?")
                 .bind(name)
                 .fetch_optional(pool)
                 .await?;
 
-        // Cascade shipped the Microsoft Graph schema as 062 before upstream
-        // assigned 062 and 063 to SMS and booking horizons. Adopt that legacy
-        // record under its stable post-rebase number instead of replaying the
-        // already-applied ALTER TABLE statements on existing deployments.
-        if *name == "064_microsoft_graph" && applied.is_none() {
-            let legacy: Option<(String,)> =
-                sqlx::query_as("SELECT name FROM _migrations WHERE name = '062_microsoft_graph'")
-                    .fetch_optional(pool)
-                    .await?;
-            if legacy.is_some() {
-                sqlx::query(
-                    "UPDATE _migrations SET name = '064_microsoft_graph' WHERE name = '062_microsoft_graph'",
-                )
-                .execute(pool)
-                .await?;
-                tracing::info!(
-                    migration = %name,
-                    legacy_migration = "062_microsoft_graph",
-                    "database migration record renumbered"
-                );
-                applied = Some(((*name).to_string(),));
-            }
-        }
-
         if applied.is_none() {
+            // Schema changes and their tracking row must commit together. In
+            // particular, retrying a partially applied ALTER TABLE migration
+            // would otherwise leave startup permanently failing.
             let mut tx = pool.begin().await?;
             sqlx::raw_sql(sql).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO _migrations (name) VALUES (?)")
@@ -365,16 +100,6 @@ pub async fn migrate(pool: &SqlitePool) -> Result<()> {
     if applied_count == 0 {
         tracing::debug!("database migrations up to date");
     }
-
-    // Migrate team links → event types + bookings (after migration 034)
-    migrate_team_links_to_teams(pool).await?;
-
-    // Migrate orphaned accounts (pre-auth) → create users and link them
-    migrate_orphaned_accounts(pool).await?;
-
-    // Generate usernames for users that don't have one
-    generate_missing_usernames(pool).await?;
-
     Ok(())
 }
 
@@ -902,29 +627,6 @@ pub async fn migrate_passwords(pool: &SqlitePool, key: &[u8; 32]) -> Result<()> 
         }
     }
 
-    // Microsoft Graph uses the same encrypted-at-rest client-secret pattern
-    // as Google OAuth2 and OIDC.
-    let microsoft_row: Option<(String,)> = sqlx::query_as(
-        "SELECT microsoft_oauth2_client_secret FROM auth_config WHERE id = 'singleton' AND microsoft_oauth2_client_secret IS NOT NULL",
-    )
-    .fetch_optional(pool)
-    .await?;
-
-    if let Some((stored,)) = microsoft_row {
-        let already_encrypted = crate::crypto::is_encrypted_value(&stored)
-            && crate::crypto::decrypt_value(key, &stored).is_ok();
-        if !stored.is_empty() && !already_encrypted {
-            let encrypted = crate::crypto::encrypt_value(key, &stored)?;
-            sqlx::query(
-                "UPDATE auth_config SET microsoft_oauth2_client_secret = ? WHERE id = 'singleton'",
-            )
-            .bind(&encrypted)
-            .execute(pool)
-            .await?;
-            migrated += 1;
-        }
-    }
-
     if migrated > 0 {
         println!(
             "{} Migrated {} credential(s) to encrypted storage.",
@@ -979,6 +681,8 @@ mod tests {
             "booking_attendees",
             "event_type_watchers",
             "booking_claim_tokens",
+            "event_type_questions",
+            "booking_answers",
         ];
 
         for table in &expected_tables {
@@ -997,6 +701,253 @@ mod tests {
         }
     }
 
+    /// The names `_migrations` holds on every database deployed before #333.
+    /// Renaming or dropping one of these files would make deployed databases
+    /// run it again (or lose it), so this list must never change.
+    const LEGACY_MIGRATIONS: [&str; 81] = [
+        "001_initial",
+        "002_auth",
+        "003_username",
+        "004_oidc",
+        "005_requires_confirmation",
+        "006_group_event_types",
+        "007_caldav_write",
+        "008_recurrence_id",
+        "009_uid_recurrence_unique",
+        "010_confirm_token",
+        "011_event_type_calendars",
+        "012_reminders",
+        "013_booking_email",
+        "014_team_links",
+        "015_user_profile",
+        "016_booking_unique",
+        "017_events_per_calendar",
+        "018_private_invites",
+        "019_team_link_reusable",
+        "020_booking_attendees",
+        "021_accent_color",
+        "022_theme",
+        "023_team_link_windows",
+        "024_team_link_features",
+        "025_reschedule_by_host",
+        "026_visibility",
+        "027_calendar_sync_token",
+        "028_company_link",
+        "029_scheduling_mode",
+        "030_member_weight",
+        "031_fix_legacy_timezones",
+        "032_event_type_member_weights",
+        "033_group_profile",
+        "034_teams",
+        "035_drop_legacy_team_links",
+        "036_default_calendar_view",
+        "037_booking_frequency_limits",
+        "038_first_slot_only",
+        "039_allow_dynamic_group",
+        "040_user_availability",
+        "041_last_full_sync",
+        "042_event_transp",
+        "043_event_type_watchers",
+        "044_booking_claim",
+        "045_slot_interval",
+        "046_event_type_timezone",
+        "047_user_language",
+        "048_booking_language",
+        "049_smtp_decouple_account",
+        "050_min_notice_cancel_reschedule",
+        "051_per_member_frequency_limit",
+        "052_smtp_tls_mode",
+        "053_oauth2_caldav",
+        "054_captcha",
+        "055_provider_type",
+        "056_meeting_links",
+        "057_runtime_settings",
+        "058_resources",
+        "059_resource_sync_error",
+        "060_resource_teams",
+        "061_booking_unique_per_member",
+        "062_sms_notifications",
+        "063_booking_horizon",
+        "064_booking_time_version",
+        "065_pending_slot_hold",
+        "066_public_page_language",
+        "067_captcha_wasm_url",
+        "068_writeback_failures",
+        "069_source_sync_errors",
+        "070_booking_organizer",
+        "071_booking_first_confirmed",
+        "072_booking_ics_sequence",
+        "073_german_formal",
+        "074_team_event_type_slug_unique",
+        "075_local_mfa",
+        "076_bookable_date_range",
+        "077_week_start",
+        "078_event_type_favorites",
+        "079_calendar_sync_enabled",
+        "080_user_last_login",
+        "081_dashboard_indexes",
+    ];
+
+    #[test]
+    fn build_script_accepts_legacy_and_timestamped_names() {
+        for name in LEGACY_MIGRATIONS {
+            assert!(build_script::check_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "20261107120000_add_x",
+            "20991231235959_x2",
+            "20261107120000_0_x",
+            "20280229120000_leap_day",
+        ] {
+            assert!(build_script::check_name(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn build_script_rejects_bad_names() {
+        for name in [
+            "082_next_number",
+            "000_x",
+            "0081_x",
+            "foo",
+            "foo_bar",
+            "2026110712000_short",
+            "20251231235959_before_2026",
+            "20261307120000_month_13",
+            "20261100120000_day_0",
+            "20261107240000_hour_24",
+            "20261107126000_minute_60",
+            "20270229120000_not_a_leap_year",
+            "20260431120000_april_31",
+            "20261107120000_Upper",
+            "20261107120000_dash-ed",
+            "20261107120000__leading_underscore",
+            "20261107120000_",
+        ] {
+            assert!(
+                build_script::check_name(name).is_err(),
+                "{name} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn build_script_rejects_empty_migrations() {
+        assert!(build_script::is_empty_sql("-- add_x\n\n  \n"));
+        assert!(build_script::is_empty_sql(""));
+        assert!(!build_script::is_empty_sql(
+            "-- add_x\nALTER TABLE t ADD COLUMN x;"
+        ));
+        assert!(!build_script::is_empty_sql("SELECT 1; -- trailing comment"));
+    }
+
+    #[test]
+    fn legacy_migration_names_never_change() {
+        let names: Vec<&str> = MIGRATIONS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names[..LEGACY_MIGRATIONS.len()], LEGACY_MIGRATIONS);
+    }
+
+    #[test]
+    fn migrations_are_sorted_legacy_first_then_timestamped() {
+        let names: Vec<&str> = MIGRATIONS.iter().map(|(name, _)| *name).collect();
+        assert!(
+            names.windows(2).all(|w| w[0] < w[1]),
+            "sorted, no duplicates"
+        );
+        for name in &names[LEGACY_MIGRATIONS.len()..] {
+            let (prefix, _) = name.split_once('_').unwrap();
+            assert_eq!(
+                prefix.len(),
+                14,
+                "{name} must be YYYYMMDDHHMMSS_description"
+            );
+        }
+    }
+
+    /// #333: a database already at 081 applies timestamped migrations once,
+    /// including one merged later with an older timestamp than an applied one.
+    #[tokio::test]
+    async fn timestamped_migrations_apply_once_on_a_legacy_database() {
+        let pool = memory_pool().await;
+        let legacy = &MIGRATIONS[..LEGACY_MIGRATIONS.len()];
+        apply_migrations(&pool, legacy).await.unwrap();
+
+        // Not IF NOT EXISTS: running either one twice fails.
+        let older = (
+            "20261107120000_test_older",
+            "CREATE TABLE test_older (x INTEGER)",
+        );
+        let newer = (
+            "20261108090000_test_newer",
+            "CREATE TABLE test_newer (x INTEGER)",
+        );
+
+        let mut with_newer = legacy.to_vec();
+        with_newer.push(newer);
+        apply_migrations(&pool, &with_newer).await.unwrap();
+
+        let mut with_both = legacy.to_vec();
+        with_both.extend([older, newer]);
+        apply_migrations(&pool, &with_both).await.unwrap();
+        apply_migrations(&pool, &with_both).await.unwrap();
+
+        let tracked: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM _migrations WHERE name LIKE '2026%' ORDER BY name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(tracked, [older.0, newer.0]);
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _migrations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(total as usize, LEGACY_MIGRATIONS.len() + 2);
+    }
+
+    /// 20261108044303_managed_ews_unique builds its unique index even on a
+    /// development database holding duplicate managed Exchange sources: they
+    /// go first (20261108044304_ews_email_trust removes managed rows anyway),
+    /// and an ordinary source is left alone.
+    #[tokio::test]
+    async fn managed_ews_unique_index_builds_over_duplicates() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "DROP INDEX idx_caldav_sources_managed_ews_unique;
+             DROP INDEX idx_caldav_sources_managed_ews_mailbox;
+             DELETE FROM _migrations WHERE name = '20261108044303_managed_ews_unique';
+             INSERT INTO users (id, email, name, role, auth_provider, username, enabled)
+                 VALUES ('u1', 'h@example.com', 'Host', 'admin', 'local', 'host', 1);
+             INSERT INTO accounts (id, name, email, timezone, user_id)
+                 VALUES ('a1', 'Host', 'h@example.com', 'UTC', 'u1');
+             INSERT INTO caldav_sources (id, account_id, name, url, username, provider_type, managed, impersonate_email)
+                 VALUES ('m1', 'a1', 'Exchange (managed)', 'https://x/EWS', 'svc', 'ews', 1, 'h@example.com'),
+                        ('m2', 'a1', 'Exchange (managed)', 'https://x/EWS', 'svc', 'ews', 1, 'h@example.com'),
+                        ('own', 'a1', 'Mine', 'https://dav.example.com/', 'h', 'caldav', 0, NULL);
+             INSERT INTO calendars (id, source_id, href) VALUES ('c1', 'm1', 'cal');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate(&pool).await.unwrap();
+
+        let sources: Vec<String> = sqlx::query_scalar("SELECT id FROM caldav_sources")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sources, ["own"]);
+        let indexed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master \
+             WHERE name = 'idx_caldav_sources_managed_ews_unique')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(indexed);
+    }
+
     #[tokio::test]
     async fn migrate_tracks_applied_migrations() {
         let pool = memory_pool().await;
@@ -1006,7 +957,33 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(count.0, 74, "All 74 migrations should be tracked");
+        assert_eq!(
+            count.0 as usize,
+            MIGRATIONS.len(),
+            "every migration should be tracked"
+        );
+    }
+
+    /// #324: calendars that existed before 079, and calendars discovered
+    /// later, are synced unless the owner turns them off.
+    #[tokio::test]
+    async fn calendar_sync_enabled_defaults_to_synced() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO users (id, email, name) VALUES ('u', 'u@example.com', 'U');
+             INSERT INTO accounts (id, name, email, timezone, user_id) VALUES ('a', 'U', 'u@example.com', 'UTC', 'u');
+             INSERT INTO caldav_sources (id, account_id, name, url, username) VALUES ('s', 'a', 'S', 'https://dav.example.com/', 'u');
+             INSERT INTO calendars (id, source_id, href) VALUES ('c', 's', '/c/');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let enabled: bool = sqlx::query_scalar("SELECT sync_enabled FROM calendars WHERE id = 'c'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(enabled);
     }
 
     #[tokio::test]
@@ -1029,7 +1006,7 @@ mod tests {
             .expect("retry must apply each migration exactly once");
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM _migrations WHERE name = '065_booking_time_version'"
+                "SELECT COUNT(*) FROM _migrations WHERE name = '075_local_mfa'"
             )
             .fetch_one(&pool)
             .await
@@ -1038,14 +1015,14 @@ mod tests {
         );
     }
 
-    /// Upgrading to 066 (upstream 065, #234) must not start expiring requests that were
+    /// Upgrading to 065 (#234) must not start expiring requests that were
     /// already waiting: their deadline stays NULL (never), while event types
     /// get the slot hold on and no expiry.
     #[tokio::test]
     async fn pending_slot_hold_migration_leaves_existing_requests_unexpired() {
         let pool = memory_pool().await;
         migrate(&pool).await.unwrap();
-        // Roll the schema back to just before 066.
+        // Roll the schema back to just before 065.
         sqlx::raw_sql(
             "DROP INDEX idx_bookings_pending_expiry;
              ALTER TABLE bookings DROP COLUMN pending_expires_at;
@@ -1053,7 +1030,7 @@ mod tests {
              ALTER TABLE bookings DROP COLUMN pending_reminder_sent_at;
              ALTER TABLE event_types DROP COLUMN pending_blocks_slot;
              ALTER TABLE event_types DROP COLUMN pending_expiry_hours;
-             DELETE FROM _migrations WHERE name = '066_pending_slot_hold';",
+             DELETE FROM _migrations WHERE name = '065_pending_slot_hold';",
         )
         .execute(&pool)
         .await
@@ -1092,21 +1069,21 @@ mod tests {
     }
 
     /// #266: a confirmed booking its guest moved to a time awaiting
-    /// approval is pending when 072 runs, and must be stamped as confirmed
+    /// approval is pending when 071 runs, and must be stamped as confirmed
     /// before, or its approval tells the attendees "added" again. A pending
     /// window opened after creation is not proof of that: a request moved
     /// before its first approval opens one too, and must stay NULL, or its
     /// decline cancels an invite its attendees never got.
     #[tokio::test]
-    async fn backfill_072_stamps_pending_bookings_confirmed_before() {
+    async fn backfill_071_stamps_pending_bookings_confirmed_before() {
         let pool = memory_pool().await;
         migrate(&pool).await.unwrap();
-        // Roll the schema back to just before 072.
+        // Roll the schema back to just before 071.
         sqlx::raw_sql(
             "DROP TRIGGER booking_first_confirmed_insert;
              DROP TRIGGER booking_first_confirmed_update;
              ALTER TABLE bookings DROP COLUMN first_confirmed_at;
-             DELETE FROM _migrations WHERE name = '072_booking_first_confirmed';",
+             DELETE FROM _migrations WHERE name = '071_booking_first_confirmed';",
         )
         .execute(&pool)
         .await
@@ -1200,165 +1177,58 @@ mod tests {
     async fn migrate_is_idempotent() {
         let pool = memory_pool().await;
         migrate(&pool).await.unwrap();
+        let before: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, applied_at FROM _migrations ORDER BY name")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         // Running again should not fail or double-apply
         migrate(&pool).await.unwrap();
 
-        let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM _migrations")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(count.0, 74, "Still 74 migrations after second run");
-    }
-
-    #[tokio::test]
-    async fn migrate_adopts_legacy_microsoft_graph_record() {
-        let pool = memory_pool().await;
-        migrate(&pool).await.unwrap();
-
-        sqlx::query(
-            "UPDATE _migrations SET name = '062_microsoft_graph' WHERE name = '064_microsoft_graph'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        migrate(&pool).await.unwrap();
-
-        let legacy: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM _migrations WHERE name = '062_microsoft_graph'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let current: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM _migrations WHERE name = '064_microsoft_graph'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _migrations")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-
-        assert_eq!(legacy, 0, "the legacy migration record must be retired");
-        assert_eq!(current, 1, "the renumbered migration must be tracked");
-        assert_eq!(count, 74, "renumbering must not add a duplicate record");
-    }
-
-    /// Production on 1.18.0-cascade recorded 001–063, `064_microsoft_graph`
-    /// and `065_booking_time_version` (upstream's 064). Upgrading to the
-    /// 1.20.0 port must apply exactly upstream's eight new migrations, under
-    /// their renumbered 066–073 names, and nothing else. The second pass
-    /// covers a database still carrying the legacy `062_microsoft_graph`
-    /// record, which must be adopted rather than replayed.
-    #[tokio::test]
-    async fn production_baseline_applies_only_the_renumbered_upstream_migrations() {
-        const BASELINE_STAMP: &str = "2026-09-28 00:00:00";
-        let expected_new = [
-            "066_pending_slot_hold",
-            "067_public_page_language",
-            "068_captcha_wasm_url",
-            "069_writeback_failures",
-            "070_source_sync_errors",
-            "071_booking_organizer",
-            "072_booking_first_confirmed",
-            "073_booking_ics_sequence",
-            // Cascade's own booking firm column, after the 1.20.0 port.
-            "074_booking_firm",
-        ];
-        let baseline_end = MIGRATIONS
-            .iter()
-            .position(|(name, _)| *name == "065_booking_time_version")
-            .expect("065_booking_time_version is registered");
-        assert_eq!(baseline_end, 64, "production baseline is 65 migrations");
-        let registered_after: Vec<&str> = MIGRATIONS[baseline_end + 1..]
-            .iter()
-            .map(|(name, _)| *name)
-            .collect();
-        assert_eq!(registered_after, expected_new);
-
-        for legacy_microsoft_name in [false, true] {
-            let pool = memory_pool().await;
-            sqlx::raw_sql(
-                "CREATE TABLE _migrations (
-                    name TEXT PRIMARY KEY,
-                    applied_at TEXT NOT NULL DEFAULT (datetime('now'))
-                )",
-            )
-            .execute(&pool)
-            .await
-            .unwrap();
-            for (name, sql) in &MIGRATIONS[..=baseline_end] {
-                sqlx::raw_sql(sql).execute(&pool).await.unwrap();
-                let recorded = if legacy_microsoft_name && *name == "064_microsoft_graph" {
-                    "062_microsoft_graph"
-                } else {
-                    name
-                };
-                sqlx::query("INSERT INTO _migrations (name, applied_at) VALUES (?, ?)")
-                    .bind(recorded)
-                    .bind(BASELINE_STAMP)
-                    .execute(&pool)
-                    .await
-                    .unwrap();
-            }
-
-            migrate(&pool).await.unwrap();
-
-            let applied: Vec<String> = sqlx::query_scalar(
-                "SELECT name FROM _migrations WHERE applied_at != ? ORDER BY name",
-            )
-            .bind(BASELINE_STAMP)
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-            assert_eq!(
-                applied, expected_new,
-                "legacy Microsoft name: {legacy_microsoft_name}"
-            );
-
-            let recorded: Vec<String> =
-                sqlx::query_scalar("SELECT name FROM _migrations ORDER BY name")
-                    .fetch_all(&pool)
-                    .await
-                    .unwrap();
-            let registered: Vec<String> = MIGRATIONS
-                .iter()
-                .map(|(name, _)| (*name).to_string())
-                .collect();
-            let mut registered_sorted = registered.clone();
-            registered_sorted.sort();
-            assert_eq!(recorded, registered_sorted);
-
-            let microsoft_columns: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM pragma_table_info('auth_config')
-                 WHERE name LIKE 'microsoft_oauth2_%'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert_eq!(microsoft_columns, 3);
-
-            // A second start applies nothing further.
-            migrate(&pool).await.unwrap();
-            let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _migrations")
-                .fetch_one(&pool)
+        let after: Vec<(String, String)> =
+            sqlx::query_as("SELECT name, applied_at FROM _migrations ORDER BY name")
+                .fetch_all(&pool)
                 .await
                 .unwrap();
-            assert_eq!(total, 74);
-        }
+        assert_eq!(
+            after.len(),
+            MIGRATIONS.len(),
+            "still one row per migration after a second run"
+        );
+        assert_eq!(after, before, "A second run must not reapply migrations");
+    }
+
+    #[tokio::test]
+    async fn oauth_scope_migration_preserves_existing_credentials() {
+        let pool = memory_pool().await;
+        migrate(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "ALTER TABLE oauth_credentials DROP COLUMN scope;
+             DELETE FROM _migrations WHERE name = '20261108044051_oauth_credential_scope';
+             INSERT INTO users (id, email, name) VALUES ('scope-user', 'scope@example.com', 'Scope');
+             INSERT INTO oauth_clients (id, name, redirect_uris, created_at) VALUES ('scope-client', 'Client', '[]', 0);
+             INSERT INTO oauth_grants (id, client_id, user_id, resource, scope, expires_at, created_at)
+                 VALUES ('scope-grant', 'scope-client', 'scope-user', 'https://cal.example/mcp', 'calendar:read', 9999999999, 0);
+             INSERT INTO oauth_credentials (hash, grant_id, kind, expires_at)
+                 VALUES ('existing-hash', 'scope-grant', 'access', 9999999999);",
+        ).execute(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        let scope: String = sqlx::query_scalar(
+            "SELECT COALESCE(c.scope, g.scope) FROM oauth_credentials c JOIN oauth_grants g ON g.id = c.grant_id WHERE c.hash = 'existing-hash'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(scope, "calendar:read");
     }
 
     #[tokio::test]
     async fn migrate_migration_count_matches_files() {
-        // This test catches the "forgot to register migration" bug.
-        // Count .sql files in migrations/ dir
+        // build.rs embeds every .sql file, skipping dotfiles (editor locks).
         let migration_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
         let sql_files: Vec<_> = std::fs::read_dir(&migration_dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().is_some_and(|ext| ext == "sql"))
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .collect();
 
         let pool = memory_pool().await;
@@ -1372,7 +1242,8 @@ mod tests {
         assert_eq!(
             sql_files.len() as i64,
             registered.0,
-            "Number of .sql files ({}) must match registered migrations ({}). Did you forget to register a migration in db.rs?",
+            "Number of .sql files ({}) must match applied migrations ({}). The build is stale if a \
+             migration file is older than the last build (copied with rsync -a or tar): touch it.",
             sql_files.len(),
             registered.0,
         );
@@ -1584,7 +1455,9 @@ mod tests {
             stored.0
         );
         assert_eq!(
-            crate::crypto::decrypt_value(&key, &stored.0).unwrap(),
+            crate::crypto::decrypt_value(&key, &stored.0)
+                .unwrap()
+                .to_string(),
             plaintext,
         );
     }
@@ -1617,7 +1490,9 @@ mod tests {
                 .unwrap();
         // The stored value roundtrips back to the original plaintext.
         assert_eq!(
-            crate::crypto::decrypt_value(&key, &stored.0).unwrap(),
+            crate::crypto::decrypt_value(&key, &stored.0)
+                .unwrap()
+                .to_string(),
             plaintext,
         );
     }
@@ -1655,7 +1530,9 @@ mod tests {
         // ciphertext from the random nonce).
         assert_eq!(after_first.0, after_second.0);
         assert_eq!(
-            crate::crypto::decrypt_value(&key, &after_second.0).unwrap(),
+            crate::crypto::decrypt_value(&key, &after_second.0)
+                .unwrap()
+                .to_string(),
             plaintext,
         );
     }
@@ -1692,7 +1569,9 @@ mod tests {
             stored.0
         );
         assert_eq!(
-            crate::crypto::decrypt_value(&key, &stored.0).unwrap(),
+            crate::crypto::decrypt_value(&key, &stored.0)
+                .unwrap()
+                .to_string(),
             plaintext,
         );
     }
@@ -1724,7 +1603,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            crate::crypto::decrypt_value(&key, &stored.0).unwrap(),
+            crate::crypto::decrypt_value(&key, &stored.0)
+                .unwrap()
+                .to_string(),
             plaintext,
         );
     }
@@ -1762,36 +1643,9 @@ mod tests {
 
         assert_eq!(after_first.0, after_second.0);
         assert_eq!(
-            crate::crypto::decrypt_value(&key, &after_second.0).unwrap(),
-            plaintext,
-        );
-    }
-
-    #[tokio::test]
-    async fn migrate_passwords_encrypts_microsoft_oauth2_secret() {
-        let pool = memory_pool().await;
-        migrate(&pool).await.unwrap();
-        let key = [23u8; 32];
-        let plaintext = "microsoft-client-secret";
-
-        sqlx::query(
-            "UPDATE auth_config SET microsoft_oauth2_client_secret = ? WHERE id = 'singleton'",
-        )
-        .bind(plaintext)
-        .execute(&pool)
-        .await
-        .unwrap();
-
-        migrate_passwords(&pool, &key).await.unwrap();
-        let stored: (String,) = sqlx::query_as(
-            "SELECT microsoft_oauth2_client_secret FROM auth_config WHERE id = 'singleton'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(crate::crypto::is_encrypted_value(&stored.0));
-        assert_eq!(
-            crate::crypto::decrypt_value(&key, &stored.0).unwrap(),
+            crate::crypto::decrypt_value(&key, &after_second.0)
+                .unwrap()
+                .to_string(),
             plaintext,
         );
     }
