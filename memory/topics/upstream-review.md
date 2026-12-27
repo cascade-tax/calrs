@@ -1,5 +1,29 @@
 # Cal.rs upstream review and production baseline
 
+## December 27, 2026 — upstream 2.0.1 and 2.0.2 reviewed; fork retained
+
+Daily-hygiene source review of
+[eac29735...b1157965](https://github.com/olivierlambert/calrs/compare/eac2973569881c1883b5f4afbac8e6824dddd225...b11579654f972ed844d05163bae661fe9d98ffa7).
+Production stays on `1.20.6-cascade.8`. No migrations or third-party
+dependency changes. Nothing was built, tested or deployed here; upstream's
+[CI](https://github.com/olivierlambert/calrs/actions/runs/52029082745) passed.
+
+Merged upstream fixes for defects this fork still has by source reading:
+
+- #480 (2.0.2): a booking request now finishes its calendar writes and emails
+  after the guest disconnects. The fork's four booking handlers still run them
+  inside the request. `src/web/booking_commit.rs` holds upstream's approach.
+- #481 (2.0.1): `google_callback` reports a failed credential save. The fork
+  still discards both database results.
+- #475 (2.0.1): the availability overlay is dismissed on Back or Forward.
+- #473 (2.0.2): pending emails omit the submitted name and notes, and expiry
+  emails omit the name, because the address is unverified. The fork's pending
+  email still includes both.
+
+These are candidates for a small hand port through the weekly review and its
+deployment approval. Longer durations and buffers, the Kerio Connect preset and
+the favicon preview have no identified Cascade need.
+
 ## December 8, 2026 — 1.20.6-cascade.8 deployed (Google Meet reschedule-approval fix)
 
 An approved guest reschedule of a Google Meet booking was cancelled by the
