@@ -1,5 +1,40 @@
 # Cal.rs upstream review and production baseline
 
+## December 27, 2026 — 2.0.3-cascade.1 deployed (move to upstream 2.0, PTP-2231)
+
+Production runs `2.0.3-cascade.1`, built from
+`f86e029aaa32002e592687306eaf02749b9c4519`: one merge of upstream `v2.0.3`
+(0cc0ca61) into `cascade-main`, digest
+`sha256:0b8bd1e19e1135e6b3cd26db6271c8e048acc17b2f95d442c7a5ee27dfaefc1e`.
+`CASCADE.md` lists what Cascade keeps on top of upstream; the deployment
+record is `docs/plans/2026-12-27-calrs-2.0.3-cascade1.md` in
+`cascade-tax/cascade-calendar`.
+
+- The move closes #480, #473, #481 and #475 from the review below, #480 also on
+  Cascade's own booking paths.
+- Production's 74 migrations became 114 at the first start: 11 adopted under
+  upstream's names, 40 applied, bookings unchanged. 2.0 cannot go back to
+  1.20.6 except by restoring the pre-upgrade backup.
+- The REST API, MCP, the OAuth server, booking webhooks and managed Exchange
+  stay switched off in `src/exposure.rs`; live, every such address answers 404.
+- Tests on this tree: 2,636 passed, 2 ignored (upstream's). CI run 52152161187
+  passed. CodeQL flags eight lines identical to upstream; none was dismissed.
+- `scripts/check-migrations.sh` skipped its rules for this one step and
+  applies in full from here on.
+
+Carried to the next weekly review:
+
+- quick-xml 0.39.4, RUSTSEC-2026-0195: the one open advisory that can be
+  reached (a connected calendar server could make one reply use about 240 to
+  270 MB). It needs a `Cargo.toml` change.
+- Upstream 2.0.4 (December 27, no security content): unanswered requests close
+  when the meeting starts, with migration `20261227154018`. It changes
+  `src/web/booking_actions.rs`, which Cascade changed too, so it is a second
+  port.
+- `templates/slots.html` line 1040 uses `default(value='')`: on the
+  reschedule page, where no invite exists, slot links carry
+  `invite={"value": ""}`. Upstream's line, harmless, worth a report upstream.
+
 ## December 27, 2026 — upstream 2.0.1 and 2.0.2 reviewed; fork retained
 
 Daily-hygiene source review of
