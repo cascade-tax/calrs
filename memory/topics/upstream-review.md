@@ -1,5 +1,41 @@
 # Cal.rs upstream review and production baseline
 
+## December 28, 2026 — upstream 2.1.0 reviewed; fork retained
+
+Daily-hygiene source review of the 32 commits in
+[0ef7ac8f...48801e95](https://github.com/olivierlambert/calrs/compare/0ef7ac8f4fac106ec3b79c459db8ef7ea0292fe8...48801e95c68bb5dc70b531292857fbfb26ec9d5f).
+Production stays on `2.0.3-cascade.1`. Nothing was merged, built, tested or
+deployed here; upstream's
+[CI](https://github.com/olivierlambert/calrs/actions/runs/52174067762) passed.
+No security fix was identified and no dependency changed. quick-xml is still
+0.39.4, so RUSTSEC-2026-0195 stays open.
+
+One fix applies to this fork by source reading (not reproduced): when the host
+asks to move a request that is still pending, the guest's new time confirms it,
+but `guest_reschedule_booking` never calls `resolve_booking_location`. An
+event type with an automatic meeting link is then confirmed without one. 2.1.0
+creates the link there. It is the first candidate for a small port, with a
+regression test.
+
+What a 2.1.0 port has to settle:
+
+- `git merge-tree` against `cascade-main` reports 41 conflicts, 15 under
+  `src`, including `booking_actions.rs`, `pending.rs`, `notify.rs`,
+  `sources.rs`, `microsoft.rs` and `sync.rs`.
+- Seven migrations run from 2.0.3: 2.0.4's request expiry and six new ones.
+- Calendars a source lists for the first time start off until the host picks
+  them. Upstream's Microsoft connect flow changes with it, and Cascade's is
+  read-only with no write-calendar step.
+- Hosts get up to two reminders by email about an open request, also where no
+  timeout is set, and one can go out right after the upgrade.
+- Hosts can move a booking themselves at `/dashboard/bookings/{id}/move`;
+  moving a pending request approves it. Host SMS alerts start off.
+- The new MCP tools and scopes sit under addresses `src/exposure.rs` already
+  closes. Host alert settings and the move page are not integrations and
+  would be live.
+- Upstream now finishes a guest reschedule after a disconnect. This fork
+  already covers that path.
+
 ## December 27, 2026 — 2.0.3-cascade.1 deployed (move to upstream 2.0, PTP-2231)
 
 Production runs `2.0.3-cascade.1`, built from
